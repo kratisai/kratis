@@ -116,11 +116,12 @@ func setTestClientTimeouts(c *Client) {
 		DiffRetryMaxDelay:     50 * time.Millisecond,
 	}
 	c.supervisorTimeouts = runner.SupervisorTimeouts{
-		CancelDelay:       10 * time.Millisecond,
-		ExitWait:          100 * time.Millisecond,
-		SigkillWait:       300 * time.Millisecond,
-		DrainWait:         100 * time.Millisecond,
-		RequestTimeout:    2 * time.Second,
-		InitializeTimeout: 2 * time.Second,
+		CancelDelay:            10 * time.Millisecond,
+		ExitWait:               100 * time.Millisecond,
+		SigkillWait:            300 * time.Millisecond,
+		DrainWait:              100 * time.Millisecond,
+		RequestTimeout:         2 * time.Second,
+		InitializeTimeout:      2 * time.Second,
+		SessionLoadIdleTimeout: 2 * time.Second,
 	}
 }

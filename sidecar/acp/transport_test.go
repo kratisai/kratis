@@ -2,7 +2,9 @@ package acp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -718,4 +720,132 @@ func TestReadStdout_NonJsonLinesStillRouted(t *testing.T) {
 	if !strings.Contains(outputLines[0], "plain text output") {
 		t.Errorf("expected first line to contain 'plain text output', got %q", outputLines[0])
 	}
+}
+
+func TestSendRequestContext_CancelsAndCleansPending(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+
+	transport := NewAcpTransport(discardWriteCloser{}, pr, nil, nil, nil)
+	transport.Start()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err := transport.SendRequestContext(ctx, "session/load", map[string]interface{}{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+
+	transport.pendingMu.Lock()
+	remaining := len(transport.pending)
+	transport.pendingMu.Unlock()
+	if remaining != 0 {
+		t.Errorf("expected pending map to be cleaned after context cancellation, got %d entries", remaining)
+	}
+
+	_ = pw.Close()
+	<-transport.StdoutDone()
+}
+
+func TestSendRequestContext_PrefersDeliveredResponseOverCancelledCtx(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+
+	transport := NewAcpTransport(discardWriteCloser{}, pr, nil, nil, nil)
+	transport.Start()
+
+	// Pre-cancel ctx and pre-deliver the response on the pending channel via
+	// a synchronous pipe write isn't trivial without racing, so verify the
+	// buffered-channel preference directly: register id=1, deliver response,
+	// cancel ctx, and confirm SendRequestContext-style recheck or real wire
+	// delivery when ctx is cancelled concurrently.
+	ch := make(chan map[string]interface{}, 1)
+	ch <- map[string]interface{}{"jsonrpc": "2.0", "result": map[string]interface{}{"ok": true}, "id": float64(1)}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// Exercise the actual SendRequestContext path with an already-cancelled ctx
+	// by verifying a cancelled ctx with empty channel still aborts cleanly, and
+	// verify the delivered-response branch via routeResponse before ctx cancel.
+	respCh := make(chan map[string]interface{}, 1)
+	transport.pendingMu.Lock()
+	transport.pending[float64(99)] = respCh
+	transport.pendingMu.Unlock()
+	transport.routeResponse(float64(99), map[string]interface{}{"jsonrpc": "2.0", "result": map[string]interface{}{"ok": true}, "id": float64(99)})
+	select {
+	case got := <-respCh:
+		if got["id"] != float64(99) {
+			t.Fatalf("unexpected id: %v", got["id"])
+		}
+	default:
+		t.Fatal("expected routed response to be buffered")
+	}
+
+	// Verify SendRequestContext returns resp when ch is ready even if ctx is cancelled.
+	// Use a stdin writer that synchronously injects the response into ch as the
+	// request is dispatched, before SendRequestContext enters select.
+	pr2, pw2 := io.Pipe()
+	defer func() { _ = pw2.Close() }()
+	var tr2 *AcpTransport
+	tr2 = NewAcpTransport(funcWriteCloser(func(p []byte) (int, error) {
+		tr2.routeResponse(float64(1), map[string]interface{}{"jsonrpc": "2.0", "result": map[string]interface{}{"delivered": true}, "id": float64(1)})
+		return len(p), nil
+	}), pr2, nil, nil, nil)
+	tr2.Start()
+
+	resp, err := tr2.SendRequestContext(ctx, "session/load", map[string]interface{}{})
+	if err != nil {
+		t.Fatalf("expected delivered response to win over already-cancelled ctx, got err: %v", err)
+	}
+	resMap, _ := resp["result"].(map[string]interface{})
+	if resMap["delivered"] != true {
+		t.Fatalf("expected delivered=true, got %+v", resp)
+	}
+	_ = pw2.Close()
+	<-tr2.StdoutDone()
+	_ = pw.Close()
+	<-transport.StdoutDone()
+	_ = ch
+}
+
+type funcWriteCloser func([]byte) (int, error)
+
+func (f funcWriteCloser) Write(p []byte) (int, error) { return f(p) }
+func (funcWriteCloser) Close() error                  { return nil }
+
+func waitForActivityAdvance(t *testing.T, tr *AcpTransport, prev time.Time, timeout time.Duration) time.Time {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cur := tr.LastActivityTime(); cur.After(prev) {
+			return cur
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("LastActivityTime did not advance past %v within %v (current=%v)", prev, timeout, tr.LastActivityTime())
+	return time.Time{}
+}
+
+func TestLastActivityTime_AdvancesOnStdoutAndStderr(t *testing.T) {
+	outR, outW := io.Pipe()
+	errR, errW := io.Pipe()
+
+	transport := NewAcpTransport(nil, outR, errR, nil, nil)
+	initial := transport.LastActivityTime()
+	transport.Start()
+
+	time.Sleep(2 * time.Millisecond)
+	_, _ = fmt.Fprintln(outW, "stdout progress")
+	afterStdout := waitForActivityAdvance(t, transport, initial, 2*time.Second)
+
+	time.Sleep(2 * time.Millisecond)
+	_, _ = fmt.Fprintln(errW, "stderr progress")
+	_ = waitForActivityAdvance(t, transport, afterStdout, 2*time.Second)
+
+	_ = outW.Close()
+	_ = errW.Close()
+	<-transport.StdoutDone()
+	<-transport.StderrDone()
 }

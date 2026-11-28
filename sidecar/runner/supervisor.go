@@ -29,13 +29,19 @@ const (
 )
 
 const (
-	DefaultCancelDelay       = 1 * time.Second
-	DefaultExitWait          = 1 * time.Second
-	DefaultSigkillWait       = 3 * time.Second
-	DefaultDrainWait         = 3 * time.Second
-	DefaultRequestTimeout    = 15 * time.Second
-	DefaultInitializeTimeout = 30 * time.Second
+	DefaultCancelDelay         = 1 * time.Second
+	DefaultExitWait            = 1 * time.Second
+	DefaultSigkillWait         = 3 * time.Second
+	DefaultDrainWait           = 3 * time.Second
+	DefaultRequestTimeout      = 15 * time.Second
+	DefaultInitializeTimeout   = 30 * time.Second
+	DefaultSessionLoadIdleWait = 30 * time.Second
 )
+
+// ErrReattachAborted indicates a session/load or session/resume attempt
+// stalled or lost the agent process before completing. The tainted agent
+// process has been terminated so callers can safely start a fresh process.
+var ErrReattachAborted = errors.New("session re-attach aborted")
 
 // A re-attach may replay the stored transcript as session/update notifications,
 // and some agents (Gemini CLI) stream that replay asynchronously, outliving the
@@ -45,28 +51,30 @@ var (
 	// A replay drains as one tight burst, so a quiet wire marks its end.
 	// Overridable for tests.
 	attachReplayQuietWindow = 1 * time.Second
-	// Bounds pathological drains so a pending prompt's live turn is never
-	// starved of suppression relief.
-	attachReplaySettleCap = 60 * time.Second
+	// Bounds pathological drains so a chatty agent emitting updates faster
+	// than attachReplayQuietWindow cannot block Launch forever.
+	attachReplaySettleCap = 2 * time.Minute
 )
 
 type SupervisorTimeouts struct {
-	CancelDelay       time.Duration
-	ExitWait          time.Duration
-	SigkillWait       time.Duration
-	DrainWait         time.Duration
-	RequestTimeout    time.Duration
-	InitializeTimeout time.Duration
+	CancelDelay            time.Duration
+	ExitWait               time.Duration
+	SigkillWait            time.Duration
+	DrainWait              time.Duration
+	RequestTimeout         time.Duration
+	InitializeTimeout      time.Duration
+	SessionLoadIdleTimeout time.Duration
 }
 
 func DefaultSupervisorTimeouts() SupervisorTimeouts {
 	return SupervisorTimeouts{
-		CancelDelay:       DefaultCancelDelay,
-		ExitWait:          DefaultExitWait,
-		SigkillWait:       DefaultSigkillWait,
-		DrainWait:         DefaultDrainWait,
-		RequestTimeout:    DefaultRequestTimeout,
-		InitializeTimeout: DefaultInitializeTimeout,
+		CancelDelay:            DefaultCancelDelay,
+		ExitWait:               DefaultExitWait,
+		SigkillWait:            DefaultSigkillWait,
+		DrainWait:              DefaultDrainWait,
+		RequestTimeout:         DefaultRequestTimeout,
+		InitializeTimeout:      DefaultInitializeTimeout,
+		SessionLoadIdleTimeout: DefaultSessionLoadIdleWait,
 	}
 }
 
@@ -121,14 +129,16 @@ type AgentSupervisor struct {
 	queuedPrompts  []queuedPrompt
 	promptInFlight bool
 
-	exitDone        chan struct{}
-	exitHandledDone chan struct{}
-	exitErr         error
-	terminating     atomic.Bool
-	completeOnce    sync.Once
+	exitDone         chan struct{}
+	exitHandledDone  chan struct{}
+	exitErr          error
+	terminating      atomic.Bool
+	reattachInFlight atomic.Bool
+	completeOnce     sync.Once
 
-	agentLogPaths []string
-	logTailer     *AgentLogTailer
+	agentLogPaths        []string
+	logTailer            *AgentLogTailer
+	processActivityProbe func(pgid int) (processActivitySample, bool)
 
 	Timeouts SupervisorTimeouts
 }
@@ -148,13 +158,14 @@ type EventSink interface {
 func NewAgentSupervisor(workspace string, terminals *acp.TerminalManager, eventSink EventSink) *AgentSupervisor {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &AgentSupervisor{
-		state:      StateUninitialized,
-		terminals:  terminals,
-		workspace:  workspace,
-		eventSink:  eventSink,
-		permCtx:    ctx,
-		permCancel: cancel,
-		Timeouts:   DefaultSupervisorTimeouts(),
+		state:                StateUninitialized,
+		terminals:            terminals,
+		workspace:            workspace,
+		eventSink:            eventSink,
+		permCtx:              ctx,
+		permCancel:           cancel,
+		processActivityProbe: sampleProcessGroupActivity,
+		Timeouts:             DefaultSupervisorTimeouts(),
 	}
 }
 
@@ -267,7 +278,7 @@ func (s *AgentSupervisor) watchExit() {
 	s.stateLock.RUnlock()
 	tailer.Stop()
 
-	if !s.terminating.Load() {
+	if !s.terminating.Load() && !s.reattachInFlight.Load() {
 		exitCode := 0
 		if s.exitErr != nil {
 			var exitError *exec.ExitError
@@ -675,7 +686,9 @@ func (s *AgentSupervisor) Launch(cmd *exec.Cmd) (*LaunchResult, error) {
 // establishSession re-attaches to the stored session when one was requested and
 // the agent supports it, otherwise creates a new session. session/resume is
 // preferred over session/load because it does not replay history (Kratis already
-// owns the transcript). A failed re-attach falls back to session/new.
+// owns the transcript). A clean JSON-RPC error falls back to session/new on the
+// same process; a stall or unexpected exit aborts and terminates the process so
+// an orphaned session/load can never leak delayed replay into a fresh session.
 //
 // Only a re-attach can replay history: suppression is armed for the whole
 // re-attach (fallback included) and held until the replay wire goes quiet
@@ -692,33 +705,55 @@ func (s *AgentSupervisor) establishSession(
 	if s.handler != nil {
 		s.handler.SetSuppressSessionUpdates(true)
 	}
+	s.reattachInFlight.Store(true)
 	sessionID, err := s.resumeSession(transport, initResp)
 	if err != nil {
+		if errors.Is(err, ErrReattachAborted) {
+			s.eventSink.SendOutput(
+				fmt.Sprintf("[ACP] Session re-attach aborted (%v); terminating agent process", err), "stderr")
+			_, _ = s.TerminateQuietly()
+			s.reattachInFlight.Store(false)
+			return "", false, err
+		}
+		s.reattachInFlight.Store(false)
 		s.eventSink.SendOutput(
 			fmt.Sprintf("[ACP] Session re-attach failed (%v); creating a new session", err), "stderr")
 		freshID, freshResumed, freshErr := s.newSession(transport)
 		if freshErr == nil {
-			s.awaitAttachSettled()
+			s.awaitAttachSettled(transport)
 		}
 		return freshID, freshResumed, freshErr
 	}
-	s.awaitAttachSettled()
+	s.reattachInFlight.Store(false)
+	s.awaitAttachSettled(transport)
 	return sessionID, true, nil
 }
 
-// awaitAttachSettled holds attach suppression until the update wire goes quiet,
-// then opens it. Running inside Launch keeps the boundary synchronous: the
-// control plane's first session/prompt cannot race an asynchronous replay.
-func (s *AgentSupervisor) awaitAttachSettled() {
+// awaitAttachSettled holds attach suppression until the update wire goes quiet
+// (or the agent exits / settle cap is reached), then opens it. Running inside
+// Launch keeps the boundary synchronous: the control plane's first
+// session/prompt cannot race an asynchronous replay.
+func (s *AgentSupervisor) awaitAttachSettled(transport *acp.AcpTransport) {
 	if s.handler == nil {
 		return
 	}
 	settled := time.Now()
 	for !s.handler.AttachReplayDrained(settled, attachReplayQuietWindow) {
+		if s.terminating.Load() {
+			break
+		}
 		if time.Since(settled) >= attachReplaySettleCap {
 			s.eventSink.SendOutput(
 				"[ACP] Attach replay suppression hit its settle cap; clearing for live traffic", "stderr")
 			break
+		}
+		if transport != nil {
+			select {
+			case <-transport.StdoutDone():
+				s.handler.SetSuppressSessionUpdates(false)
+				return
+			default:
+			}
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
@@ -730,10 +765,10 @@ func (s *AgentSupervisor) resumeSession(transport *acp.AcpTransport, initResp ac
 	case initResp.AgentCapabilities.SupportsResume():
 		s.eventSink.SendOutput(
 			fmt.Sprintf("[ACP] Resuming stored session %s (session/resume)", s.resumeSessionID), "stdout")
-		resp, err := transport.SendRequest("session/resume", acp.AcpSessionResumeRequest{
+		resp, err := s.sendReattachRequest(transport, "session/resume", acp.AcpSessionResumeRequest{
 			SessionID: s.resumeSessionID,
 			Cwd:       s.workspace,
-		}, s.Timeouts.InitializeTimeout)
+		})
 		if err != nil {
 			return "", err
 		}
@@ -744,11 +779,11 @@ func (s *AgentSupervisor) resumeSession(transport *acp.AcpTransport, initResp ac
 	case initResp.AgentCapabilities.LoadSession:
 		s.eventSink.SendOutput(
 			fmt.Sprintf("[ACP] Loading stored session %s (session/load)", s.resumeSessionID), "stdout")
-		resp, err := transport.SendRequest("session/load", acp.AcpSessionLoadRequest{
+		resp, err := s.sendReattachRequest(transport, "session/load", acp.AcpSessionLoadRequest{
 			SessionID:  s.resumeSessionID,
 			Cwd:        s.workspace,
 			McpServers: []interface{}{},
-		}, s.Timeouts.InitializeTimeout)
+		})
 		if err != nil {
 			return "", err
 		}
@@ -758,6 +793,116 @@ func (s *AgentSupervisor) resumeSession(transport *acp.AcpTransport, initResp ac
 		return s.resumeSessionID, nil
 	default:
 		return "", fmt.Errorf("agent advertises neither session/resume nor session/load")
+	}
+}
+
+type reattachRequestResult struct {
+	resp map[string]interface{}
+	err  error
+}
+
+// sendReattachRequest waits for session/load or session/resume without a fixed
+// wall-clock deadline while the agent is actively loading: any wire output or
+// process-group CPU/I/O progress resets the idle-stall timer. Only genuine
+// inactivity for SessionLoadIdleTimeout (or process exit) aborts the request.
+func (s *AgentSupervisor) sendReattachRequest(
+	transport *acp.AcpTransport,
+	method string,
+	params interface{},
+) (map[string]interface{}, error) {
+	idleTimeout := s.Timeouts.SessionLoadIdleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = DefaultSessionLoadIdleWait
+	}
+	pollInterval := idleTimeout / 4
+	if pollInterval > 250*time.Millisecond {
+		pollInterval = 250 * time.Millisecond
+	}
+	if pollInterval < 10*time.Millisecond {
+		pollInterval = 10 * time.Millisecond
+	}
+
+	probe := s.processActivityProbe
+	if probe == nil {
+		probe = sampleProcessGroupActivity
+	}
+	pgid := s.PID()
+	s.stateLock.RLock()
+	exitDone := s.exitDone
+	s.stateLock.RUnlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan reattachRequestResult, 1)
+	go func() {
+		resp, err := transport.SendRequestContext(ctx, method, params)
+		done <- reattachRequestResult{resp: resp, err: err}
+	}()
+
+	lastActive := time.Now()
+	lastWire := transport.LastActivityTime()
+	lastProc, hasProcBaseline := probe(pgid)
+
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case res := <-done:
+			if res.err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrReattachAborted, res.err)
+			}
+			return res.resp, nil
+		case <-exitDone:
+			log.Printf("[ACP] %s aborted: agent process %d exited", method, pgid)
+			cancel()
+			res := <-done
+			if res.err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrReattachAborted, res.err)
+			}
+			return res.resp, nil
+		case <-ticker.C:
+			if s.terminating.Load() {
+				cancel()
+				res := <-done
+				if res.err != nil {
+					return nil, fmt.Errorf("%w: %w", ErrReattachAborted, res.err)
+				}
+				return res.resp, nil
+			}
+			if wireAt := transport.LastActivityTime(); wireAt.After(lastWire) {
+				lastWire = wireAt
+				lastActive = time.Now()
+			}
+			if procSample, ok := probe(pgid); ok {
+				if procSample.rootExited {
+					log.Printf("[ACP] %s aborted: agent process %d exited", method, pgid)
+					cancel()
+					res := <-done
+					if res.err != nil {
+						return nil, fmt.Errorf("%w: %w", ErrReattachAborted, res.err)
+					}
+					return res.resp, nil
+				}
+				if !hasProcBaseline {
+					lastProc = procSample
+					hasProcBaseline = true
+				} else if procSample.advancedFrom(lastProc) {
+					lastProc = procSample
+					lastActive = time.Now()
+				}
+			}
+			if time.Since(lastActive) >= idleTimeout {
+				log.Printf("[ACP] %s stalled: no wire or process activity for %v", method, idleTimeout)
+				cancel()
+				res := <-done
+				if res.err != nil {
+					return nil, fmt.Errorf("%w: %w", ErrReattachAborted, res.err)
+				}
+				return res.resp, nil
+			}
+		}
 	}
 }
 

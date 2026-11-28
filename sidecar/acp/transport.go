@@ -2,11 +2,13 @@ package acp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,6 +33,8 @@ type AcpTransport struct {
 	stdoutDone chan struct{}
 	stderrDone chan struct{}
 
+	lastActivityNanos atomic.Int64
+
 	notificationWg sync.WaitGroup
 }
 
@@ -41,7 +45,7 @@ func NewAcpTransport(
 	onNotification func(string, map[string]interface{}, interface{}, bool),
 	onOutput func(string, string),
 ) *AcpTransport {
-	return &AcpTransport{
+	t := &AcpTransport{
 		stdin:          stdin,
 		stdout:         stdout,
 		stderr:         stderr,
@@ -52,6 +56,18 @@ func NewAcpTransport(
 		stdoutDone:     make(chan struct{}),
 		stderrDone:     make(chan struct{}),
 	}
+	t.noteActivity()
+	return t
+}
+
+func (t *AcpTransport) noteActivity() {
+	t.lastActivityNanos.Store(time.Now().UnixNano())
+}
+
+// LastActivityTime returns the timestamp of the most recent line read from the
+// agent's stdout or stderr (or transport construction if none has arrived yet).
+func (t *AcpTransport) LastActivityTime() time.Time {
+	return time.Unix(0, t.lastActivityNanos.Load())
 }
 
 func (t *AcpTransport) Start() {
@@ -95,8 +111,14 @@ func (t *AcpTransport) SendRequest(method string, params interface{}, timeout ti
 //   - a write error when sending the request
 //
 // Callers that need to bound how long they wait (e.g. for cancellation) should
-// race this against their own context/deadline externally.
+// use SendRequestContext.
 func (t *AcpTransport) SendRequestUntilClosed(method string, params interface{}) (map[string]interface{}, error) {
+	return t.SendRequestContext(context.Background(), method, params)
+}
+
+// SendRequestContext sends a request and waits for a response until either a
+// reply arrives, the agent's stdout closes, or ctx is cancelled.
+func (t *AcpTransport) SendRequestContext(ctx context.Context, method string, params interface{}) (map[string]interface{}, error) {
 	id := t.nextIDLocked()
 	ch, err := t.dispatchRequest(method, params, id)
 	if err != nil {
@@ -110,7 +132,22 @@ func (t *AcpTransport) SendRequestUntilClosed(method string, params interface{})
 		t.pendingMu.Lock()
 		delete(t.pending, id)
 		t.pendingMu.Unlock()
+		select {
+		case resp := <-ch:
+			return resp, nil
+		default:
+		}
 		return nil, fmt.Errorf("agent process terminated before responding to %s", method)
+	case <-ctx.Done():
+		t.pendingMu.Lock()
+		delete(t.pending, id)
+		t.pendingMu.Unlock()
+		select {
+		case resp := <-ch:
+			return resp, nil
+		default:
+		}
+		return nil, fmt.Errorf("aborted waiting for response to %s: %w", method, ctx.Err())
 	}
 }
 
@@ -210,6 +247,7 @@ func (t *AcpTransport) readStdout() {
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScanTokenSize)
 	lineCount := 0
 	for scanner.Scan() {
+		t.noteActivity()
 		line := scanner.Text()
 		lineCount++
 		log.Printf("[ACP] stdout line %d (len=%d): %s", lineCount, len(line), line)
@@ -264,6 +302,7 @@ func (t *AcpTransport) readStderr() {
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScanTokenSize)
 	errLineCount := 0
 	for scanner.Scan() {
+		t.noteActivity()
 		line := scanner.Text()
 		errLineCount++
 		log.Printf("[ACP] stderr line %d: %s", errLineCount, line)

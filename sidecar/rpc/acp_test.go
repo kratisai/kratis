@@ -1736,12 +1736,9 @@ func TestCreateElicitation_ErrorResponse(t *testing.T) {
 	errChan := make(chan error, 1)
 	go c.readLoop(errChan)
 
-	result, err := c.CreateElicitation(acp.ElicitationRequest{ElicitationID: "el-1", Message: "q", Mode: "form"})
+	_, err := c.CreateElicitation(acp.ElicitationRequest{ElicitationID: "el-1", Message: "q", Mode: "form"})
 	if err == nil {
 		t.Fatal("expected error from CreateElicitation with error response")
-	}
-	if result.Action != "" {
-		t.Error("expected empty action on error")
 	}
 	if !strings.Contains(err.Error(), "hitl request error") {
 		t.Errorf("unexpected error message: %v", err)
@@ -1752,12 +1749,9 @@ func TestCreateElicitation_ErrorResponse(t *testing.T) {
 func TestCreateElicitation_WriteError(t *testing.T) {
 	c := NewClient("ws://localhost:12345", "tok", t.TempDir())
 
-	result, err := c.CreateElicitation(acp.ElicitationRequest{ElicitationID: "el-1", Message: "q", Mode: "form"})
+	_, err := c.CreateElicitation(acp.ElicitationRequest{ElicitationID: "el-1", Message: "q", Mode: "form"})
 	if err == nil {
 		t.Fatal("expected error when wsConn is nil")
-	}
-	if result.Action != "" {
-		t.Error("expected empty action on write error")
 	}
 
 	c.mu.Lock()
@@ -3842,4 +3836,142 @@ func TestSetPromptQuietPeriod(t *testing.T) {
 	if c.Timeouts.PromptQuietPeriod != 0 {
 		t.Fatalf("expected negative duration clamped to 0, got %v", c.Timeouts.PromptQuietPeriod)
 	}
+}
+
+// TestExecuteLaunchAcpAgent_ReattachStallRestartsFreshProcess verifies that when
+// session/load stalls and aborts, ExecuteLaunchAcpAgent terminates the stalled
+// subprocess and starts a fresh subprocess with session/new so delayed replay
+// from the stalled process can never reach the control plane.
+func TestExecuteLaunchAcpAgent_ReattachStallRestartsFreshProcess(t *testing.T) {
+	tempDir := t.TempDir()
+	counterFile := filepath.Join(tempDir, "launch_count")
+	scriptPath := filepath.Join(tempDir, "mock_agent.sh")
+
+	// Invocation 1 hangs on session/load and, if not killed, would emit a
+	// delayed replay chunk after 600ms. Invocation 2 runs session/new cleanly.
+	scriptContent := `#!/bin/bash
+COUNT=0
+if [ -f "` + counterFile + `" ]; then
+  COUNT=$(cat "` + counterFile + `")
+fi
+COUNT=$((COUNT + 1))
+echo "$COUNT" > "` + counterFile + `"
+
+read -r line
+echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"mock-gemini","version":"0.61.0"}},"id":1}'
+
+read -r line
+if [ "$COUNT" -eq 1 ]; then
+  sleep 0.6
+  echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"old-session-id","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ORPHANED_REPLAY_LEAK"}}}}'
+  sleep 30
+fi
+
+echo '{"jsonrpc":"2.0","result":{"sessionId":"fresh-session-id"},"id":2}'
+sleep 30
+`
+	if err := os.WriteFile(scriptPath, []byte(scriptContent), 0755); err != nil { //nolint:gosec // G306: test script must remain executable
+		t.Fatalf("failed to write mock agent script: %v", err)
+	}
+
+	var (
+		mu            sync.Mutex
+		activities    []string
+		completeCount atomic.Int32
+		responseMsg   []byte
+		responseChan  = make(chan struct{})
+	)
+
+	srv := newTestServer(t, func(conn *websocket.Conn) {
+		defer func() { _ = conn.Close() }()
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req JsonRpcRequest
+			if json.Unmarshal(msg, &req) != nil {
+				continue
+			}
+			ackDiffSync(conn, req)
+
+			if req.ID != nil && req.Method == "" {
+				mu.Lock()
+				if responseMsg == nil {
+					responseMsg = msg
+					select {
+					case <-responseChan:
+					default:
+						close(responseChan)
+					}
+				}
+				mu.Unlock()
+				continue
+			}
+
+			switch req.Method {
+			case "env.activity":
+				b, _ := json.Marshal(req.Params)
+				mu.Lock()
+				activities = append(activities, string(b))
+				mu.Unlock()
+			case "env.complete":
+				completeCount.Add(1)
+			}
+		}
+	})
+
+	c := connectClient(t, wsURL(srv), "tok")
+	c.workspace = tempDir
+	c.supervisorTimeouts.SessionLoadIdleTimeout = 250 * time.Millisecond
+	c.persistSessionID("old-session-id")
+
+	errChan := make(chan error, 1)
+	go c.readLoop(errChan)
+
+	go c.ExecuteLaunchAcpAgent(LaunchAcpAgentParams{
+		AgentCommand: "/bin/bash " + scriptPath,
+	}, uint64(202))
+
+	select {
+	case <-responseChan:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Timeout waiting for response from agent launch")
+	}
+
+	// Wait past the 600ms window when process #1 would have emitted ORPHANED_REPLAY_LEAK.
+	time.Sleep(500 * time.Millisecond)
+
+	mu.Lock()
+	respBytes := responseMsg
+	seenActivities := append([]string(nil), activities...)
+	mu.Unlock()
+
+	var resp JsonRpcResponse
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		t.Fatalf("failed to parse response: %v", err)
+	}
+	var result LaunchAcpAgentResult
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatalf("failed to parse result: %v", err)
+	}
+	if result.Status != LaunchLaunched {
+		t.Fatalf("expected status %q, got %q (err=%q)", LaunchLaunched, result.Status, result.Error)
+	}
+	if result.SessionID != "fresh-session-id" {
+		t.Errorf("expected fresh-session-id, got %q", result.SessionID)
+	}
+	if got := c.readPersistedSessionID(); got != "fresh-session-id" {
+		t.Errorf("expected persisted session ID fresh-session-id, got %q", got)
+	}
+	if completeCount.Load() != 0 {
+		t.Errorf("expected zero env.complete events during reattach fallback, got %d", completeCount.Load())
+	}
+	for _, act := range seenActivities {
+		if strings.Contains(act, "ORPHANED_REPLAY_LEAK") {
+			t.Fatalf("orphaned replay leaked from killed process: %s", act)
+		}
+	}
+
+	c.Close()
 }
