@@ -105,12 +105,13 @@ sleep 30
 	// RequestTimeout is tight (shorter than the agent's startup delay); the
 	// handshake must rely on InitializeTimeout instead.
 	sup.Timeouts = SupervisorTimeouts{
-		CancelDelay:       10 * time.Millisecond,
-		ExitWait:          100 * time.Millisecond,
-		SigkillWait:       300 * time.Millisecond,
-		DrainWait:         100 * time.Millisecond,
-		RequestTimeout:    1 * time.Second,
-		InitializeTimeout: 5 * time.Second,
+		CancelDelay:            10 * time.Millisecond,
+		ExitWait:               100 * time.Millisecond,
+		SigkillWait:            300 * time.Millisecond,
+		DrainWait:              100 * time.Millisecond,
+		RequestTimeout:         1 * time.Second,
+		InitializeTimeout:      5 * time.Second,
+		SessionLoadIdleTimeout: 5 * time.Second,
 	}
 
 	agentCmd := "/bin/bash " + scriptPath

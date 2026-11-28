@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -99,10 +100,17 @@ func (c *Client) launchAcpAgentProcess(agentCommand string, logFiles []string, r
 
 	// Launch agent (creates transport, starts process, performs handshake)
 	if _, err := sup.Launch(cmd); err != nil {
-		sup.CleanupFailedLaunch(err.Error())
 		c.mu.Lock()
 		c.supervisor = nil
 		c.mu.Unlock()
+		if resumeSessionID != "" && errors.Is(err, runner.ErrReattachAborted) {
+			c.SendOutput(
+				fmt.Sprintf("[ACP] Session re-attach aborted (%v); restarting agent for a fresh session", err),
+				"stderr",
+			)
+			return c.launchAcpAgentProcess(agentCommand, logFiles, "")
+		}
+		sup.CleanupFailedLaunch(err.Error())
 		return err
 	}
 
