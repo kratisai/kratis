@@ -2,7 +2,7 @@ package com.kratisai.controlplane.api.restdto;
 
 import com.fasterxml.jackson.annotation.JsonValue;
 
-/** Topic status shown in the sidebar, derived from the latest execution. */
+/** Sidebar status; topics without executions report {@code PLANNING}. */
 public enum TopicStatus {
     WORKING("working"),
     PLANNING("Planning"),
