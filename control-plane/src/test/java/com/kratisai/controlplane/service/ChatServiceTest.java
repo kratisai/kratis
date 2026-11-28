@@ -88,13 +88,13 @@ class ChatServiceTest {
     }
 
     @Test
-    void listChatsForTeam_withoutExecution_returnsIdleAndChatActivity() {
+    void listChatsForTeam_withoutExecution_returnsPlanningAndChatActivity() {
         Instant updatedAt = Instant.parse("2026-05-01T10:00:00Z");
         ChatEntity chat = persistedChat(updatedAt);
 
         ChatDto dto = listSingleChat(chat, null, null, null, null, false);
 
-        assertThat(dto.status()).isEqualTo(TopicStatus.IDLE);
+        assertThat(dto.status()).isEqualTo(TopicStatus.PLANNING);
         assertThat(dto.lastActivityAt()).isEqualTo(updatedAt);
         assertThat(dto.lastActivityType()).isEqualTo(LastActivityType.CHAT);
         assertThat(dto.lastActivityTargetId()).isEqualTo(chat.getId().toString());
@@ -134,6 +134,13 @@ class ChatServiceTest {
 
         assertThat(listSingleChat(chat, execution, null, null, null, true).status())
                 .isEqualTo(TopicStatus.BLOCKED);
+    }
+
+    @Test
+    void listChatsForTeam_withoutExecutionButPendingHitl_returnsBlocked() {
+        ChatEntity chat = persistedChat(Instant.parse("2026-05-01T10:00:00Z"));
+
+        assertThat(listSingleChat(chat, null, null, null, null, true).status()).isEqualTo(TopicStatus.BLOCKED);
     }
 
     @Test

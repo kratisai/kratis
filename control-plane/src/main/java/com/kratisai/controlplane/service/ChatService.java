@@ -346,7 +346,7 @@ public class ChatService {
             return TopicStatus.PLANNING;
         }
         if (latest == null) {
-            return TopicStatus.IDLE;
+            return TopicStatus.PLANNING;
         }
         if (latest.getStatus() == SandboxExecutionStatus.RUNNING) {
             return TopicStatus.WORKING;
