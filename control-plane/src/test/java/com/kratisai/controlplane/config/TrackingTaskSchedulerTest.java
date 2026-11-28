@@ -55,11 +55,9 @@ class TrackingTaskSchedulerTest {
 
     @Test
     void awaitIdle_returnsImmediatelyWhenAlreadyIdle() {
-        long startNanos = System.nanoTime();
         for (int i = 0; i < 50; i++) {
             scheduler.awaitIdle(Duration.ofSeconds(5));
         }
-        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
-        assertThat(elapsedMs).isLessThan(100L);
+        assertThat(scheduler.slowPathInvocations()).isZero();
     }
 }

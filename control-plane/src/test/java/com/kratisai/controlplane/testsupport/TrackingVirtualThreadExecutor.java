@@ -13,6 +13,7 @@ public class TrackingVirtualThreadExecutor implements Executor, AutoCloseable {
 
     private final ExecutorService delegate = Executors.newVirtualThreadPerTaskExecutor();
     private final AtomicInteger inFlight = new AtomicInteger();
+    private final AtomicInteger slowPathInvocations = new AtomicInteger();
 
     @Override
     public void execute(@NonNull Runnable command) {
@@ -35,10 +36,15 @@ public class TrackingVirtualThreadExecutor implements Executor, AutoCloseable {
         return inFlight.get();
     }
 
+    public int slowPathInvocations() {
+        return slowPathInvocations.get();
+    }
+
     public void awaitIdle(Duration timeout) {
         if (inFlight.get() == 0) {
             return;
         }
+        slowPathInvocations.incrementAndGet();
         Awaitility.await()
                 .atMost(timeout)
                 .pollDelay(Duration.ZERO)

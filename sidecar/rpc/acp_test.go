@@ -3858,7 +3858,7 @@ COUNT=$((COUNT + 1))
 echo "$COUNT" > "` + counterFile + `"
 
 read -r line
-echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"mock-gemini","version":"0.61.0"}},"id":1}'
+echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"mock-gemini","version":"0.71.1"}},"id":1}'
 
 read -r line
 if [ "$COUNT" -eq 1 ]; then
