@@ -597,11 +597,14 @@ agent process lifecycle:
   same path.
 - `session/prompt` to send prompts (owned by `supervisor.Prompt()`)
 - `session/cancel` as a notification (no `id` field) during terminate
-- Session updates replayed while attaching (`session/load` or `session/resume`,
-  including Gemini CLI's asynchronous history stream that outlives the load
-  response) are suppressed until the replay wire goes quiet, so the control
-  plane's transcript is not duplicated; `Launch` returns only after that
-  window opens
+- Session updates replayed while attaching (`session/load` or `session/resume`) are suppressed
+  until the replay wire goes quiet, so the control plane's transcript is not duplicated; `Launch`
+  returns only after that window opens. Some agents return the load response before their history
+  stream drains, so the window is keyed on wire silence rather than on the response.
+- Re-attach waits as long as the agent keeps making progress (stdout/stderr traffic or process-group
+  CPU/I/O) instead of a fixed deadline. It aborts with `ErrReattachAborted` only on a genuine stall or
+  root-process exit; the tainted process is terminated and the launch retries with `session/new` on a
+  fresh process, so a delayed replay tail can never reach a live session.
 - Termination sequence (cancel permissions → session/cancel → stdin close → SIGTERM → SIGKILL); the
   session is deliberately left open so a later process can re-attach
 - Notification handling for `session/update`, `session/request_permission`

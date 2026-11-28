@@ -229,7 +229,7 @@ class AgentHarnessTest {
     void geminiSetupCommands_pinValidatedGeminiCliVersion() {
         // The ACP tool-output patch rewrites version-specific bundle code and fails if the anchor moved.
         assertThat(AgentHarness.valueOf("GEMINI").getSetupCommands()).anySatisfy(command -> assertThat(command)
-                .isEqualTo("npm install --prefix $HOME/gemini @google/gemini-cli@0.61.0"));
+                .isEqualTo("npm install --prefix $HOME/gemini @google/gemini-cli@0.71.1"));
     }
 
     @Test

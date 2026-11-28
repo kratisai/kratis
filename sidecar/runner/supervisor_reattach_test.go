@@ -274,7 +274,7 @@ func TestLaunchSessionLoadExtendsWhileWireActive(t *testing.T) {
 	scriptPath := tempDir + "/agent.sh"
 	body := `#!/bin/bash
 read -r line
-echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"gemini-cli","version":"0.61.0"}},"id":1}'
+echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"gemini-cli","version":"0.71.1"}},"id":1}'
 read -r line
 for i in $(seq 1 9); do
   sleep 0.08
@@ -334,7 +334,7 @@ func TestLaunchSessionLoadExtendsWhileProcessActive(t *testing.T) {
 	scriptPath := tempDir + "/agent.sh"
 	body := `#!/bin/bash
 read -r line
-echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"gemini-cli","version":"0.61.0"}},"id":1}'
+echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"gemini-cli","version":"0.71.1"}},"id":1}'
 read -r line
 sleep 0.7
 echo '{"jsonrpc":"2.0","result":{},"id":2}'
@@ -389,7 +389,7 @@ func TestLaunchSessionLoadAbortsWhenIdleAndDoesNotReuseProcess(t *testing.T) {
 	scriptPath := tempDir + "/agent.sh"
 	body := `#!/bin/bash
 read -r line
-echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"gemini-cli","version":"0.61.0"}},"id":1}'
+echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"gemini-cli","version":"0.71.1"}},"id":1}'
 read -r line
 if read -r -t 2 next_line; then
   touch "` + newCalledFile + `"
@@ -440,7 +440,7 @@ func TestLaunchSessionLoadAbortsImmediatelyOnProcessExit(t *testing.T) {
 	scriptPath := tempDir + "/agent.sh"
 	body := `#!/bin/bash
 read -r line
-echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"gemini-cli","version":"0.61.0"}},"id":1}'
+echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"gemini-cli","version":"0.71.1"}},"id":1}'
 read -r line
 exit 1
 `
@@ -488,7 +488,7 @@ func TestLaunchSessionLoadAbortsWhenRootExitsWithDescendantHoldingStdout(t *test
 	scriptPath := tempDir + "/agent.sh"
 	body := `#!/bin/bash
 read -r line
-echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"gemini-cli","version":"0.61.0"}},"id":1}'
+echo '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"gemini-cli","version":"0.71.1"}},"id":1}'
 read -r line
 (
   for i in $(seq 1 50); do

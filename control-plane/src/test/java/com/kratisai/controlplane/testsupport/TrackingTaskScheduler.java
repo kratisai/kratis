@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.awaitility.Awaitility;
 import org.jspecify.annotations.NonNull;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
@@ -13,6 +14,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 public class TrackingTaskScheduler extends ThreadPoolTaskScheduler {
 
     private final Set<ScheduledFuture<?>> outstanding = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger slowPathInvocations = new AtomicInteger();
 
     @Override
     public @NonNull ScheduledFuture<?> schedule(@NonNull Runnable task, @NonNull Instant startTime) {
@@ -36,11 +38,16 @@ public class TrackingTaskScheduler extends ThreadPoolTaskScheduler {
         return outstanding.size();
     }
 
+    public int slowPathInvocations() {
+        return slowPathInvocations.get();
+    }
+
     public void awaitIdle(Duration timeout) {
         prune();
         if (outstanding.isEmpty()) {
             return;
         }
+        slowPathInvocations.incrementAndGet();
         Awaitility.await()
                 .atMost(timeout)
                 .pollDelay(Duration.ZERO)
