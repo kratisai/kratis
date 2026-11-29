@@ -12,7 +12,10 @@ import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -245,9 +248,39 @@ public class GitHubApiService {
 
             return fetchInstallationAccessToken(installationId, jwt);
         } catch (Exception e) {
-            logger.error("Failed to fetch GitHub App installation token", e);
+            if (isTransportFailure(e)) {
+                // GitHub being unreachable is expected while offline or during a transient outage;
+                // the background refreshers retry on their next cycle.
+                logger.warn(
+                        "GitHub API unreachable while fetching installation token for {}: {}",
+                        installationId,
+                        rootCauseMessage(e));
+            } else {
+                logger.error("Failed to fetch GitHub App installation token", e);
+            }
             throw new RuntimeException("Failed to fetch GitHub App installation token: " + e.getMessage(), e);
         }
+    }
+
+    private static boolean isTransportFailure(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            if (current instanceof UnknownHostException
+                    || current instanceof SocketException
+                    || current instanceof SocketTimeoutException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private static String rootCauseMessage(Throwable error) {
+        Throwable current = error;
+        while (current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current.getMessage() != null ? current.getMessage() : current.toString();
     }
 
     private String fetchInstallationAccountLogin(String installationId, String jwt) {

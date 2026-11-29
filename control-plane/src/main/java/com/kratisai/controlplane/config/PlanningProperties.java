@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 public class PlanningProperties {
 
     private int maxIterations = 25;
-    private Duration llmTimeout = Duration.ofMinutes(2);
+    private Duration llmTimeout = Duration.ofMinutes(5);
     private Titles titles = new Titles();
 
     public int getMaxIterations() {
