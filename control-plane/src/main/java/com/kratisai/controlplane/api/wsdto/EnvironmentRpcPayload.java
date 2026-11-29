@@ -271,6 +271,7 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
             @JsonProperty("totalAdditions") int totalAdditions,
             @JsonProperty("totalDeletions") int totalDeletions,
             @JsonProperty("manifestDigest") String manifestDigest,
+            @JsonProperty("hasUnpushedChanges") boolean hasUnpushedChanges,
             @JsonProperty("files") List<EnvironmentConnectorResult.GitDiffManifestFile> files)
             implements InboundRequestPayload {
         public static final String METHOD = "env.diff_manifest";

@@ -436,13 +436,14 @@ type GitDiffManifestFile struct {
 
 // DiffManifestParams is the parameters payload for env.diff_manifest.
 type DiffManifestParams struct {
-	ExecutionID    string                `json:"executionId"`
-	BaseCommit     string                `json:"baseCommit"`
-	HeadCommit     string                `json:"headCommit"`
-	TotalAdditions int                   `json:"totalAdditions"`
-	TotalDeletions int                   `json:"totalDeletions"`
-	ManifestDigest string                `json:"manifestDigest"`
-	Files          []GitDiffManifestFile `json:"files"`
+	ExecutionID        string                `json:"executionId"`
+	BaseCommit         string                `json:"baseCommit"`
+	HeadCommit         string                `json:"headCommit"`
+	TotalAdditions     int                   `json:"totalAdditions"`
+	TotalDeletions     int                   `json:"totalDeletions"`
+	ManifestDigest     string                `json:"manifestDigest"`
+	HasUnpushedChanges bool                  `json:"hasUnpushedChanges"`
+	Files              []GitDiffManifestFile `json:"files"`
 }
 
 type DiffManifestResultType string

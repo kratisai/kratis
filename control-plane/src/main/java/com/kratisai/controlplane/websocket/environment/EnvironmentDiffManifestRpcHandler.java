@@ -16,6 +16,7 @@ import com.kratisai.controlplane.service.BlobStorageService;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.context.ApplicationEventPublisher;
@@ -69,6 +70,25 @@ public class EnvironmentDiffManifestRpcHandler
         Optional<ExecutionDiffSnapshot> existing = diffSnapshotRepository.findByExecutionId(execId);
         if (existing.isPresent()
                 && params.manifestDigest().equals(existing.get().getManifestDigest())) {
+            ExecutionDiffSnapshot current = existing.get();
+            boolean metadataChanged = !Objects.equals(params.headCommit(), current.getHeadCommit())
+                    || params.hasUnpushedChanges() != current.isHasUnpushedChanges()
+                    || (params.baseCommit() != null
+                            && !params.baseCommit().isBlank()
+                            && !params.baseCommit().equals(current.getBaseCommit()));
+            if (!metadataChanged) {
+                return Flux.just(new DiffManifestResult(DiffManifestStatus.COMMITTED, List.of()));
+            }
+            if (params.baseCommit() != null && !params.baseCommit().isBlank()) {
+                current.setBaseCommit(params.baseCommit());
+                execution.setBaseCommitSha(params.baseCommit());
+            }
+            current.setHeadCommit(params.headCommit());
+            current.setHasUnpushedChanges(params.hasUnpushedChanges());
+            diffSnapshotRepository.save(current);
+            chatRepository.touchUpdatedAt(execution.getChat().getId(), Instant.now());
+            eventPublisher.publishEvent(new SandboxExecutionDiffChangedEvent(
+                    execution.getChat().getTeam().getId(), execution.getChat().getId(), execId));
             return Flux.just(new DiffManifestResult(DiffManifestStatus.COMMITTED, List.of()));
         }
 
@@ -98,7 +118,8 @@ public class EnvironmentDiffManifestRpcHandler
                 params.totalAdditions(),
                 params.totalDeletions(),
                 summaryJson,
-                params.manifestDigest()));
+                params.manifestDigest(),
+                params.hasUnpushedChanges()));
 
         snapshot.setBaseCommit(params.baseCommit());
         snapshot.setHeadCommit(params.headCommit());
@@ -106,6 +127,7 @@ public class EnvironmentDiffManifestRpcHandler
         snapshot.setTotalDeletions(params.totalDeletions());
         snapshot.setSummaryJson(summaryJson);
         snapshot.setManifestDigest(params.manifestDigest());
+        snapshot.setHasUnpushedChanges(params.hasUnpushedChanges());
         if (params.baseCommit() != null && !params.baseCommit().isBlank()) {
             execution.setBaseCommitSha(params.baseCommit());
         }

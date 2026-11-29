@@ -125,7 +125,7 @@ class SandboxExecutionDiffServiceTest {
     }
 
     private ExecutionDiffSnapshot snapshot(String manifestJson) {
-        return new ExecutionDiffSnapshot(executionId, "commit-1", "commit-2", 8, 2, manifestJson, "digest-1");
+        return new ExecutionDiffSnapshot(executionId, "commit-1", "commit-2", 8, 2, manifestJson, "digest-1", true);
     }
 
     private void storedSection(String sha, String section) {

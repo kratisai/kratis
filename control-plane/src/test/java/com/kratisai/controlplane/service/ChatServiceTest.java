@@ -161,14 +161,14 @@ class ChatServiceTest {
         changeSet.setManifestDigest("digest-1");
         changeSet.setPrStatus(PublishedPrStatus.OPEN);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1", false);
 
         assertThat(listSingleChat(chat, execution, snapshot, null, null, false).status())
                 .isEqualTo(TopicStatus.MR_PUSHED);
     }
 
     @Test
-    void listChatsForTeam_legacyStatsDigestAfterPublish_returnsMrPushed() {
+    void listChatsForTeam_directAgentPushWithDifferentDigest_returnsMrPushed() {
         ChatEntity chat = persistedChat(Instant.parse("2026-05-01T10:00:00Z"));
         SandboxExecution execution = execution(chat, SandboxExecutionStatus.IDLE);
         ChangeSet changeSet = new ChangeSet(
@@ -181,24 +181,25 @@ class ChatServiceTest {
                 "https://github.com/test/repo/pull/42",
                 "main",
                 Instant.parse("2026-05-01T11:30:00Z"));
-        changeSet.setManifestDigest("59472c982ff0720ee43bcc1948efec0912c0e3cd7355c34158ccbd73a746aaef");
+        changeSet.setManifestDigest("published-digest");
         changeSet.setPrStatus(PublishedPrStatus.OPEN);
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot = new ExecutionDiffSnapshot(
                 execution.getId(),
                 "base",
-                "head",
+                "head-pushed-by-agent",
                 1,
                 0,
                 "[{\"path\":\"src/App.tsx\",\"status\":\"MODIFIED\",\"additions\":1,\"deletions\":0}]",
-                "diff-manifest-digest");
+                "different-diff-manifest-digest",
+                false);
 
         assertThat(listSingleChat(chat, execution, snapshot, null, null, false).status())
                 .isEqualTo(TopicStatus.MR_PUSHED);
     }
 
     @Test
-    void listChatsForTeam_legacyStatsDigestWithNewChanges_returnsReadyToPublish() {
+    void listChatsForTeam_unpushedChangesAfterOpenPr_returnsReadyToPublish() {
         ChatEntity chat = persistedChat(Instant.parse("2026-05-01T10:00:00Z"));
         SandboxExecution execution = execution(chat, SandboxExecutionStatus.IDLE);
         ChangeSet changeSet = new ChangeSet(
@@ -211,7 +212,7 @@ class ChatServiceTest {
                 "https://github.com/test/repo/pull/42",
                 "main",
                 Instant.parse("2026-05-01T11:30:00Z"));
-        changeSet.setManifestDigest("59472c982ff0720ee43bcc1948efec0912c0e3cd7355c34158ccbd73a746aaef");
+        changeSet.setManifestDigest("published-digest");
         changeSet.setPrStatus(PublishedPrStatus.OPEN);
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot = new ExecutionDiffSnapshot(
@@ -221,7 +222,8 @@ class ChatServiceTest {
                 2,
                 0,
                 "[{\"path\":\"src/App.tsx\",\"status\":\"MODIFIED\",\"additions\":2,\"deletions\":0}]",
-                "diff-manifest-digest");
+                "diff-manifest-digest",
+                true);
 
         assertThat(listSingleChat(chat, execution, snapshot, null, null, false).status())
                 .isEqualTo(TopicStatus.READY_TO_PUBLISH);
@@ -232,7 +234,7 @@ class ChatServiceTest {
         ChatEntity chat = persistedChat(Instant.parse("2026-05-01T10:00:00Z"));
         SandboxExecution execution = execution(chat, SandboxExecutionStatus.COMPLETED);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 1, 0, "[]", "digest");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 1, 0, "[]", "digest", true);
 
         assertThat(listSingleChat(chat, execution, snapshot, null, null, false).status())
                 .isEqualTo(TopicStatus.READY_TO_PUBLISH);
@@ -246,7 +248,7 @@ class ChatServiceTest {
         changeSet.setManifestDigest("published-digest");
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 2, 0, "[]", "new-digest");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 2, 0, "[]", "new-digest", true);
 
         assertThat(listSingleChat(chat, execution, snapshot, null, null, false).status())
                 .isEqualTo(TopicStatus.READY_TO_PUBLISH);
@@ -257,7 +259,7 @@ class ChatServiceTest {
         ChatEntity chat = persistedChat(Instant.parse("2026-05-01T10:00:00Z"));
         SandboxExecution execution = execution(chat, SandboxExecutionStatus.COMPLETED);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 3, "[]", "digest");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 3, "[]", "digest", false);
 
         assertThat(listSingleChat(chat, execution, snapshot, null, null, false).status())
                 .isEqualTo(TopicStatus.READY_TO_PUBLISH);
@@ -272,7 +274,7 @@ class ChatServiceTest {
         changeSet.setPrStatus(PublishedPrStatus.MERGED);
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1", false);
 
         assertThat(listSingleChat(chat, execution, snapshot, null, null, false).status())
                 .isEqualTo(TopicStatus.MR_MERGED);
@@ -287,7 +289,7 @@ class ChatServiceTest {
         changeSet.setPrStatus(PublishedPrStatus.MERGED);
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 7, 2, "[]", "digest-2");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 7, 2, "[]", "digest-2", true);
 
         assertThat(listSingleChat(chat, execution, snapshot, null, null, false).status())
                 .isEqualTo(TopicStatus.READY_TO_PUBLISH);
@@ -304,7 +306,7 @@ class ChatServiceTest {
         changeSet.setPrMergedAt(Instant.parse("2026-05-01T12:05:00Z"));
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1", false);
 
         assertThat(listSingleChat(chat, execution, snapshot, Instant.parse("2026-05-01T13:00:00Z"), null, false)
                         .status())
@@ -322,7 +324,7 @@ class ChatServiceTest {
         changeSet.setPrMergedAt(Instant.parse("2026-05-01T12:05:00Z"));
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1", false);
 
         assertThat(listSingleChat(chat, execution, snapshot, Instant.parse("2026-05-01T11:30:00Z"), null, false)
                         .status())
@@ -341,7 +343,7 @@ class ChatServiceTest {
         changeSet.setPrMergedAt(Instant.parse("2026-05-01T12:05:00Z"));
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1", false);
 
         assertThat(listSingleChat(chat, execution, snapshot, null, null, false).status())
                 .isEqualTo(TopicStatus.MR_MERGED);
@@ -359,7 +361,7 @@ class ChatServiceTest {
         execution.addChangeSet(changeSet);
         when(chatFluxRegistry.containsKey(chat.getId())).thenReturn(true);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1", false);
 
         assertThat(listSingleChat(chat, execution, snapshot, Instant.parse("2026-05-01T13:00:00Z"), null, false)
                         .status())
@@ -376,7 +378,7 @@ class ChatServiceTest {
         changeSet.setPrStatus(PublishedPrStatus.OPEN);
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1", false);
 
         assertThat(listSingleChat(chat, execution, snapshot, Instant.parse("2026-05-01T13:00:00Z"), null, false)
                         .status())
@@ -392,21 +394,22 @@ class ChatServiceTest {
         changeSet.setPrStatus(PublishedPrStatus.CLOSED);
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1", false);
 
         assertThat(listSingleChat(chat, execution, snapshot, null, null, false).status())
                 .isEqualTo(TopicStatus.IDLE);
     }
 
     @Test
-    void listChatsForTeam_legacyMergedChangeSetWithoutDigest_returnsMrMerged() {
+    void listChatsForTeam_mergedPullRequestWithDirectAgentPushAndDiffRemaining_returnsMrMerged() {
         ChatEntity chat = persistedChat(Instant.parse("2026-05-01T10:00:00Z"));
         SandboxExecution execution = execution(chat, SandboxExecutionStatus.IDLE);
         ChangeSet changeSet = new ChangeSet(execution, 1, "base", "push", "feature", 42L, "url", "main", Instant.now());
+        changeSet.setManifestDigest("published-digest");
         changeSet.setPrStatus(PublishedPrStatus.MERGED);
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 7, 2, "[]", "current-digest");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 7, 2, "[]", "current-digest", false);
 
         assertThat(listSingleChat(chat, execution, snapshot, null, null, false).status())
                 .isEqualTo(TopicStatus.MR_MERGED);
@@ -419,7 +422,7 @@ class ChatServiceTest {
         ChangeSet changeSet = new ChangeSet(execution, 1, "base", "push", "feature", 42L, "url", "main", Instant.now());
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 7, 2, "[]", "current-digest");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 7, 2, "[]", "current-digest", false);
 
         assertThat(listSingleChat(chat, execution, snapshot, null, null, false).status())
                 .isEqualTo(TopicStatus.MR_PUSHED);
@@ -498,7 +501,7 @@ class ChatServiceTest {
         execution.setStartedAt(Instant.parse("2026-05-02T11:00:00Z"));
         execution.setCompletedAt(completedAt);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest", false);
         snapshot.setUpdatedAt(completedAt);
 
         ChatDto dto = listSingleChat(chat, execution, snapshot, null, null, false);
@@ -518,7 +521,7 @@ class ChatServiceTest {
         changeSet.setPrStatus(PublishedPrStatus.OPEN);
         execution.addChangeSet(changeSet);
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1");
+                new ExecutionDiffSnapshot(execution.getId(), "base", "head", 0, 0, "[]", "digest-1", false);
         snapshot.setUpdatedAt(Instant.parse("2026-05-01T11:30:00Z"));
 
         CanvasRepository.CanvasActivity canvas = mock(CanvasRepository.CanvasActivity.class);

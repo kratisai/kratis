@@ -101,9 +101,12 @@ The git remote decides the state; the database is a cache for rendering.
    **Create a new Pull Request** by default when it is merged or closed.
 4. `publish-pr` accepts `createNewPr` and `newBranchName`. An explicit request for a new PR, or a
    latest PR that is not open, opens a new PR instead of pushing to the old branch.
+   When no PR is recorded, publish asks the provider for an open PR on the chosen branch and
+   updates it instead of attempting a duplicate.
 5. `env.git_push` derives a fresh branch (`kratis/<executionId>-<n>`) when the requested branch is
-   already merged into the target. The result reports `requestedBranch`, `branchCreated`, and
-   `previousBranchMerged`.
+   already merged into the target. A branch that exists on `origin` without a recorded PR is
+   rebased onto its remote tip and pushed under a lease on that observed tip. The result reports
+   `requestedBranch`, `branchCreated`, and `previousBranchMerged`.
 
 Branch names chosen by the user are kept unless the sidecar had to derive one.
 
@@ -133,13 +136,16 @@ The rebase then replays only the delta.
 Sidecar push order:
 
 1. Fetch `origin`.
-2. Create the delta commit.
-3. Reset the local branch with `git checkout -B <branch>`.
-4. If `origin/<feature>` advanced, rebase onto it.
+2. Reset the local branch with `git checkout -B <branch>`. The working tree carries the changes.
+3. Create the delta commit on that branch.
+4. If the remote branch exists (republish), rebase onto its fetched tip.
 5. If `origin/<target>` is not an ancestor, rebase onto it.
-6. On republish, push with `--force-with-lease` on the fetched tip.
+6. Push. When the remote branch exists, push with `--force-with-lease` pinned to the fetched tip.
 
 The delta commit is a normal commit, so rebase replays it.
+If the requested branch was already merged, the sidecar derives `kratis/<executionId>-<n>`
+and the control plane opens a new PR for it instead of updating the merged PR.
+If listing remote branches fails, the publish fails rather than guessing a free name.
 
 On conflict, abort the rebase.
 Return `-32001 REBASE_CONFLICT` (HTTP 409).

@@ -359,3 +359,132 @@ func TestComputeChangeSetStats_InvalidBaseReturnsError(t *testing.T) {
 		t.Fatal("Expected an error for an invalid base commit, got nil")
 	}
 }
+
+func TestGitObservePublish_AgentRebaseClearsIncomingWithStalePersistedBase(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	const branch = "feat/agent-rebased"
+	runGitCmd(t, workDir, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(workDir, "work.txt"), []byte("agent work\n"), 0600); err != nil {
+		t.Fatalf("Failed to write work.txt: %v", err)
+	}
+	runGitCmd(t, workDir, "add", "work.txt")
+	runGitCmd(t, workDir, "commit", "-m", "feat: agent work")
+	staleBase := gitOutput(t, workDir, "rev-parse", "main")
+
+	upstreamDir := t.TempDir()
+	runGitCmd(t, upstreamDir, "clone", bareDir, ".")
+	runGitCmd(t, upstreamDir, "config", "user.name", "Upstream")
+	runGitCmd(t, upstreamDir, "config", "user.email", "upstream@kratis.ai")
+	if err := os.WriteFile(filepath.Join(upstreamDir, "upstream.txt"), []byte("upstream\n"), 0600); err != nil {
+		t.Fatalf("Failed to write upstream.txt: %v", err)
+	}
+	runGitCmd(t, upstreamDir, "add", "upstream.txt")
+	runGitCmd(t, upstreamDir, "commit", "-m", "chore: upstream change")
+	runGitCmd(t, upstreamDir, "push", "origin", "main")
+
+	runGitCmd(t, workDir, "fetch", "origin")
+	runGitCmd(t, workDir, "rebase", "origin/main")
+
+	client, received := connectedGitClient(t, workDir)
+	client.persistExecutionBaseSha(staleBase)
+	client.ExecuteGitObservePublish(GitObservePublishParams{
+		ExecutionID: "exec-agent-rebased",
+		HeadBranch:  branch,
+	}, "req-agent-rebased")
+
+	select {
+	case data := <-received:
+		var resp jsonRpcSuccessEnvelope[GitObservePublishResult]
+		if err := json.Unmarshal(data, &resp); err != nil {
+			t.Fatalf("Failed to parse observe response: %v, raw: %s", err, string(data))
+		}
+		if resp.Result.ExecutionBaseSha != staleBase {
+			t.Errorf("Expected persisted executionBaseSha %s to be reported unchanged, got %s", staleBase, resp.Result.ExecutionBaseSha)
+		}
+		if resp.Result.IncomingCommitCount != 0 {
+			t.Errorf("Expected incomingCommitCount=0 after agent rebase onto origin/main, got %d", resp.Result.IncomingCommitCount)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Timeout waiting for observe response")
+	}
+}
+
+func TestExecuteGitPublish_AgentRebaseWithStalePersistedBasePublishes(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	const branch = "feat/agent-publish"
+	runGitCmd(t, workDir, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(workDir, "work.txt"), []byte("agent work\n"), 0600); err != nil {
+		t.Fatalf("Failed to write work.txt: %v", err)
+	}
+	runGitCmd(t, workDir, "add", "work.txt")
+	runGitCmd(t, workDir, "commit", "-m", "feat: agent work")
+	staleBase := gitOutput(t, workDir, "rev-parse", "main")
+
+	upstreamDir := t.TempDir()
+	runGitCmd(t, upstreamDir, "clone", bareDir, ".")
+	runGitCmd(t, upstreamDir, "config", "user.name", "Upstream")
+	runGitCmd(t, upstreamDir, "config", "user.email", "upstream@kratis.ai")
+	if err := os.WriteFile(filepath.Join(upstreamDir, "upstream.txt"), []byte("upstream\n"), 0600); err != nil {
+		t.Fatalf("Failed to write upstream.txt: %v", err)
+	}
+	runGitCmd(t, upstreamDir, "add", "upstream.txt")
+	runGitCmd(t, upstreamDir, "commit", "-m", "chore: upstream change")
+	runGitCmd(t, upstreamDir, "push", "origin", "main")
+
+	runGitCmd(t, workDir, "fetch", "origin")
+	runGitCmd(t, workDir, "rebase", "origin/main")
+	if err := os.WriteFile(filepath.Join(workDir, "local.txt"), []byte("local delta\n"), 0600); err != nil {
+		t.Fatalf("Failed to write local.txt: %v", err)
+	}
+
+	client, received := connectedGitClient(t, workDir)
+	client.persistExecutionBaseSha(staleBase)
+	client.ExecuteGitPublish(GitPushParams{
+		BranchName:    branch,
+		CommitMessage: "feat: publish after rebase",
+		Squash:        true,
+		DefaultBranch: "main",
+		CreateBranch:  true,
+		ExecutionID:   "exec-agent-publish",
+	}, "req-agent-publish")
+
+	result := awaitGitPushResult(t, received)
+	if result.BranchName != branch {
+		t.Errorf("Expected publish to branch %q, got %q", branch, result.BranchName)
+	}
+	files := gitOutput(t, bareDir, "diff", "--name-only", "main.."+branch)
+	for _, expected := range []string{"work.txt", "local.txt"} {
+		if !strings.Contains(files, expected) {
+			t.Errorf("Expected %s on the published branch, got %q", expected, files)
+		}
+	}
+	if strings.Contains(files, "upstream.txt") {
+		t.Errorf("Upstream change must not be part of the published delta, got %q", files)
+	}
+}
+
+func TestDeriveNewBranchName_FailsWhenRemoteListingFails(t *testing.T) {
+	workDir := t.TempDir()
+	client := newTestClient(t, workDir)
+
+	name, err := client.deriveNewBranchName(workDir, os.Environ(), "exec-no-remote", "feat/x")
+	if err == nil {
+		t.Fatalf("Expected an error when origin cannot be listed, got branch %q", name)
+	}
+	if name != "" {
+		t.Errorf("Expected no branch name on failure, got %q", name)
+	}
+	if !strings.Contains(err.Error(), "output:") || !strings.Contains(err.Error(), "fatal:") {
+		t.Errorf("Expected git's stderr diagnostic in the error, got %q", err.Error())
+	}
+}

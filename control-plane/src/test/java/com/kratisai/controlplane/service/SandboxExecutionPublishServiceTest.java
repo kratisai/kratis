@@ -1294,8 +1294,8 @@ class SandboxExecutionPublishServiceTest {
         stubExecutionLookup();
         stubWorkspaceObserve();
         when(executionDiffSnapshotRepository.findByExecutionId(executionId))
-                .thenReturn(Optional.of(
-                        new ExecutionDiffSnapshot(executionId, "base", "head", 1, 0, "[]", "diff-manifest-digest")));
+                .thenReturn(Optional.of(new ExecutionDiffSnapshot(
+                        executionId, "base", "head", 1, 0, "[]", "diff-manifest-digest", true)));
 
         EnvironmentConnectorResult.GitPush pushResult = new EnvironmentConnectorResult.GitPush(
                 "sha123", "feature-branch", "refs/heads/feature-branch", "SUCCESS");
@@ -1416,8 +1416,8 @@ class SandboxExecutionPublishServiceTest {
         stubExecutionLookup();
         stubWorkspaceObserve();
         when(executionDiffSnapshotRepository.findByExecutionId(executionId))
-                .thenReturn(Optional.of(
-                        new ExecutionDiffSnapshot(executionId, "base", "head", 1, 0, "[]", "diff-manifest-digest")));
+                .thenReturn(Optional.of(new ExecutionDiffSnapshot(
+                        executionId, "base", "head", 1, 0, "[]", "diff-manifest-digest", true)));
 
         RepoProvider repoProvider = mock(RepoProvider.class);
         when(repoProvider.supportsPullRequests()).thenReturn(true);
@@ -1486,6 +1486,100 @@ class SandboxExecutionPublishServiceTest {
                 ArgumentCaptor.forClass(EnvironmentRpcPayload.GitPush.class);
         verify(environmentRpcClient).request(eq(envId), pushCaptor.capture(), anyLong(), eq(TimeUnit.SECONDS));
         assertThat(pushCaptor.getValue().branchName()).isEqualTo(expectedBranch);
+    }
+
+    @Test
+    void publishPullRequest_openPrMissingFromHistory_updatesExistingPr() throws Exception {
+        stubExecutionLookup();
+        stubWorkspaceObserve();
+
+        RepoProvider repoProvider = mock(RepoProvider.class);
+        when(repoProvider.supportsPullRequests()).thenReturn(true);
+        when(providerRegistry.getProvider(repository)).thenReturn(repoProvider);
+
+        GitAuthMaterial auth = GitAuthMaterial.ofToken("pat-token");
+        when(credentialResolver.resolve(repository)).thenReturn(auth);
+
+        PullRequestSnapshot existingPr = new PullRequestSnapshot(
+                77,
+                PullRequestSnapshot.PullRequestState.OPEN,
+                "https://github.com/test/repo/pull/77",
+                "feat/pushed",
+                "main",
+                "sha-remote",
+                null);
+        when(repoProvider.findOpenPullRequestForHead(repository, auth, "feat/pushed"))
+                .thenReturn(Optional.of(existingPr));
+
+        when(environmentRpcClient.request(
+                        eq(envId), any(EnvironmentRpcPayload.GitPush.class), anyLong(), eq(TimeUnit.SECONDS)))
+                .thenReturn(new EnvironmentConnectorResult.GitPush(
+                        "sha-new", "feat/pushed", "refs/heads/feat/pushed", "SUCCESS"));
+
+        PublishPrRequestDto request = new PublishPrRequestDto("feat/pushed", "main", "Title", "Body", false, true);
+
+        PullRequestResultDto result = service.publishPullRequest(userId, chatId, executionId, request);
+
+        assertThat(result.prNumber()).isEqualTo(77);
+        assertThat(result.prUrl()).isEqualTo("https://github.com/test/repo/pull/77");
+        verify(repoProvider, never()).createPullRequest(any(), any(), any());
+
+        ArgumentCaptor<EnvironmentRpcPayload.GitPush> pushCaptor =
+                ArgumentCaptor.forClass(EnvironmentRpcPayload.GitPush.class);
+        verify(environmentRpcClient).request(eq(envId), pushCaptor.capture(), anyLong(), eq(TimeUnit.SECONDS));
+        assertThat(pushCaptor.getValue().force()).isTrue();
+
+        ArgumentCaptor<ChangeSet> changeSetCaptor = ArgumentCaptor.forClass(ChangeSet.class);
+        verify(changeSetRepository).save(changeSetCaptor.capture());
+        assertThat(changeSetCaptor.getValue().getPrNumber()).isEqualTo(77);
+    }
+
+    @Test
+    void publishPullRequest_sidecarDerivedBranchFromMergedPr_createsNewPrInsteadOfUpdating() throws Exception {
+        stubExecutionLookup();
+        stubWorkspaceObserve();
+
+        RepoProvider repoProvider = mock(RepoProvider.class);
+        when(repoProvider.supportsPullRequests()).thenReturn(true);
+        when(providerRegistry.getProvider(repository)).thenReturn(repoProvider);
+
+        GitAuthMaterial auth = GitAuthMaterial.ofToken("pat-token");
+        when(credentialResolver.resolve(repository)).thenReturn(auth);
+
+        PullRequestSnapshot mergedPr = new PullRequestSnapshot(
+                77,
+                PullRequestSnapshot.PullRequestState.OPEN,
+                "https://github.com/test/repo/pull/77",
+                "feat/pushed",
+                "main",
+                "sha-remote",
+                null);
+        when(repoProvider.findOpenPullRequestForHead(repository, auth, "feat/pushed"))
+                .thenReturn(Optional.of(mergedPr));
+
+        when(environmentRpcClient.request(
+                        eq(envId), any(EnvironmentRpcPayload.GitPush.class), anyLong(), eq(TimeUnit.SECONDS)))
+                .thenReturn(new EnvironmentConnectorResult.GitPush(
+                        "sha-new", "kratis/exec-2", "refs/heads/kratis/exec-2", "SUCCESS", "feat/pushed", true, true));
+
+        PullRequestResultDto createdPr =
+                new PullRequestResultDto(88, "https://github.com/test/repo/pull/88", "kratis/exec-2", "main");
+        when(repoProvider.createPullRequest(eq(repository), eq(auth), any(CreatePullRequestCommand.class)))
+                .thenReturn(createdPr);
+
+        PublishPrRequestDto request = new PublishPrRequestDto("feat/pushed", "main", "Title", "Body", false, true);
+
+        PullRequestResultDto result = service.publishPullRequest(userId, chatId, executionId, request);
+
+        assertThat(result.prNumber()).isEqualTo(88);
+        ArgumentCaptor<CreatePullRequestCommand> commandCaptor =
+                ArgumentCaptor.forClass(CreatePullRequestCommand.class);
+        verify(repoProvider).createPullRequest(eq(repository), eq(auth), commandCaptor.capture());
+        assertThat(commandCaptor.getValue().headBranch()).isEqualTo("kratis/exec-2");
+        ArgumentCaptor<ChangeSet> changeSetCaptor = ArgumentCaptor.forClass(ChangeSet.class);
+        verify(changeSetRepository).save(changeSetCaptor.capture());
+        assertThat(changeSetCaptor.getValue().getPrNumber()).isEqualTo(88);
+        assertThat(changeSetCaptor.getValue().getBranchName()).isEqualTo("kratis/exec-2");
     }
 
     @Test
@@ -2307,8 +2401,8 @@ class SandboxExecutionPublishServiceTest {
         stubExecutionLookup();
         stubWorkspaceObserve();
         when(executionDiffSnapshotRepository.findByExecutionId(executionId))
-                .thenReturn(Optional.of(
-                        new ExecutionDiffSnapshot(executionId, "base", "head", 1, 0, "[]", "diff-manifest-digest")));
+                .thenReturn(Optional.of(new ExecutionDiffSnapshot(
+                        executionId, "base", "head", 1, 0, "[]", "diff-manifest-digest", true)));
 
         RepoProvider repoProvider = mock(RepoProvider.class);
         when(repoProvider.supportsPullRequests()).thenReturn(true);

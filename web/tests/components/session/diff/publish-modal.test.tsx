@@ -199,6 +199,35 @@ describe('PublishModal', () => {
     expect(screen.queryByRole('button', { name: /create pull request/i })).not.toBeInTheDocument()
   })
 
+  it('refetches live capabilities on reopen even within the app-wide staleTime', async () => {
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 1000 * 60 * 5 } },
+    })
+    const capabilitiesSpy = vi
+      .spyOn(publishApi, 'fetchPublishCapabilities')
+      .mockResolvedValueOnce(
+        makeCapabilities({
+          changeSet: { additions: 0, deletions: 0, digest: 'digest-stale', files: [] },
+          incomingCommits: 1,
+          status: 'REBASE_REQUIRED',
+        }),
+      )
+      .mockResolvedValueOnce(makeCapabilities({ incomingCommits: 0, status: 'UP_TO_DATE' }))
+
+    const { rerender } = renderModal()
+    expect(await screen.findByText(/rebase required/i)).toBeInTheDocument()
+
+    rerender(modalTree({ open: false }))
+    rerender(modalTree({ open: true }))
+
+    await waitFor(() => {
+      expect(capabilitiesSpy).toHaveBeenCalledTimes(2)
+    })
+    await waitFor(() => {
+      expect(screen.queryByText(/rebase required/i)).not.toBeInTheDocument()
+    })
+  })
+
   it('renders rebase required and enables rebase action', async () => {
     vi.spyOn(publishApi, 'fetchPublishCapabilities').mockResolvedValue(
       makeCapabilities({

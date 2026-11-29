@@ -502,3 +502,166 @@ func TestRemoteBranchHeadSha_ErrorIsNotTreatedAsAbsent(t *testing.T) {
 		t.Errorf("Expected error from remoteBranchHeadSha on non-git dir, got nil")
 	}
 }
+
+func awaitGitPushResult(t *testing.T, received chan []byte) GitPushResult {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case data := <-received:
+			var response JsonRpcResponse
+			if err := json.Unmarshal(data, &response); err != nil {
+				continue
+			}
+			if response.Error != nil {
+				t.Fatalf("git_push failed: [%d] %s: %v", response.Error.Code, response.Error.Message, response.Error.Data)
+			}
+			var envelope jsonRpcSuccessEnvelope[GitPushResult]
+			if err := json.Unmarshal(data, &envelope); err == nil && envelope.Result.Status == "success" {
+				return envelope.Result
+			}
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	t.Fatal("Timed out waiting for a git_push response")
+	return GitPushResult{}
+}
+
+// pushBranchFromWorkspace pushes a branch containing work.txt and leaves the
+// workspace back on main with no local copy of the branch, so the branch tip is
+// only known from origin. This mirrors an agent that pushed the branch directly
+// before the publish dialog ran.
+func pushBranchFromWorkspace(t *testing.T, workDir, branch string, content string) {
+	t.Helper()
+	runGitCmd(t, workDir, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(workDir, "work.txt"), []byte(content), 0600); err != nil {
+		t.Fatalf("Failed to write work.txt: %v", err)
+	}
+	runGitCmd(t, workDir, "add", "work.txt")
+	runGitCmd(t, workDir, "commit", "-m", "feat: agent pushed "+branch)
+	runGitCmd(t, workDir, "push", "-u", "origin", branch)
+	runGitCmd(t, workDir, "checkout", "main")
+	runGitCmd(t, workDir, "branch", "-D", branch)
+}
+
+func TestExecuteGitPublish_ExistingRemoteBranchAbsorbsLocalDelta(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	const branch = "feat/already-pushed"
+	pushBranchFromWorkspace(t, workDir, branch, "agent work\n")
+
+	if err := os.WriteFile(filepath.Join(workDir, "local.txt"), []byte("local delta\n"), 0600); err != nil {
+		t.Fatalf("Failed to write local.txt: %v", err)
+	}
+
+	client, received := connectedGitClient(t, workDir)
+	client.ExecuteGitPublish(GitPushParams{
+		BranchName:    branch,
+		CommitMessage: "feat: local delta",
+		Squash:        true,
+		DefaultBranch: "main",
+		CreateBranch:  true,
+		ExecutionID:   "exec-existing",
+	}, "req-existing-branch")
+
+	result := awaitGitPushResult(t, received)
+	if result.RequestedBranch != branch {
+		t.Errorf("Expected requestedBranch %q, got %q", branch, result.RequestedBranch)
+	}
+	if result.BranchCreated {
+		t.Errorf("Expected the existing branch to be reused, but branchCreated was true")
+	}
+	if result.PreviousBranchMerged {
+		t.Errorf("Expected previousBranchMerged=false for an unmerged branch")
+	}
+
+	files := gitOutput(t, bareDir, "diff", "--name-only", "main.."+branch)
+	for _, expected := range []string{"work.txt", "local.txt"} {
+		if !strings.Contains(files, expected) {
+			t.Errorf("Expected %s on the published branch, got %q", expected, files)
+		}
+	}
+	subjects := gitOutput(t, bareDir, "log", "--format=%s", branch)
+	if !strings.Contains(subjects, "feat: agent pushed "+branch) {
+		t.Errorf("Expected the agent's pushed commit to stay in history, got %q", subjects)
+	}
+}
+
+func TestExecuteGitPublish_ExistingRemoteBranchAheadOfWorkspaceIsNotRewound(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	const branch = "feat/remote-ahead"
+	pushBranchFromWorkspace(t, workDir, branch, "remote work\n")
+	remoteTip := gitOutput(t, bareDir, "rev-parse", branch)
+
+	client, received := connectedGitClient(t, workDir)
+	client.ExecuteGitPublish(GitPushParams{
+		BranchName:    branch,
+		CommitMessage: "no local changes",
+		Squash:        true,
+		DefaultBranch: "main",
+		CreateBranch:  true,
+		ExecutionID:   "exec-remote-ahead",
+	}, "req-remote-ahead")
+
+	result := awaitGitPushResult(t, received)
+	if result.CommitSha != remoteTip {
+		t.Errorf("Expected the published commit to be the remote tip %s, got %s", remoteTip, result.CommitSha)
+	}
+	if got := gitOutput(t, bareDir, "rev-parse", branch); got != remoteTip {
+		t.Errorf("Expected remote tip %s to be preserved, got %s", remoteTip, got)
+	}
+	files := gitOutput(t, bareDir, "diff", "--name-only", "main.."+branch)
+	if !strings.Contains(files, "work.txt") {
+		t.Errorf("Expected the remote work to survive, got %q", files)
+	}
+}
+
+func TestExecuteGitPublish_MergedRemoteBranchDerivesFreshBranch(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	const mergedBranch = "feat/merged"
+	setupMergedFeatureBranch(t, bareDir, workDir, mergedBranch)
+	mergedTip := gitOutput(t, bareDir, "rev-parse", mergedBranch)
+
+	if err := os.WriteFile(filepath.Join(workDir, "delta.txt"), []byte("follow-up\n"), 0600); err != nil {
+		t.Fatalf("Failed to write delta.txt: %v", err)
+	}
+
+	client, received := connectedGitClient(t, workDir)
+	client.ExecuteGitPublish(GitPushParams{
+		BranchName:    mergedBranch,
+		CommitMessage: "feat: follow-up",
+		Squash:        true,
+		DefaultBranch: "main",
+		CreateBranch:  true,
+		ExecutionID:   "exec-merged",
+	}, "req-merged-branch")
+
+	result := awaitGitPushResult(t, received)
+	if result.BranchName != "kratis/exec-merged-2" {
+		t.Errorf("Expected a derived branch, got %q", result.BranchName)
+	}
+	if !result.BranchCreated || !result.PreviousBranchMerged {
+		t.Errorf("Expected branchCreated and previousBranchMerged, got %+v", result)
+	}
+	if got := gitOutput(t, bareDir, "rev-parse", mergedBranch); got != mergedTip {
+		t.Errorf("Expected merged branch %s to stay at %s, got %s", mergedBranch, mergedTip, got)
+	}
+	files := gitOutput(t, bareDir, "diff", "--name-only", "main.."+result.BranchName)
+	if !strings.Contains(files, "delta.txt") {
+		t.Errorf("Expected delta.txt on the derived branch, got %q", files)
+	}
+}

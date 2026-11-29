@@ -103,10 +103,13 @@ export function PublishModal({
   // 409, which would be a lie about unpublished work if it were rendered as zeros.
   const isEnvironmentAlive = !environmentStatus || environmentStatus === 'CONNECTED'
 
+  // Capabilities are live sandbox git state. A cached answer from an earlier open is never
+  // shown as current, so every open refetches regardless of the app-wide staleTime.
   const capabilitiesQuery = useQuery({
     enabled: open && isEnvironmentAlive,
     queryFn: () => fetchPublishCapabilities(chatId, executionId),
     queryKey: capabilitiesQueryKey,
+    staleTime: 0,
   })
   const { data: credentials } = useCredentials()
 

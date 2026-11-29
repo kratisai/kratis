@@ -48,7 +48,6 @@ class EnvironmentDiffManifestAndSectionsRpcHandlerTest {
     private ChatRepository chatRepository;
     private SandboxExecution execution;
     private ChatEntity chat;
-    private Team team;
 
     private EnvironmentDiffManifestRpcHandler manifestHandler;
     private EnvironmentDiffSectionsRpcHandler sectionsHandler;
@@ -77,7 +76,7 @@ class EnvironmentDiffManifestAndSectionsRpcHandlerTest {
         execution = mock(SandboxExecution.class);
         when(execution.getId()).thenReturn(execId);
         chat = mock(ChatEntity.class);
-        team = mock(Team.class);
+        Team team = mock(Team.class);
         when(execution.getChat()).thenReturn(chat);
         when(execution.getBaseCommitSha()).thenReturn("base");
         when(chat.getTeam()).thenReturn(team);
@@ -90,11 +89,14 @@ class EnvironmentDiffManifestAndSectionsRpcHandlerTest {
     @Test
     void manifestHandler_returnsCommitted_whenAlreadyCommittedWithSameDigest() {
         ExecutionDiffSnapshot existing = new ExecutionDiffSnapshot();
+        existing.setBaseCommit("base");
+        existing.setHeadCommit("head");
         existing.setManifestDigest("digest-123");
+        existing.setHasUnpushedChanges(true);
         when(diffSnapshotRepository.findByExecutionId(execId)).thenReturn(Optional.of(existing));
 
         EnvironmentRpcPayload.DiffManifest params = new EnvironmentRpcPayload.DiffManifest(
-                execId.toString(), "base", "head", 1, 0, "digest-123", List.of());
+                execId.toString(), "base", "head", 1, 0, "digest-123", true, List.of());
 
         StepVerifier.create(manifestHandler.handle(sessionId, 1, params))
                 .assertNext(res -> {
@@ -104,6 +106,37 @@ class EnvironmentDiffManifestAndSectionsRpcHandlerTest {
                     assertThat(r.missing()).isEmpty();
                 })
                 .verifyComplete();
+        verify(diffSnapshotRepository, never()).save(any());
+    }
+
+    @Test
+    void manifestHandler_updatesHeadAndUnpushedFlagWithoutReuploadingBlobs_whenOnlyMetadataChanges() {
+        ExecutionDiffSnapshot existing = new ExecutionDiffSnapshot();
+        existing.setBaseCommit("base");
+        existing.setHeadCommit("head-old");
+        existing.setManifestDigest("digest-123");
+        existing.setHasUnpushedChanges(true);
+        when(diffSnapshotRepository.findByExecutionId(execId)).thenReturn(Optional.of(existing));
+
+        EnvironmentConnectorResult.GitDiffManifestFile file = new EnvironmentConnectorResult.GitDiffManifestFile(
+                "file.txt", GitDiffStatus.MODIFIED, 1, 0, false, "sha1", 10);
+        EnvironmentRpcPayload.DiffManifest params = new EnvironmentRpcPayload.DiffManifest(
+                execId.toString(), "base", "head-new", 1, 0, "digest-123", false, List.of(file));
+
+        StepVerifier.create(manifestHandler.handle(sessionId, 1, params))
+                .assertNext(res -> {
+                    assertThat(res).isInstanceOf(DiffManifestResult.class);
+                    DiffManifestResult r = (DiffManifestResult) res;
+                    assertThat(r.status()).isEqualTo(DiffManifestStatus.COMMITTED);
+                    assertThat(r.missing()).isEmpty();
+                })
+                .verifyComplete();
+
+        assertThat(existing.getHeadCommit()).isEqualTo("head-new");
+        assertThat(existing.isHasUnpushedChanges()).isFalse();
+        verify(blobStorageService, never()).exists(any());
+        verify(diffSnapshotRepository).save(existing);
+        verify(chatRepository).touchUpdatedAt(eq(chat.getId()), any());
     }
 
     @Test
@@ -114,7 +147,7 @@ class EnvironmentDiffManifestAndSectionsRpcHandlerTest {
         when(diffSnapshotRepository.findByExecutionId(execId)).thenReturn(Optional.of(existing));
 
         EnvironmentRpcPayload.DiffManifest params = new EnvironmentRpcPayload.DiffManifest(
-                execId.toString(), "base-new", "head", 2, 1, "digest-new", List.of());
+                execId.toString(), "base-new", "head", 2, 1, "digest-new", true, List.of());
 
         StepVerifier.create(manifestHandler.handle(sessionId, 1, params))
                 .expectNextCount(1)
@@ -122,6 +155,7 @@ class EnvironmentDiffManifestAndSectionsRpcHandlerTest {
 
         assertThat(existing.getBaseCommit()).isEqualTo("base-new");
         assertThat(existing.getManifestDigest()).isEqualTo("digest-new");
+        assertThat(existing.isHasUnpushedChanges()).isTrue();
         verify(execution).setBaseCommitSha("base-new");
         verify(chatRepository).touchUpdatedAt(eq(chat.getId()), any());
     }
@@ -133,8 +167,8 @@ class EnvironmentDiffManifestAndSectionsRpcHandlerTest {
         existing.setManifestDigest("digest-old");
         when(diffSnapshotRepository.findByExecutionId(execId)).thenReturn(Optional.of(existing));
 
-        EnvironmentRpcPayload.DiffManifest params =
-                new EnvironmentRpcPayload.DiffManifest(execId.toString(), "", "head", 1, 0, "digest-new", List.of());
+        EnvironmentRpcPayload.DiffManifest params = new EnvironmentRpcPayload.DiffManifest(
+                execId.toString(), "", "head", 1, 0, "digest-new", true, List.of());
 
         StepVerifier.create(manifestHandler.handle(sessionId, 1, params))
                 .expectNextCount(1)
@@ -151,7 +185,7 @@ class EnvironmentDiffManifestAndSectionsRpcHandlerTest {
         EnvironmentConnectorResult.GitDiffManifestFile file = new EnvironmentConnectorResult.GitDiffManifestFile(
                 "file.txt", GitDiffStatus.MODIFIED, 1, 0, false, "sha1", 10);
         EnvironmentRpcPayload.DiffManifest params = new EnvironmentRpcPayload.DiffManifest(
-                execId.toString(), "base", "head", 1, 0, "digest-new", List.of(file));
+                execId.toString(), "base", "head", 1, 0, "digest-new", true, List.of(file));
 
         StepVerifier.create(manifestHandler.handle(sessionId, 1, params))
                 .assertNext(res -> {

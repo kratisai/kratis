@@ -47,6 +47,9 @@ public class ExecutionDiffSnapshot {
     @Column(name = "manifest_digest", nullable = false, length = 64)
     private String manifestDigest;
 
+    @Column(name = "has_unpushed_changes", nullable = false)
+    private boolean hasUnpushedChanges;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -62,7 +65,8 @@ public class ExecutionDiffSnapshot {
             int totalAdditions,
             int totalDeletions,
             String summaryJson,
-            String manifestDigest) {
+            String manifestDigest,
+            boolean hasUnpushedChanges) {
         this.executionId = executionId;
         this.baseCommit = baseCommit;
         this.headCommit = headCommit;
@@ -70,6 +74,7 @@ public class ExecutionDiffSnapshot {
         this.totalDeletions = totalDeletions;
         this.summaryJson = summaryJson;
         this.manifestDigest = manifestDigest;
+        this.hasUnpushedChanges = hasUnpushedChanges;
     }
 
     @PrePersist
@@ -150,6 +155,14 @@ public class ExecutionDiffSnapshot {
 
     public void setManifestDigest(String manifestDigest) {
         this.manifestDigest = manifestDigest;
+    }
+
+    public boolean isHasUnpushedChanges() {
+        return hasUnpushedChanges;
+    }
+
+    public void setHasUnpushedChanges(boolean hasUnpushedChanges) {
+        this.hasUnpushedChanges = hasUnpushedChanges;
     }
 
     public Instant getCreatedAt() {
