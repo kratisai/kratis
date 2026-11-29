@@ -10,6 +10,7 @@ import { SettingsView } from '@/components/views/settings-view'
 import { TeamWikiView } from '@/components/views/team-wiki-view'
 import { UsageView } from '@/components/views/usage-view'
 import { WikiView } from '@/components/views/wiki-view'
+import { routerBasepath } from '@/lib/router-basepath'
 
 const rootRoute = createRootRoute({
   component: MainLayout,
@@ -135,7 +136,10 @@ export const routeTree = rootRoute.addChildren([
   settingsRoute,
 ])
 
-export const router = createRouter({ routeTree })
+export const router = createRouter({
+  basepath: routerBasepath(import.meta.env.BASE_URL),
+  routeTree,
+})
 
 declare module '@tanstack/react-router' {
   interface Register {

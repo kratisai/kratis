@@ -10,6 +10,28 @@ service in a browser directly. When the app is up, publish a preview through the
 the user gets a working URL (see `sandbox-publish-to-user`). Read `references/reachability.md`
 before you rely on any address.
 
+## Serve under the preview base path
+
+The user-facing URL is `/preview/<environmentId>/<port>/`, so build and serve the app with that
+path as its base. An app built with the default `/` base emits root-absolute asset URLs
+(`/assets/...`); those load from the control-plane origin instead of the preview and 404. The
+sandbox exposes the environment id as `KRATIS_ENVIRONMENT_ID`.
+
+For Vite, set the base through the project's `VITE_BASE_PATH` hook:
+
+```
+PREVIEW_BASE="/preview/${KRATIS_ENVIRONMENT_ID}/4173/"
+VITE_BASE_PATH="$PREVIEW_BASE" npm run build
+VITE_BASE_PATH="$PREVIEW_BASE" setsid npx vite preview --host 0.0.0.0 --port 4173 > /tmp/app.log 2>&1 < /dev/null
+```
+
+Use the same base for a dev server if you run one. For other frameworks set the equivalent
+base/asset prefix (Next.js `basePath`, Angular `--base-href`, Django `FORCE_SCRIPT_NAME`, or a
+router mount path). The published `path` is relative to that base: `{"path": "/repos"}` opens
+`/preview/<environmentId>/4173/repos`, which the app routes as `/repos`.
+
+If the app cannot be mounted under a path, publish screenshots instead of a broken preview.
+
 ## 1. Start so the process survives
 
 A plain `cmd &` and `nohup cmd &` die between turns, because each command runs in its own
@@ -25,10 +47,12 @@ setsid <command> > /tmp/<app>.log 2>&1 < /dev/null
 
 ## 2. Poll until it is up
 
-`curl` has no wait flag. Poll with a bounded loop:
+`curl` has no wait flag. Poll the preview base path with a bounded loop. Each command runs in a
+fresh shell, so set the base in the same command:
 
 ```
-for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf -m 2 http://127.0.0.1:3000/ >/dev/null && break; sleep 1; done
+PREVIEW_BASE="/preview/${KRATIS_ENVIRONMENT_ID}/4173/"
+for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf -m 2 "http://127.0.0.1:4173$PREVIEW_BASE" >/dev/null && break; sleep 1; done
 ```
 
 If the loop ends without a hit, read the log tail and stop with a clear message:
@@ -39,9 +63,14 @@ tail -n 40 /tmp/<app>.log
 
 ## 3. Verify from inside
 
-- `curl -sS -m 3 http://127.0.0.1:3000/` - the runner loopback.
-- `curl -sS -m 3 http://$(hostname -I | awk '{print $1}'):3000/` - the sandbox-net IP.
-- `curl -sS http://host.docker.internal:8080/actuator/health` - the control plane is reachable.
+```
+PREVIEW_BASE="/preview/${KRATIS_ENVIRONMENT_ID}/4173/"
+curl -sS -m 3 "http://127.0.0.1:4173$PREVIEW_BASE"
+curl -sS -m 3 "http://$(hostname -I | awk '{print $1}'):4173$PREVIEW_BASE"
+curl -sS http://host.docker.internal:8080/actuator/health
+```
+
+The first two are the runner loopback and sandbox-net IP; the last is the control plane.
 
 ## 4. Publish a preview URL to the user
 
@@ -53,11 +82,11 @@ control plane, which owns the address translation and records the URL in the tas
 ```
 mkdir -p .kratis/publish
 cat > .kratis/publish/preview-1.json <<'EOF'
-{"port": 3000, "label": "Web app", "path": "/health"}
+{"port": 4173, "label": "Web app", "path": "/"}
 EOF
 ```
 
-The control plane returns and logs a URL like `/preview/<environmentId>/3000/health` on the
+The control plane returns and logs a URL like `/preview/<environmentId>/4173/` on the
 control-plane origin. Do not hand the user a raw sandbox IP or port — those are not reachable
 from the user's browser. See `sandbox-publish-to-user` for the full contract.
 
@@ -66,7 +95,8 @@ from the user's browser. See `sandbox-publish-to-user` for the full contract.
 Find and kill the process, then confirm the port is released:
 
 ```
-pkill -f '<command>' ; sleep 1 ; curl -sS -m 2 http://127.0.0.1:3000/ ; echo "exit=$?"
+PREVIEW_BASE="/preview/${KRATIS_ENVIRONMENT_ID}/4173/"
+pkill -f '<command>' ; sleep 1 ; curl -sS -m 2 "http://127.0.0.1:4173$PREVIEW_BASE" ; echo "exit=$?"
 ```
 
 `curl` exit 7 means the port is released. Do this between runs so no orphan holds the port.
@@ -81,6 +111,9 @@ runtime server dies with the runtime; only files in the snapshot survive.
 
 ## Common failures
 
+- `GET /assets/... 404` on the control-plane origin - the app was built with base `/` instead of
+  the preview base. Rebuild with `VITE_BASE_PATH="/preview/${KRATIS_ENVIRONMENT_ID}/4173/"`
+  (or the framework equivalent).
 - `curl: (7) Failed to connect` after `cmd &` - the process died with the turn. Use `setsid`.
 - `curl: (28)` timeout to a container IP - use `$TESTCONTAINERS_HOST_OVERRIDE` with the
   published port, never the container IP.

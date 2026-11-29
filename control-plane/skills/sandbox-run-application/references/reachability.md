@@ -26,6 +26,8 @@ sandbox-local port.
 ## Address facts
 
 - The runner sits on `kratis-net-<envId>` in `10.210.0.0/16`. Get its IP with `hostname -I`.
+- The runner sets `KRATIS_ENVIRONMENT_ID`. The user-facing preview base for a port is
+  `/preview/$KRATIS_ENVIRONMENT_ID/<port>/`; build and serve the app under that path.
 - `host.docker.internal` is the network gateway, or the control plane address. It is not the
   runner.
 - Inner containers live in the rootless DinD network namespace. Their own IPs are not

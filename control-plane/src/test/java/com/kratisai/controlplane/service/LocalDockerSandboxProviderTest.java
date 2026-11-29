@@ -55,7 +55,7 @@ class LocalDockerSandboxProviderTest {
 
     // Subnet allocation depends on whether the daemon is nested; pin the candidate so the
     // expectations are identical on both a developer host and inside a sandbox.
-    private LocalDockerSandboxProvider providerWithControlPlaneAddress(String address) throws Exception {
+    private LocalDockerSandboxProvider providerWithControlPlaneAddress(String address) {
         LocalDockerSandboxProvider spied = spy(provider);
         doReturn(address).when(spied).hostInternalAddressCandidate();
         return spied;
@@ -193,6 +193,7 @@ class LocalDockerSandboxProviderTest {
                                         .anyMatch(arg -> arg.startsWith("TESTCONTAINERS_HOST_OVERRIDE=kratis-dind-"))
                                 && cmd.contains("TESTCONTAINERS_RYUK_DISABLED=true")
                                 && cmd.contains("TESTCONTAINERS_REUSE_ENABLE=true")
+                                && cmd.contains("KRATIS_ENVIRONMENT_ID=" + envId)
                                 && cmd.stream().noneMatch(arg -> arg.equals("kratis.managed=true"))),
                         any(),
                         any());

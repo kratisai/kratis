@@ -22,6 +22,8 @@ import com.kratisai.controlplane.model.SandboxExecution;
 import com.kratisai.controlplane.model.SandboxExecutionActivity;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.event.SandboxExecutionActivityEvent;
+import com.kratisai.controlplane.service.SandboxPublishService.PreviewPathMode;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.UUID;
@@ -62,6 +64,56 @@ class SandboxPublishServiceTest {
         assertThat(service.previewUrl(ENV_ID, 8080, "docs")).isEqualTo("/preview/" + ENV_ID + "/8080/docs");
         assertThat(service.previewUrl(ENV_ID, 8080, "")).isEqualTo("/preview/" + ENV_ID + "/8080");
         assertThat(service.previewUrl(ENV_ID, 8080, null)).isEqualTo("/preview/" + ENV_ID + "/8080");
+    }
+
+    @Test
+    void previewPathModeIsScopedByGeneration() {
+        SandboxPublishService.PreviewSnapshot first = service.previewSnapshot(ENV_ID, 3000);
+        assertThat(first.mode()).isEqualTo(PreviewPathMode.UNKNOWN);
+        service.recordPreviewPathMode(ENV_ID, 3000, first.generation(), PreviewPathMode.PREFIXED);
+        assertThat(service.previewSnapshot(ENV_ID, 3000).mode()).isEqualTo(PreviewPathMode.PREFIXED);
+
+        service.invalidatePreviewState(ENV_ID, 3000);
+        SandboxPublishService.PreviewSnapshot republished = service.previewSnapshot(ENV_ID, 3000);
+        assertThat(republished.mode()).isEqualTo(PreviewPathMode.UNKNOWN);
+        assertThat(republished.generation()).isEqualTo(first.generation() + 1);
+
+        // A detection that started before the republish must not re-plant the old mode.
+        service.recordPreviewPathMode(ENV_ID, 3000, first.generation(), PreviewPathMode.STRIPPED);
+        assertThat(service.previewSnapshot(ENV_ID, 3000).mode()).isEqualTo(PreviewPathMode.UNKNOWN);
+    }
+
+    @Test
+    void previewPathModeInvalidationDiscardsInFlightDetectionForMissingEntry() {
+        // A detection starts before the republish while no entry exists, so it snapshots
+        // generation 0.
+        SandboxPublishService.PreviewSnapshot inFlight = service.previewSnapshot(ENV_ID, 3000);
+        assertThat(inFlight.mode()).isEqualTo(PreviewPathMode.UNKNOWN);
+        assertThat(inFlight.generation()).isZero();
+
+        // Republish a port that has no cached entry. The new entry must start at generation 1,
+        // otherwise the in-flight detection below still matches its snapshot.
+        service.invalidatePreviewState(ENV_ID, 3000);
+        SandboxPublishService.PreviewSnapshot afterRepublish = service.previewSnapshot(ENV_ID, 3000);
+        assertThat(afterRepublish.mode()).isEqualTo(PreviewPathMode.UNKNOWN);
+        assertThat(afterRepublish.generation()).isEqualTo(1L);
+
+        service.recordPreviewPathMode(ENV_ID, 3000, inFlight.generation(), PreviewPathMode.STRIPPED);
+        assertThat(service.previewSnapshot(ENV_ID, 3000).mode()).isEqualTo(PreviewPathMode.UNKNOWN);
+
+        // A detection that starts after the republish uses the bumped generation and records.
+        service.recordPreviewPathMode(ENV_ID, 3000, afterRepublish.generation(), PreviewPathMode.PREFIXED);
+        assertThat(service.previewSnapshot(ENV_ID, 3000).mode()).isEqualTo(PreviewPathMode.PREFIXED);
+    }
+
+    @Test
+    void previewPathModeExpires() {
+        service.recordPreviewPathMode(ENV_ID, 3000, 0L, PreviewPathMode.PREFIXED);
+        assertThat(service.previewSnapshot(ENV_ID, 3000).mode()).isEqualTo(PreviewPathMode.PREFIXED);
+
+        service.evictExpiredPreviewModes(Instant.now().plus(Duration.ofHours(13)));
+
+        assertThat(service.previewSnapshot(ENV_ID, 3000).mode()).isEqualTo(PreviewPathMode.UNKNOWN);
     }
 
     @Test

@@ -726,12 +726,21 @@ describe('Execution Activity Log', () => {
 
     const thumbnail = await screen.findByAltText('Checkout screenshot')
     expect(thumbnail).toHaveAttribute('src', '/attachments/env-1/shot-1')
+    expect(screen.getByRole('button', { name: 'Open image: Checkout screenshot' })).toBeInTheDocument()
 
     fireEvent.click(thumbnail)
 
     const dialog = await screen.findByRole('dialog')
     const expanded = within(dialog).getByAltText('Checkout screenshot')
     expect(expanded).toHaveAttribute('src', '/attachments/env-1/shot-1')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Maximize image' }))
+    expect(within(dialog).getByRole('button', { name: 'Fit image to screen' })).toBeInTheDocument()
+    expect(expanded).toHaveAttribute('data-maximized', 'true')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Fit image to screen' }))
+    expect(within(dialog).getByRole('button', { name: 'Maximize image' })).toBeInTheDocument()
+    expect(expanded).toHaveAttribute('data-maximized', 'false')
   })
 
   it('renders an open preview link for a published preview', async () => {

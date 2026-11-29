@@ -851,6 +851,8 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
                 // keeps each `mvnw test` from leaving another Postgres + LiteLLM pair behind.
                 "-e",
                 "TESTCONTAINERS_REUSE_ENABLE=true",
+                "-e",
+                "KRATIS_ENVIRONMENT_ID=" + envId,
                 "--label",
                 "kratis.instance.id=" + instanceId,
                 "--label",
