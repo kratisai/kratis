@@ -98,11 +98,11 @@ class WebSocketLargeMessageTest {
             }
         };
 
-        StandardWebSocketClient client = new StandardWebSocketClient();
+        StandardWebSocketClient client = WsPair.webSocketClient();
         WebSocketSession session =
-                client.execute(handler, "ws://localhost:" + port + "/ws/client").get(5, TimeUnit.SECONDS);
+                client.execute(handler, WsPair.clientUrl(port)).get(WsPair.CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
-        assertThat(messageLatch.await(5, TimeUnit.SECONDS))
+        assertThat(messageLatch.await(WsPair.CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
                 .as("Message should be sent successfully")
                 .isTrue();
 
@@ -112,7 +112,8 @@ class WebSocketLargeMessageTest {
             session.close();
         }
 
-        assertThat(closeLatch.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(closeLatch.await(WsPair.CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                .isTrue();
 
         logger.info("[Test] {} test completed - close code: {}, reason: {}", sizeLabel, closeCode[0], closeReason[0]);
 

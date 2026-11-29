@@ -1,11 +1,17 @@
 package com.kratisai.controlplane.git.provider;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.kratisai.controlplane.api.restdto.RemoteRepositoryDto;
 import com.kratisai.controlplane.client.GitHubApiClient;
 import com.kratisai.controlplane.config.GitHubAppConfig;
 import com.kratisai.controlplane.model.RepositoryVisibility;
+import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
@@ -17,10 +23,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.ResourceAccessException;
 
 class GitHubApiServiceTest {
 
@@ -101,6 +109,38 @@ class GitHubApiServiceTest {
 
         assertThat(repos.get(1).name()).isEqualTo("test-org/repo-2");
         assertThat(repos.get(1).defaultBranch()).isEqualTo("master");
+    }
+
+    @Test
+    void getInstallationAccessToken_transportFailure_logsWarningAndPropagates() {
+        Logger serviceLogger = (Logger) LoggerFactory.getLogger(GitHubApiService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        serviceLogger.addAppender(appender);
+        String threadName = Thread.currentThread().getName();
+        try {
+            ResourceAccessException failure = new ResourceAccessException(
+                    "I/O error on POST request for api.github.com",
+                    new UnknownHostException("api.github.com: Temporary failure in name resolution"));
+            Mockito.when(gitHubApiClient.createInstallationAccessToken(Mockito.eq("inst-dns"), Mockito.anyString()))
+                    .thenThrow(failure);
+
+            assertThatThrownBy(() -> gitHubApiService.getInstallationAccessToken("inst-dns"))
+                    .isInstanceOf(RuntimeException.class)
+                    .hasMessageContaining("Failed to get installation access token");
+
+            List<ILoggingEvent> events = appender.list.stream()
+                    .filter(event -> threadName.equals(event.getThreadName()))
+                    .filter(event -> GitHubApiService.class.getName().equals(event.getLoggerName()))
+                    .toList();
+            assertThat(events)
+                    .anyMatch(event -> event.getLevel() == Level.WARN
+                            && event.getFormattedMessage().contains("inst-dns")
+                            && event.getFormattedMessage().contains("Temporary failure in name resolution"));
+            assertThat(events).noneMatch(event -> event.getLevel() == Level.ERROR);
+        } finally {
+            serviceLogger.detachAppender(appender);
+        }
     }
 
     @Test

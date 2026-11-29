@@ -1,6 +1,6 @@
 ---
 name: sandbox-playwright-e2e
-description: Run real-browser end-to-end tests with Playwright in the Kratis sandbox and publish screenshots to the user. Use when a task needs browser testing, UI verification, a click-through of a web app, or a Playwright/E2E test run.
+description: Run validation of UI edits with Playwright and a real-browser. Use when a task needs visual validation, browser testing, UI verification, a click-through of a web app, or a Playwright/E2E test run.
 ---
 
 # Run Playwright E2E in the sandbox

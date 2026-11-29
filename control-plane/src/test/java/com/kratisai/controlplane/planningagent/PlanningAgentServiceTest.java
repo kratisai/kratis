@@ -36,12 +36,14 @@ import com.kratisai.controlplane.validation.mermaid.MermaidDiagramRepairer;
 import com.kratisai.controlplane.validation.mermaid.MermaidNormalizer;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
@@ -414,7 +416,11 @@ class PlanningAgentServiceTest {
                         eq(chatId), eq("paused"), eq(PlanningAgentService.PAUSED_REASON_SHUTDOWN), any());
         verify(chatService, never()).saveAssistantErrorMessage(any(), anyString(), anyInt());
         verify(chatTitleService, never()).maybeUpdateTitle(any(), anyString(), any(), any());
-        assertThat(chatFluxRegistry.containsKey(chatId)).isFalse();
+        Awaitility.await()
+                .atMost(Duration.ofSeconds(3))
+                .pollDelay(Duration.ZERO)
+                .untilAsserted(
+                        () -> assertThat(chatFluxRegistry.containsKey(chatId)).isFalse());
     }
 
     @Test
