@@ -61,6 +61,16 @@ func resolvePublishStatsBase(workspace string, cmdEnv []string, execBaseSha, hea
 	return headSha
 }
 
+// publishDeltaBase is the commit the publish change set is measured from when no remote
+// head applies: the merge-base of the default branch and HEAD. It tracks git after any
+// rebase, unlike the persisted execution base. fallback is used when no merge-base exists.
+func publishDeltaBase(workspace string, defaultRef string, fallback string) string {
+	if mergeBase, err := mergeBaseWithHead(workspace, defaultRef); err == nil {
+		return mergeBase
+	}
+	return fallback
+}
+
 // gitCommitExists reports whether sha resolves to a commit in the workspace.
 func gitCommitExists(workspace string, cmdEnv []string, sha string) bool {
 	sha = strings.TrimSpace(sha)
@@ -329,8 +339,9 @@ func (c *Client) ExecuteGitObservePublish(params GitObservePublishParams, reqID 
 	ancCmd.Env = cmdEnv
 	defaultIsAncestorOfHead := ancCmd.Run() == nil
 
-	// 5. Incoming commits on the default branch
-	incomingCommitCount, err := countCommitsBetween(workspace, cmdEnv, execBaseSha, defaultSha)
+	// 5. Incoming commits on the default branch that HEAD does not contain. Measured against
+	// HEAD itself: the persisted base is a cache that goes stale when the agent rebases.
+	incomingCommitCount, err := countCommitsBetween(workspace, cmdEnv, "HEAD", defaultSha)
 	if err != nil {
 		if reqID != nil {
 			c.sendErrorResponse(reqID, -32000, "Failed to count incoming commits", err.Error())
@@ -349,7 +360,7 @@ func (c *Client) ExecuteGitObservePublish(params GitObservePublishParams, reqID 
 
 	// 7. Publish delta: workspace relative to the target branch when it exists, otherwise the
 	// execution base. The main diff view keeps using the execution base.
-	publishBase := resolvePublishStatsBase(workspace, cmdEnv, execBaseSha, headSha)
+	publishBase := resolvePublishStatsBase(workspace, cmdEnv, publishDeltaBase(workspace, defaultRef, execBaseSha), headSha)
 	commitCount, err := countCommitsBetween(workspace, cmdEnv, publishBase, "HEAD")
 	if err != nil {
 		if reqID != nil {
@@ -509,6 +520,42 @@ func (c *Client) ExecuteGitRebase(params GitRebaseParams, reqID interface{}) {
 	}
 }
 
+// deriveNewBranchName picks the next free iteration branch. It prefers
+// kratis/<executionId>-<n> so successive publishes stay grouped, and falls back
+// to <requestedBranch>-<n> when no execution id is available.
+func (c *Client) deriveNewBranchName(workspace string, cmdEnv []string, executionID, requestedBranch string) (string, error) {
+	prefix := "kratis/" + strings.TrimSpace(executionID)
+	if strings.TrimSpace(executionID) == "" {
+		prefix = strings.TrimSpace(requestedBranch)
+		if prefix == "" {
+			prefix = "kratis/feature"
+		}
+	}
+
+	used := map[string]bool{}
+	listCmd := exec.Command("git", "ls-remote", "--heads", "origin", "refs/heads/"+prefix+"-*") //nolint:gosec
+	listCmd.Dir = workspace
+	listCmd.Env = cmdEnv
+	out, err := listCmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("unable to list remote branches for %s: %w, output: %s", prefix, err, string(out))
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		used[strings.TrimPrefix(fields[1], "refs/heads/")] = true
+	}
+
+	for iteration := 2; ; iteration++ {
+		candidate := fmt.Sprintf("%s-%d", prefix, iteration)
+		if !used[candidate] {
+			return candidate, nil
+		}
+	}
+}
+
 // ExecuteGitPublish commits, squashes (if requested), and pushes to the target branch.
 func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 	if !c.publishingMu.TryLock() {
@@ -582,29 +629,50 @@ func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 	// keep the legacy behaviour and let the push flow decide from origin. A
 	// non-empty base is validated and repaired so corruption cannot silently
 	// disable the rebase gate.
-	execBaseSha := c.readPersistedExecutionBaseSha()
-	if execBaseSha != "" {
-		execBaseSha = c.resolveExecutionBaseSha(workspace, cmdEnv, defaultRef, actualDefaultSha)
-		if execBaseSha != actualDefaultSha {
-			if reqID != nil {
-				c.sendErrorResponse(reqID, -32001, "REBASE_REQUIRED", fmt.Sprintf("execution base %s is behind default %s", execBaseSha, actualDefaultSha))
-			}
-			return
+	// The gate is git truth: HEAD must contain the default branch tip. The persisted
+	// base is only a cache and goes stale when the agent rebases.
+	if c.readPersistedExecutionBaseSha() != "" && !gitIsAncestor(workspace, cmdEnv, actualDefaultSha, "HEAD") {
+		if reqID != nil {
+			c.sendErrorResponse(reqID, -32001, "REBASE_REQUIRED", fmt.Sprintf("HEAD does not contain default %s", actualDefaultSha))
 		}
+		return
 	}
 
-	// 3. Verify remote head lease if updating existing branch
-	if !params.CreateBranch {
-		actualHeadSha, headErr := c.remoteBranchHeadSha(workspace, cmdEnv, branchName)
-		if headErr != nil {
+	// 3. Resolve the remote state of the requested branch. The remote is
+	// authoritative: an agent may have pushed the branch directly, and a
+	// previous publish may have created it. Reusing it under a lease turns a
+	// rejected non-fast-forward into an update of the existing branch.
+	requestedBranch := branchName
+	remoteHeadSha, headErr := c.remoteBranchHeadSha(workspace, cmdEnv, branchName)
+	if headErr != nil {
+		if reqID != nil {
+			c.sendErrorResponse(reqID, -32000, "Failed to inspect remote head branch", headErr.Error())
+		}
+		return
+	}
+
+	previousBranchMerged := remoteHeadSha != "" && gitIsAncestor(workspace, cmdEnv, remoteHeadSha, actualDefaultSha)
+	branchCreated := false
+	if previousBranchMerged {
+		// A merged branch cannot carry a new pull request: derive a fresh branch
+		// and leave the merged history untouched.
+		derivedBranch, deriveErr := c.deriveNewBranchName(workspace, cmdEnv, params.ExecutionID, branchName)
+		if deriveErr != nil {
 			if reqID != nil {
-				c.sendErrorResponse(reqID, -32000, "Failed to inspect remote head branch", headErr.Error())
+				c.sendErrorResponse(reqID, -32000, "Failed to derive a fresh publish branch", deriveErr.Error())
 			}
 			return
 		}
-		if params.ExpectedHeadSha != "" && actualHeadSha != params.ExpectedHeadSha {
+		branchName = derivedBranch
+		branchCreated = true
+		remoteHeadSha = ""
+	}
+	republished := remoteHeadSha != ""
+
+	if !params.CreateBranch {
+		if params.ExpectedHeadSha != "" && remoteHeadSha != params.ExpectedHeadSha {
 			if reqID != nil {
-				c.sendErrorResponse(reqID, -32001, "HEAD_MOVED", fmt.Sprintf("expected %s, found %s", params.ExpectedHeadSha, actualHeadSha))
+				c.sendErrorResponse(reqID, -32001, "HEAD_MOVED", fmt.Sprintf("expected %s, found %s", params.ExpectedHeadSha, remoteHeadSha))
 			}
 			return
 		}
@@ -612,13 +680,7 @@ func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 
 	// 4. Verify changeset digest if supplied
 	if params.ExpectedChangeSetDigest != "" {
-		baseForStats := execBaseSha
-		if baseForStats == "" {
-			baseForStats = actualDefaultSha
-		}
-		if remoteHeadSha, headErr := c.remoteBranchHeadSha(workspace, cmdEnv, branchName); headErr == nil {
-			baseForStats = resolvePublishStatsBase(workspace, cmdEnv, baseForStats, remoteHeadSha)
-		}
+		baseForStats := resolvePublishStatsBase(workspace, cmdEnv, publishDeltaBase(workspace, defaultRef, actualDefaultSha), remoteHeadSha)
 		stats, statsErr := c.computeChangeSetStats(workspace, cmdEnv, baseForStats)
 		if statsErr != nil {
 			if reqID != nil {
@@ -634,15 +696,11 @@ func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 		}
 	}
 
-	// 5. Stage and commit uncommitted files
+	// 5. Stage changes and switch to the publish branch before rewriting history,
+	// so a squash never moves the branch the agent was working on.
 	if !c.stageAll(workspace, cmdEnv, reqID) {
 		return
 	}
-	if c.hasStagedChanges(workspace, cmdEnv) {
-		c.commitWithMessage(workspace, cmdEnv, commitMessage, reqID)
-	}
-
-	// 6. Switch to branchName
 	checkoutCmd := exec.Command("git", "checkout", "-B", branchName) //nolint:gosec
 	checkoutCmd.Dir = workspace
 	checkoutCmd.Env = cmdEnv
@@ -653,9 +711,22 @@ func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 		return
 	}
 
-	// 7. Squash if requested
+	// 6. Create the delta commit. On republish the squash base is the remote
+	// branch tip's merge-base so commits already pushed to the branch stay in
+	// its history and are never reverted by the delta commit.
 	if params.Squash {
-		resetCmd := exec.Command("git", "reset", "--soft", defaultRef) //nolint:gosec
+		candidateBase := defaultRef
+		if republished {
+			candidateBase = remoteHeadSha
+		}
+		squashBase, mbErr := mergeBaseWithHead(workspace, candidateBase)
+		if mbErr != nil {
+			if reqID != nil {
+				c.sendErrorResponse(reqID, -32000, "Failed to squash changes", mbErr.Error())
+			}
+			return
+		}
+		resetCmd := exec.Command("git", "reset", "--soft", squashBase) //nolint:gosec
 		resetCmd.Dir = workspace
 		resetCmd.Env = cmdEnv
 		if out, err := resetCmd.CombinedOutput(); err != nil {
@@ -665,11 +736,29 @@ func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 			return
 		}
 		c.commitWithMessage(workspace, cmdEnv, commitMessage, reqID)
+	} else if c.hasStagedChanges(workspace, cmdEnv) {
+		c.commitWithMessage(workspace, cmdEnv, commitMessage, reqID)
 	}
 
-	// 8. Push to remote origin
+	// 7. Replay the delta on top of the remote branch when it advanced or moved.
+	// This handles a branch the agent pushed directly, a publish from a newer
+	// sandbox, and an external push that landed after the sandbox checkout.
+	if republished && !c.rebaseOnto(workspace, cmdEnv, remoteHeadSha, reqID) {
+		return
+	}
+
+	// 8. Replay onto the target branch when it is not an ancestor.
+	if !c.rebaseOnto(workspace, cmdEnv, actualDefaultSha, reqID) {
+		return
+	}
+
+	// 9. Push to remote origin. An existing branch is updated under a lease on
+	// the tip observed by this request, so a concurrent external push is never
+	// overwritten silently.
 	pushArgs := []string{"push", "-u", "origin", branchName}
 	switch {
+	case republished:
+		pushArgs = append(pushArgs, fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", branchName, remoteHeadSha))
 	case params.Force:
 		pushArgs = append(pushArgs, "--force-with-lease")
 	case !params.CreateBranch && params.ExpectedHeadSha != "":
@@ -687,7 +776,7 @@ func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 		return
 	}
 
-	// 9. Resolve new HEAD commit SHA
+	// 10. Resolve new HEAD commit SHA
 	revCmd := exec.Command("git", "rev-parse", "HEAD") //nolint:gosec
 	revCmd.Dir = workspace
 	revCmd.Env = cmdEnv
@@ -702,10 +791,13 @@ func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 	remoteRef := fmt.Sprintf("refs/heads/%s", branchName)
 	if reqID != nil {
 		c.sendSuccessResponse(reqID, GitPushResult{
-			CommitSha:  commitSha,
-			BranchName: branchName,
-			RemoteRef:  remoteRef,
-			Status:     "success",
+			CommitSha:            commitSha,
+			BranchName:           branchName,
+			RemoteRef:            remoteRef,
+			Status:               "success",
+			RequestedBranch:      requestedBranch,
+			BranchCreated:        branchCreated,
+			PreviousBranchMerged: previousBranchMerged,
 		})
 	}
 }

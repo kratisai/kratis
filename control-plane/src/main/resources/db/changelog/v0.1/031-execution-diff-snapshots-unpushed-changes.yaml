@@ -1,0 +1,26 @@
+databaseChangeLog:
+- changeSet:
+    id: 031-execution-diff-snapshots-unpushed-changes-001
+    author: kratis
+    comment: Track local unpushed workspace state from git truth instead of comparing manifest digests against change sets.
+    changes:
+    - addColumn:
+        tableName: execution_diff_snapshots
+        columns:
+        - column:
+            name: has_unpushed_changes
+            type: BOOLEAN
+            defaultValueBoolean: false
+            constraints:
+              nullable: false
+    - sql:
+        sql: >
+          UPDATE execution_diff_snapshots s
+          SET has_unpushed_changes = TRUE
+          WHERE (s.total_additions > 0 OR s.total_deletions > 0)
+            AND NOT EXISTS (
+                SELECT 1
+                FROM change_sets cs
+                WHERE cs.execution_id = s.execution_id
+                  AND (cs.manifest_digest = s.manifest_digest OR cs.manifest_digest IS NULL OR cs.pr_status = 'MERGED')
+            );

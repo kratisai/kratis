@@ -618,26 +618,63 @@ public class SandboxExecutionPublishService {
                 .reduce((first, second) -> second)
                 .orElse(null);
 
+        // The database is only a cache for PR state. An agent can push a branch and open a
+        // pull request without Kratis recording either, so the provider is asked once for the
+        // chosen branch and an existing open PR is updated instead of attempting a duplicate.
+        Long prNumber = isUpdate ? target.prNumber() : null;
+        String prUrl = latestChangeSet != null ? latestChangeSet.getPrUrl() : null;
+        GitAuthMaterial auth = null;
+        if (!isUpdate && !Boolean.TRUE.equals(request.createNewPr())) {
+            try {
+                auth = credentialResolver.resolve(repo);
+                PullRequestSnapshot existingPr = provider.findOpenPullRequestForHead(repo, auth, branchName)
+                        .orElse(null);
+                if (existingPr != null && matchesHeadBranch(existingPr, branchName)) {
+                    isUpdate = true;
+                    prNumber = existingPr.number();
+                    prUrl = existingPr.url() != null ? existingPr.url() : prUrl;
+                }
+            } catch (UnsupportedOperationException e) {
+                logger.debug("Provider does not support pull request lookup for branch {}", branchName);
+            } catch (RuntimeException e) {
+                logger.warn("Failed to look up an existing pull request for branch {}: {}", branchName, e.getMessage());
+            }
+        }
+
         EnvironmentConnectorResult.GitPush pushResult =
                 executeGitPush(env.getId(), executionId, branchName, request.title(), isUpdate, squash, baseBranch);
         String pushedBranch = pushResult.branchName();
         String headBranch = pushedBranch != null && !pushedBranch.isBlank() ? pushedBranch : branchName;
 
         String pushedCommitSha = pushResult.commitSha() != null ? pushResult.commitSha() : "unknown";
+        // The sidecar derives a fresh branch when the requested one already merged; the
+        // existing PR belongs to that merged branch, so the work needs its own PR.
+        if (isUpdate && Boolean.TRUE.equals(pushResult.branchCreated())) {
+            logger.info(
+                    "Branch {} already merged for execution {}; publishing {} as a new pull request",
+                    branchName,
+                    executionId,
+                    headBranch);
+            isUpdate = false;
+        }
         if (isUpdate) {
+            if (prNumber == null) {
+                throw new ResponseStatusException(
+                        HttpStatus.INTERNAL_SERVER_ERROR, "Existing pull request number is unavailable");
+            }
             int nextSeq = changeSetRepository
                             .findByExecutionIdOrderBySeqAsc(executionId)
                             .size()
                     + 1;
-            String prUrl = latestChangeSet != null ? latestChangeSet.getPrUrl() : "";
+            String existingPrUrl = prUrl != null ? prUrl : "";
             ChangeSet changeSet = new ChangeSet(
                     execution,
                     nextSeq,
                     execution.getBaseCommitSha() != null ? execution.getBaseCommitSha() : "unknown",
                     pushedCommitSha,
                     headBranch,
-                    target.prNumber(),
-                    prUrl,
+                    prNumber,
+                    existingPrUrl,
                     baseBranch,
                     Instant.now());
             changeSet.setManifestDigest(manifestDigestForChangeSet(executionId, currentCaps));
@@ -646,11 +683,10 @@ public class SandboxExecutionPublishService {
             chatRepository.touchUpdatedAt(chatId, Instant.now());
 
             String actionId = "pub:cs:" + executionId + ":" + changeSet.getSeq();
-            String description =
-                    "Published changes: Updated Pull Request #" + target.prNumber() + " on branch " + headBranch;
+            String description = "Published changes: Updated Pull Request #" + prNumber + " on branch " + headBranch;
             ActivityDetail detail = ActivityDetail.forPublish(
-                    target.prNumber(),
-                    prUrl,
+                    prNumber,
+                    existingPrUrl,
                     headBranch,
                     baseBranch,
                     pushedCommitSha,
@@ -658,11 +694,13 @@ public class SandboxExecutionPublishService {
                     repo.getRepositoryType() != null ? repo.getRepositoryType().name() : null);
             recordPublishActivity(execution, actionId, description, detail);
 
-            return new PullRequestResultDto(target.prNumber(), prUrl, headBranch, baseBranch);
+            return new PullRequestResultDto(prNumber, existingPrUrl, headBranch, baseBranch);
         }
 
         // Create new PR
-        GitAuthMaterial auth = credentialResolver.resolve(repo);
+        if (auth == null) {
+            auth = credentialResolver.resolve(repo);
+        }
         CreatePullRequestCommand command = new CreatePullRequestCommand(
                 headBranch, baseBranch, request.title(), request.body(), Boolean.TRUE.equals(request.draft()));
 
@@ -754,11 +792,8 @@ public class SandboxExecutionPublishService {
     }
 
     /**
-     * Change-set and diff-manifest digests are compared when deriving chat status, so a published
-     * change set must store the current diff manifest digest. The publish observation digest hashes
-     * a different payload and is only a fallback when no manifest has been synced yet. This reads
-     * the last synced manifest, so a lost post-push sync can briefly report unpublished changes
-     * until the sidecar retry or the next publish updates the snapshot.
+     * Records the current diff manifest digest on the published change set, falling back to
+     * the publish observation digest when no manifest has been synced yet.
      */
     private String manifestDigestForChangeSet(UUID executionId, PublishCapabilitiesDto currentCaps) {
         return executionDiffSnapshotRepository
@@ -988,6 +1023,17 @@ public class SandboxExecutionPublishService {
             return repo.getBranch();
         }
         return "main";
+    }
+
+    private static boolean matchesHeadBranch(PullRequestSnapshot snapshot, String branchName) {
+        String observed = snapshot.headBranch();
+        if (observed == null || observed.isBlank()) {
+            return true;
+        }
+        if (observed.startsWith("refs/heads/")) {
+            observed = observed.substring("refs/heads/".length());
+        }
+        return observed.equals(branchName);
     }
 
     private Repository resolveRepository(SandboxExecution execution) {

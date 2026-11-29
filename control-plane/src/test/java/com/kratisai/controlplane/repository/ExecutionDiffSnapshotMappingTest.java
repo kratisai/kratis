@@ -83,7 +83,7 @@ class ExecutionDiffSnapshotMappingTest {
                 "{\"files\":[{\"path\":\"README.md\",\"status\":\"MODIFIED\",\"additions\":5,\"deletions\":1}]}";
 
         ExecutionDiffSnapshot snapshot = new ExecutionDiffSnapshot(
-                execution.getId(), "base-sha-123", "head-sha-456", 5, 1, summaryJson, "digest-1");
+                execution.getId(), "base-sha-123", "head-sha-456", 5, 1, summaryJson, "digest-1", true);
         diffSnapshotRepository.save(snapshot);
         entityManager.flush();
         entityManager.clear();
@@ -96,6 +96,7 @@ class ExecutionDiffSnapshotMappingTest {
         assertThat(retrieved.get().getTotalDeletions()).isEqualTo(1);
         assertThat(retrieved.get().getSummaryJson()).contains("\"README.md\"");
         assertThat(retrieved.get().getManifestDigest()).isEqualTo("digest-1");
+        assertThat(retrieved.get().isHasUnpushedChanges()).isTrue();
         assertThat(retrieved.get().getCreatedAt()).isNotNull();
         assertThat(retrieved.get().getUpdatedAt()).isNotNull();
     }
@@ -104,11 +105,13 @@ class ExecutionDiffSnapshotMappingTest {
     void uniqueConstraint_duplicateExecutionId_throwsException() {
         SandboxExecution execution = createExecution();
 
-        ExecutionDiffSnapshot s1 = new ExecutionDiffSnapshot(execution.getId(), "b1", "h1", 1, 0, "{}", "digest-1");
+        ExecutionDiffSnapshot s1 =
+                new ExecutionDiffSnapshot(execution.getId(), "b1", "h1", 1, 0, "{}", "digest-1", true);
         diffSnapshotRepository.save(s1);
         entityManager.flush();
 
-        ExecutionDiffSnapshot s2 = new ExecutionDiffSnapshot(execution.getId(), "b2", "h2", 2, 0, "{}", "digest-2");
+        ExecutionDiffSnapshot s2 =
+                new ExecutionDiffSnapshot(execution.getId(), "b2", "h2", 2, 0, "{}", "digest-2", true);
         diffSnapshotRepository.save(s2);
 
         assertThatThrownBy(() -> entityManager.flush())
@@ -121,7 +124,7 @@ class ExecutionDiffSnapshotMappingTest {
     void deleteByExecutionId_removesSnapshot() {
         SandboxExecution execution = createExecution();
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "b1", "h1", 1, 0, "{}", "digest-1");
+                new ExecutionDiffSnapshot(execution.getId(), "b1", "h1", 1, 0, "{}", "digest-1", false);
         diffSnapshotRepository.save(snapshot);
         entityManager.flush();
 
@@ -135,7 +138,7 @@ class ExecutionDiffSnapshotMappingTest {
     void cascadeDelete_whenExecutionDeleted_snapshotRemoved() {
         SandboxExecution execution = createExecution();
         ExecutionDiffSnapshot snapshot =
-                new ExecutionDiffSnapshot(execution.getId(), "b1", "h1", 1, 0, "{}", "digest-1");
+                new ExecutionDiffSnapshot(execution.getId(), "b1", "h1", 1, 0, "{}", "digest-1", false);
         diffSnapshotRepository.save(snapshot);
         entityManager.flush();
 

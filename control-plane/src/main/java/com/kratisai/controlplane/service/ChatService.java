@@ -9,7 +9,6 @@ import com.kratisai.controlplane.api.restdto.ChatUsageDto;
 import com.kratisai.controlplane.api.restdto.LastActivityType;
 import com.kratisai.controlplane.api.restdto.TopicStatus;
 import com.kratisai.controlplane.api.wsdto.MessageRole;
-import com.kratisai.controlplane.model.ChangeSet;
 import com.kratisai.controlplane.model.ChatEntity;
 import com.kratisai.controlplane.model.ChatMemoryEntity;
 import com.kratisai.controlplane.model.ChatUsageSession;
@@ -30,10 +29,6 @@ import com.kratisai.controlplane.repository.SandboxExecutionRepository;
 import com.kratisai.controlplane.repository.TeamMemberRepository;
 import com.kratisai.controlplane.repository.TeamRepository;
 import com.kratisai.controlplane.repository.UserRepository;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.*;
 import org.springframework.context.ApplicationEventPublisher;
@@ -352,13 +347,13 @@ public class ChatService {
             return TopicStatus.WORKING;
         }
         var latestChangeSet = latest.getLatestChangeSet();
-        boolean changeSetCoversSnapshot = changeSetCoversSnapshot(latestChangeSet, snapshot);
-        if (snapshot != null
-                && (snapshot.getTotalAdditions() > 0 || snapshot.getTotalDeletions() > 0)
-                && !changeSetCoversSnapshot) {
+        boolean hasUnpushedChanges = snapshot != null && snapshot.isHasUnpushedChanges();
+        boolean hasSnapshotChanges =
+                snapshot != null && (snapshot.getTotalAdditions() > 0 || snapshot.getTotalDeletions() > 0);
+        if (hasUnpushedChanges || (latestChangeSet == null && hasSnapshotChanges)) {
             return TopicStatus.READY_TO_PUBLISH;
         }
-        if (latestChangeSet != null && changeSetCoversSnapshot) {
+        if (latestChangeSet != null) {
             if (latestChangeSet.getPrStatus() == PublishedPrStatus.MERGED) {
                 Instant mergedAt = latestChangeSet.getPrMergedAt() != null
                         ? latestChangeSet.getPrMergedAt()
@@ -374,52 +369,6 @@ public class ChatService {
             }
         }
         return TopicStatus.IDLE;
-    }
-
-    private static boolean changeSetCoversSnapshot(ChangeSet changeSet, ExecutionDiffSnapshot snapshot) {
-        if (changeSet == null) {
-            return false;
-        }
-        // Change sets written before manifest digests were tracked cannot be compared with the
-        // current snapshot. Treat them as matching so a historical publish is not reported as
-        // unpublished work.
-        if (changeSet.getManifestDigest() == null || snapshot == null) {
-            return true;
-        }
-        if (Objects.equals(snapshot.getManifestDigest(), changeSet.getManifestDigest())) {
-            return true;
-        }
-        // Older publishes stored the sidecar change-set stats digest instead of the diff manifest
-        // digest. Compare the equivalent stats digest so those rows are not stuck showing
-        // "Ready to publish".
-        return Objects.equals(changeSetStatsDigest(snapshot.getSummaryJson()), changeSet.getManifestDigest());
-    }
-
-    private static String changeSetStatsDigest(String summaryJson) {
-        if (summaryJson == null || summaryJson.isBlank()) {
-            return null;
-        }
-        try {
-            JsonNode files = MAPPER.readTree(summaryJson);
-            if (files == null || !files.isArray()) {
-                return null;
-            }
-            List<JsonNode> sortedFiles = new ArrayList<>();
-            files.forEach(sortedFiles::add);
-            sortedFiles.sort(Comparator.comparing(file -> file.path("path").asText()));
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            for (JsonNode file : sortedFiles) {
-                String line = file.path("path").asText()
-                        + ":" + file.path("status").asText()
-                        + ":" + file.path("additions").asInt()
-                        + ":" + file.path("deletions").asInt()
-                        + "\n";
-                digest.update(line.getBytes(StandardCharsets.UTF_8));
-            }
-            return HexFormat.of().formatHex(digest.digest());
-        } catch (IOException | NoSuchAlgorithmException e) {
-            return null;
-        }
     }
 
     private boolean hasActivityAfter(

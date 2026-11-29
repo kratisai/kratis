@@ -48,7 +48,7 @@ public class ChangeSet {
     @Column(name = "pr_url", length = 1024, updatable = false)
     private String prUrl;
 
-    // Must be the env.diff_manifest digest; chat status compares it with ExecutionDiffSnapshot.
+    // Manifest digest captured when this publish ran.
     @Column(name = "manifest_digest", length = 64)
     private String manifestDigest;
 

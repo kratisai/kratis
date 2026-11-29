@@ -8,6 +8,7 @@ required:
 - totalAdditions
 - totalDeletions
 - manifestDigest
+- hasUnpushedChanges
 - files
 properties:
   executionId:
@@ -22,6 +23,8 @@ properties:
     type: integer
   manifestDigest:
     type: string
+  hasUnpushedChanges:
+    type: boolean
   files:
     type: array
     items:

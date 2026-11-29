@@ -740,17 +740,121 @@ func (c *Client) TriggerDiffCheck() {
 	})
 }
 
-// workspaceStatusHash hashes `git status --porcelain -uall` so diff triggers
-// can cheaply detect whether the workspace changed since the last check.
+// workspaceStatusHash hashes the working tree status, HEAD, and local
+// origin remote-tracking refs so diff triggers fire on clean-tree commits,
+// rebases, fetches, and agent pushes in addition to working-tree edits.
 func (c *Client) workspaceStatusHash(workspace string) (string, error) {
+	statusCmd := exec.Command("git", "status", "--porcelain", "-uall") //nolint:gosec
+	statusCmd.Dir = workspace
+	statusOut, err := statusCmd.Output()
+	if err != nil {
+		return "", err
+	}
+	headCmd := exec.Command("git", "rev-parse", "--verify", "HEAD") //nolint:gosec
+	headCmd.Dir = workspace
+	headOut, _ := headCmd.Output()
+	refsCmd := exec.Command("git", "for-each-ref", "--format=%(refname)=%(objectname)", "refs/remotes/origin") //nolint:gosec
+	refsCmd.Dir = workspace
+	refsOut, _ := refsCmd.Output()
+
+	h := sha256.New()
+	h.Write(statusOut)
+	h.Write([]byte{'\x00'})
+	h.Write(headOut)
+	h.Write([]byte{'\x00'})
+	h.Write(refsOut)
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// computeHasUnpushedChanges reports whether the workspace has work that is not
+// already on origin/<current-branch> (or not yet in origin/<target> when no remote
+// branch exists). Reads only local git state; never queries the network.
+func computeHasUnpushedChanges(workspace, baseBranch, baseCommit, headCommit string) bool {
+	if _, err := os.Stat(filepath.Join(workspace, ".git")); err != nil {
+		return false
+	}
+	if hasDirtyWorkspaceChanges(workspace) {
+		return true
+	}
+	if headCommit == "" {
+		return false
+	}
+	if !hasOriginRemote(workspace) {
+		return baseCommit != "" && baseCommit != headCommit
+	}
+	if currentBranch := currentGitBranch(workspace); currentBranch != "" {
+		remoteRef := "refs/remotes/origin/" + currentBranch
+		checkCmd := exec.Command("git", "rev-parse", "--verify", "--quiet", remoteRef) //nolint:gosec
+		checkCmd.Dir = workspace
+		if checkCmd.Run() == nil {
+			return !gitIsAncestor(workspace, os.Environ(), headCommit, remoteRef)
+		}
+	}
+	target := strings.TrimSpace(baseBranch)
+	if target == "" || target == "HEAD" {
+		target = originDefaultBranch(workspace)
+	}
+	if target == "" {
+		return baseCommit != "" && baseCommit != headCommit
+	}
+	targetRef := "refs/remotes/origin/" + target
+	checkTarget := exec.Command("git", "rev-parse", "--verify", "--quiet", targetRef) //nolint:gosec
+	checkTarget.Dir = workspace
+	if checkTarget.Run() != nil {
+		return baseCommit != "" && baseCommit != headCommit
+	}
+	if gitIsAncestor(workspace, os.Environ(), headCommit, targetRef) {
+		return false
+	}
+	return hasUnmergedCommits(workspace, targetRef, headCommit)
+}
+
+func currentGitBranch(workspace string) string {
+	cmd := exec.Command("git", "symbolic-ref", "--quiet", "--short", "HEAD") //nolint:gosec
+	cmd.Dir = workspace
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func hasDirtyWorkspaceChanges(workspace string) bool {
 	cmd := exec.Command("git", "status", "--porcelain", "-uall") //nolint:gosec
 	cmd.Dir = workspace
 	out, err := cmd.Output()
 	if err != nil {
-		return "", err
+		return false
 	}
-	hash := sha256.Sum256(out)
-	return hex.EncodeToString(hash[:]), nil
+	for _, line := range strings.Split(string(out), "\n") {
+		if len(line) < 4 {
+			continue
+		}
+		filePath := strings.TrimSpace(line[3:])
+		if idx := strings.LastIndex(filePath, " -> "); idx != -1 {
+			filePath = strings.TrimSpace(filePath[idx+4:])
+		}
+		if filePath == "" || isKratisPlatformPath(filePath) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func hasUnmergedCommits(workspace, targetRef, headCommit string) bool {
+	cmd := exec.Command("git", "cherry", targetRef, headCommit) //nolint:gosec
+	cmd.Dir = workspace
+	out, err := cmd.Output()
+	if err != nil {
+		return true
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "+ ") {
+			return true
+		}
+	}
+	return false
 }
 
 // flushDiffCheck synchronously pushes the diff manifest when the workspace
@@ -928,12 +1032,13 @@ func (c *Client) buildDiffSections(baseBranch string) (GitDiffSummaryResult, Dif
 	manifestDigest := hex.EncodeToString(mHash[:])
 
 	manifestParams := DiffManifestParams{
-		BaseCommit:     summary.BaseCommit,
-		HeadCommit:     summary.HeadCommit,
-		TotalAdditions: summary.TotalAdditions,
-		TotalDeletions: summary.TotalDeletions,
-		ManifestDigest: manifestDigest,
-		Files:          manifestFiles,
+		BaseCommit:         summary.BaseCommit,
+		HeadCommit:         summary.HeadCommit,
+		TotalAdditions:     summary.TotalAdditions,
+		TotalDeletions:     summary.TotalDeletions,
+		ManifestDigest:     manifestDigest,
+		HasUnpushedChanges: computeHasUnpushedChanges(workspace, baseBranch, summary.BaseCommit, summary.HeadCommit),
+		Files:              manifestFiles,
 	}
 
 	return summary, manifestParams, shaToSection, nil
@@ -1342,7 +1447,7 @@ func (c *Client) commitWithMessage(workspace string, cmdEnv []string, commitMess
 // an ancestor. On conflict the rebase is aborted (restoring the pre-rebase
 // branch state) and a REBASE_CONFLICT error is sent so the control plane can
 // escalate to the agent for a rebase & retest cycle.
-func (c *Client) rebaseOnto(workspace string, cmdEnv []string, ref string, reqID interface{}) bool { //nolint:unused
+func (c *Client) rebaseOnto(workspace string, cmdEnv []string, ref string, reqID interface{}) bool {
 	isAncestor := exec.Command("git", "merge-base", "--is-ancestor", ref, "HEAD") //nolint:gosec
 	isAncestor.Dir = workspace
 	isAncestor.Env = cmdEnv

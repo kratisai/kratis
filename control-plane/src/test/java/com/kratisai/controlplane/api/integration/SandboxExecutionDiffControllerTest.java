@@ -184,7 +184,7 @@ class SandboxExecutionDiffControllerTest {
                 + ",\"deletions\":" + deletions + ",\"isCollapsedByDefault\":false,\"sha\":\"" + sha
                 + "\",\"size\":" + section.length() + "}]";
         executionDiffSnapshotRepository.save(new ExecutionDiffSnapshot(
-                execution.getId(), "1111111", "2222222", additions, deletions, manifestJson, "digest-" + sha));
+                execution.getId(), "1111111", "2222222", additions, deletions, manifestJson, "digest-" + sha, true));
     }
 
     @Test
