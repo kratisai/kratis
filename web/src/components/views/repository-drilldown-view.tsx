@@ -113,6 +113,7 @@ export function RepositoryDrilldownView() {
         {/* Header with back button */}
         <div className="flex items-center gap-4">
           <Button
+            aria-label="Back to repositories"
             onClick={() => {
               void navigate({ to: '/repos' })
             }}

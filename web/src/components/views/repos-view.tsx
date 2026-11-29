@@ -1,10 +1,11 @@
 'use client'
 
 import { useNavigate } from '@tanstack/react-router'
-import { GitBranch, Loader2, Plus, Search } from 'lucide-react'
+import { ArrowDown, ArrowUp, GitBranch, Loader2, Plus, Search, X } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 
 import type { RepositorySubmitPayload } from '@/components/repos/repository-form-types'
+import type { RepositoryStatusFilter } from '@/lib/repo-list'
 import type { RepositoryDto } from '@/types/auth-types'
 
 import { DeleteConfirmDialog } from '@/components/repos/delete-confirm-dialog'
@@ -13,31 +14,50 @@ import { RepositoryFormDialog } from '@/components/repos/repository-form-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   useCreateRepository,
   useDeleteRepository,
   useRepositories,
   useUpdateRepository,
 } from '@/hooks/use-repositories'
+import {
+  filterRepositories,
+  isFilterActive,
+  SORT_FIELD_OPTIONS,
+  sortRepositories,
+  STATUS_FILTER_OPTIONS,
+} from '@/lib/repo-list'
+import { useReposViewStore } from '@/store/repos-view-store'
 
 export function ReposView() {
   const navigate = useNavigate()
   const { data: repositories, isLoading } = useRepositories()
-  const sortedRepositories = useMemo(() => {
-    if (!repositories) return []
-    return [...repositories].sort((a, b) =>
-      a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
-    )
-  }, [repositories])
 
-  const [filter, setFilter] = useState('')
+  const {
+    clearFilters,
+    search,
+    setSearch,
+    setSortDirection,
+    setSortField,
+    setStatusFilter,
+    sortDirection,
+    sortField,
+    statusFilter,
+  } = useReposViewStore()
 
-  const filteredRepositories = useMemo(() => {
-    const query = filter.trim().toLowerCase()
-    if (!query) return sortedRepositories
-    return sortedRepositories.filter(
-      (repo) => repo.name.toLowerCase().includes(query) || repo.url.toLowerCase().includes(query),
-    )
-  }, [filter, sortedRepositories])
+  const visibleRepositories = useMemo(() => {
+    const filtered = filterRepositories(repositories ?? [], { search, statusFilter })
+    return sortRepositories(filtered, { sortDirection, sortField })
+  }, [repositories, search, sortDirection, sortField, statusFilter])
+
+  const totalRepositories = repositories?.length ?? 0
+  const filtersActive = isFilterActive({ search, statusFilter })
 
   const createMutation = useCreateRepository()
   const updateMutation = useUpdateRepository()
@@ -113,7 +133,7 @@ export function ReposView() {
           </div>
         )}
 
-        {!isLoading && sortedRepositories.length === 0 && (
+        {!isLoading && totalRepositories === 0 && (
           <div className="text-muted-foreground rounded-lg border border-dashed p-12 text-center">
             <GitBranch className="mx-auto mb-4 h-12 w-12 opacity-50" />
             <p className="text-lg font-medium">No repositories yet</p>
@@ -121,28 +141,106 @@ export function ReposView() {
           </div>
         )}
 
-        {!isLoading && sortedRepositories.length > 0 && (
-          <div className="relative">
-            <Search className="text-muted-foreground absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2" />
-            <Input
-              aria-label="Search repositories"
-              className="pl-9"
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Search repositories..."
-              value={filter}
-            />
+        {!isLoading && totalRepositories > 0 && (
+          <div className="space-y-3">
+            <div className="relative">
+              <Search className="text-muted-foreground absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2" />
+              <Input
+                aria-label="Search repositories"
+                className="pl-9"
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search repositories..."
+                value={search}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                onValueChange={(value) => setStatusFilter(value as typeof statusFilter)}
+                value={statusFilter}
+              >
+                <SelectTrigger aria-label="Filter by ingestion status" className="w-[170px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {STATUS_FILTER_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select
+                onValueChange={(value) => setSortField(value as typeof sortField)}
+                value={sortField}
+              >
+                <SelectTrigger aria-label="Sort repositories by" className="w-[160px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {SORT_FIELD_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Button
+                aria-label={
+                  sortDirection === 'asc'
+                    ? 'Sort ascending, switch to descending'
+                    : 'Sort descending, switch to ascending'
+                }
+                onClick={() => setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc')}
+                size="icon"
+                title={sortDirection === 'asc' ? 'Ascending' : 'Descending'}
+                variant="outline"
+              >
+                {sortDirection === 'asc' ? (
+                  <ArrowUp className="h-4 w-4" />
+                ) : (
+                  <ArrowDown className="h-4 w-4" />
+                )}
+              </Button>
+
+              <Button
+                aria-label="Clear filters"
+                disabled={!filtersActive}
+                onClick={clearFilters}
+                title="Clear search and status filter"
+                variant="outline"
+              >
+                <X className="mr-2 h-4 w-4" />
+                Clear
+              </Button>
+
+              <span aria-live="polite" className="text-muted-foreground ml-auto text-sm">
+                Showing {visibleRepositories.length} of {totalRepositories} repositories
+              </span>
+            </div>
           </div>
         )}
 
-        {!isLoading && sortedRepositories.length > 0 && filteredRepositories.length === 0 && (
+        {!isLoading && totalRepositories > 0 && visibleRepositories.length === 0 && (
           <div className="text-muted-foreground rounded-lg border border-dashed p-12 text-center">
-            <p className="text-lg font-medium">No repositories match &quot;{filter}&quot;</p>
-            <p className="mt-1 text-sm">Try a different search term</p>
+            <p className="text-lg font-medium">{buildEmptyTitle(search, statusFilter)}</p>
+            <p className="mt-1 text-sm">
+              {filtersActive
+                ? 'Try a different search term or status filter, or clear the filters.'
+                : 'Add a repository to get started.'}
+            </p>
+            {filtersActive && (
+              <Button className="mt-4" onClick={clearFilters} variant="outline">
+                Clear filters
+              </Button>
+            )}
           </div>
         )}
 
         <div className="grid gap-4">
-          {filteredRepositories.map((repo) => (
+          {visibleRepositories.map((repo) => (
             <RepositoryCard
               key={repo.id}
               onEdit={handleOpenForm}
@@ -170,4 +268,18 @@ export function ReposView() {
       />
     </div>
   )
+}
+
+function buildEmptyTitle(search: string, statusFilter: RepositoryStatusFilter): string {
+  const query = search.trim()
+  const statusLabel =
+    STATUS_FILTER_OPTIONS.find((option) => option.value === statusFilter)?.label ?? statusFilter
+
+  if (query && statusFilter !== 'ALL') {
+    return `No repositories match "${query}" with status "${statusLabel}"`
+  }
+  if (query) {
+    return `No repositories match "${query}"`
+  }
+  return `No repositories match status "${statusLabel}"`
 }
