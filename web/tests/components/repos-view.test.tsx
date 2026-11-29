@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ReposView } from '@/components/views/repos-view'
 import * as repoApi from '@/lib/repo-api'
 import { useAuthStore } from '@/store/auth-store'
+import { useReposViewStore } from '@/store/repos-view-store'
 
 const mockNavigate = vi.fn()
 
@@ -74,6 +75,7 @@ function renderWithProviders(ui: React.ReactElement) {
 describe('ReposView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useReposViewStore.getState().resetFilters()
     useAuthStore.setState({
       currentTeamId: 'team-1',
       isAuthenticated: true,
