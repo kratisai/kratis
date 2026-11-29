@@ -4,14 +4,18 @@ import com.kratisai.controlplane.model.EnvironmentStatus;
 import com.kratisai.controlplane.model.ExecutionEnvironment;
 import com.kratisai.controlplane.repository.ExecutionEnvironmentRepository;
 import com.kratisai.controlplane.service.SandboxPublishService;
+import com.kratisai.controlplane.service.SandboxPublishService.PreviewPathMode;
+import com.kratisai.controlplane.service.SandboxPublishService.PreviewSnapshot;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.Serial;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
@@ -22,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -89,7 +94,7 @@ public class SandboxPreviewProxyController {
     @GetMapping(value = "/**")
     public ResponseEntity<byte[]> proxy(
             @PathVariable UUID environmentId, @PathVariable int port, HttpServletRequest request)
-            throws IOException, InterruptedException {
+            throws InterruptedException {
         if (port < 1 || port > 65535) {
             return ResponseEntity.badRequest().build();
         }
@@ -102,47 +107,141 @@ public class SandboxPreviewProxyController {
         if (upstream.isEmpty()) {
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
         }
-        String path = extractPath(request, environmentId, port);
-        if (path.contains("..") || path.contains("\\")) {
+        String requestUri = request.getRequestURI();
+        String stripped = stripPreviewPrefix(requestUri);
+        if (requestUri.contains("..")
+                || requestUri.contains("\\")
+                || stripped.contains("..")
+                || stripped.contains("\\")) {
             return ResponseEntity.badRequest().build();
         }
-        URI target = URI.create(upstream.get() + path);
+        String query = request.getQueryString();
+        String querySuffix = (query == null || query.isEmpty()) ? "" : "?" + query;
+        String fullPath = requestUri + querySuffix;
+        String strippedPath = stripped + querySuffix;
 
-        HttpRequest upstreamRequest =
-                HttpRequest.newBuilder(target).timeout(UPSTREAM_TIMEOUT).GET().build();
-        HttpResponse<InputStream> response;
+        PreviewSnapshot snapshot = publishService.previewSnapshot(environmentId, port);
+        PreviewPathMode mode = snapshot.mode();
+        long generation = snapshot.generation();
+        boolean document = isDocumentRequest(request);
+        String upstreamPath =
+                switch (mode) {
+                    case PREFIXED -> fullPath;
+                    case STRIPPED -> strippedPath;
+                    case UNKNOWN -> document ? fullPath : strippedPath;
+                };
+
+        UpstreamResponse result;
+        PreviewPathMode resolvedMode = null;
         try {
-            response = httpClient.send(upstreamRequest, HttpResponse.BodyHandlers.ofInputStream());
-        } catch (IOException e) {
-            logger.warn("Preview proxy failed to reach sandbox upstream {}: {}", target, e.toString());
+            result = fetch(URI.create(upstream.get() + upstreamPath));
+            if (mode == PreviewPathMode.UNKNOWN
+                    && document
+                    && result.statusCode() == HttpStatus.NOT_FOUND.value()
+                    && !strippedPath.equals(fullPath)) {
+                try {
+                    UpstreamResponse strippedResult = fetch(URI.create(upstream.get() + strippedPath));
+                    if (strippedResult.statusCode() < 400) {
+                        result = strippedResult;
+                        resolvedMode = PreviewPathMode.STRIPPED;
+                    }
+                } catch (BodyTooLargeException | IOException | IllegalArgumentException e) {
+                    // Keep the first upstream response when the compatibility retry fails.
+                    logger.debug("Preview prefix fallback failed for {}: {}", strippedPath, e.toString());
+                }
+            }
+        } catch (BodyTooLargeException e) {
+            logger.warn("Preview proxy response for {} exceeded {} bytes", upstreamPath, MAX_PROXY_BODY_BYTES);
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
+        } catch (IOException e) {
+            logger.warn("Preview proxy failed to reach sandbox upstream {}: {}", upstreamPath, e.toString());
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
+        } catch (IllegalArgumentException e) {
+            logger.debug("Preview proxy rejected malformed upstream URI {}: {}", upstreamPath, e.getMessage());
+            return ResponseEntity.badRequest().build();
         }
 
-        byte[] body;
-        try (InputStream upstreamBody = response.body()) {
-            body = readBounded(upstreamBody, MAX_PROXY_BODY_BYTES);
-        } catch (BodyTooLargeException e) {
-            logger.warn("Preview proxy response from {} exceeded {} bytes", target, MAX_PROXY_BODY_BYTES);
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
+        if (resolvedMode == null
+                && mode == PreviewPathMode.UNKNOWN
+                && document
+                && result.statusCode() < 400
+                && isHtml(result.headers())) {
+            resolvedMode = containsPreviewPrefix(result.body(), environmentId, port)
+                    ? PreviewPathMode.PREFIXED
+                    : PreviewPathMode.STRIPPED;
         }
+        if (resolvedMode != null && resolvedMode != mode) {
+            publishService.recordPreviewPathMode(environmentId, port, generation, resolvedMode);
+        }
+
         HttpHeaders headers = new HttpHeaders();
-        response.headers().map().forEach((name, values) -> {
+        result.headers().forEach((name, values) -> {
             if (!HOP_BY_HOP.contains(name.toLowerCase(Locale.ROOT))) {
                 headers.put(name, List.copyOf(values));
             }
         });
         headers.remove(HttpHeaders.CONTENT_LENGTH);
         headers.remove(HttpHeaders.TRANSFER_ENCODING);
-        return ResponseEntity.status(response.statusCode()).headers(headers).body(body);
+        return ResponseEntity.status(result.statusCode()).headers(headers).body(result.body());
     }
 
-    /** Strip the /preview/{envId}/{port} prefix, leaving the application path (never empty). */
-    private String extractPath(HttpServletRequest request, UUID environmentId, int port) {
-        String full = request.getRequestURI();
-        String prefix = "/preview/" + environmentId + "/" + port;
-        String rest = full.length() > prefix.length() ? full.substring(prefix.length()) : "";
-        return rest.isEmpty() ? "/" : rest;
+    /**
+     * Strip the {@code /preview/{environmentId}/{port}} prefix by segment count. The raw request
+     * URI can percent-encode the path variables, so stripping by the decoded values' length would
+     * desync and forward a truncated path.
+     */
+    static String stripPreviewPrefix(String uri) {
+        int slash = -1;
+        for (int segment = 0; segment < 4; segment++) {
+            slash = uri.indexOf('/', slash + 1);
+            if (slash < 0) {
+                return "/";
+            }
+        }
+        return uri.substring(slash);
     }
+
+    /**
+     * A document request is browser navigation (it accepts HTML) or a path without a file
+     * extension. Only these carry the HTML that reveals whether the app is mounted under the
+     * preview prefix or at the root.
+     */
+    private static boolean isDocumentRequest(HttpServletRequest request) {
+        String accept = request.getHeader(HttpHeaders.ACCEPT);
+        if (accept != null && accept.contains(MediaType.TEXT_HTML_VALUE)) {
+            return true;
+        }
+        String uri = request.getRequestURI();
+        int lastSlash = uri.lastIndexOf('/');
+        return uri.endsWith("/") || uri.indexOf('.', lastSlash) < 0;
+    }
+
+    private static boolean isHtml(HttpHeaders headers) {
+        String contentType = headers.getFirst(HttpHeaders.CONTENT_TYPE);
+        return contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("text/html");
+    }
+
+    private static boolean containsPreviewPrefix(byte[] body, UUID environmentId, int port) {
+        String html = new String(body, StandardCharsets.UTF_8);
+        return html.contains("/preview/" + environmentId + "/" + port + "/");
+    }
+
+    private UpstreamResponse fetch(URI target) throws IOException, InterruptedException, BodyTooLargeException {
+        HttpRequest upstreamRequest =
+                HttpRequest.newBuilder(target).timeout(UPSTREAM_TIMEOUT).GET().build();
+        HttpResponse<InputStream> response =
+                httpClient.send(upstreamRequest, HttpResponse.BodyHandlers.ofInputStream());
+        byte[] body;
+        try (InputStream upstreamBody = response.body()) {
+            body = readBounded(upstreamBody, MAX_PROXY_BODY_BYTES);
+        }
+        HttpHeaders headers = new HttpHeaders();
+        response.headers().map().forEach((name, values) -> headers.put(name, List.copyOf(values)));
+        return new UpstreamResponse(response.statusCode(), headers, body);
+    }
+
+    /** A fully read upstream response, buffered so the proxy can inspect and conditionally retry. */
+    private record UpstreamResponse(int statusCode, HttpHeaders headers, byte[] body) {}
 
     /**
      * Read at most {@code limit} bytes from {@code in}. Unlike {@code readAllBytes}, this never
@@ -168,6 +267,7 @@ public class SandboxPreviewProxyController {
 
     /** Signals that a proxied upstream response exceeded the configured body cap. */
     private static final class BodyTooLargeException extends Exception {
+        @Serial
         private static final long serialVersionUID = 1L;
     }
 }

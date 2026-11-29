@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   ListTodo,
   Loader2,
+  Maximize2,
   ShieldCheck,
   Terminal,
   XCircle,
@@ -495,6 +496,7 @@ function AttachmentActivityItem({
 function AttachmentBody({ attachment }: { attachment: ActivityAttachment }) {
   const [open, setOpen] = useState(false)
   const [markdownBody, setMarkdownBody] = useState<null | string>(null)
+  const [isMaximized, setIsMaximized] = useState(false)
   const isImage = attachment.kind === 'image'
   const viewUrl = attachment.viewUrl
 
@@ -514,12 +516,17 @@ function AttachmentBody({ attachment }: { attachment: ActivityAttachment }) {
     }
   }, [open, isImage, viewUrl])
 
+  useEffect(() => {
+    if (!open) setIsMaximized(false)
+  }, [open])
+
   return (
     <Dialog onOpenChange={setOpen} open={open}>
       {isImage && viewUrl ? (
         <DialogTrigger asChild>
           <button
-            className="border-border hover:border-primary/50 block cursor-pointer overflow-hidden rounded border text-left"
+            aria-label={`Open image: ${attachment.title}`}
+            className="border-border hover:border-primary/50 group relative block cursor-pointer overflow-hidden rounded border text-left"
             type="button"
           >
             <img
@@ -528,6 +535,9 @@ function AttachmentBody({ attachment }: { attachment: ActivityAttachment }) {
               loading="lazy"
               src={viewUrl}
             />
+            <span className="bg-background/80 text-muted-foreground absolute top-1 right-1 rounded p-1 opacity-0 shadow-sm transition-opacity group-hover:opacity-100">
+              <Maximize2 className="h-3 w-3" />
+            </span>
           </button>
         </DialogTrigger>
       ) : (
@@ -537,24 +547,54 @@ function AttachmentBody({ attachment }: { attachment: ActivityAttachment }) {
           </Button>
         </DialogTrigger>
       )}
-      <DialogContent className="sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{attachment.title}</DialogTitle>
-        </DialogHeader>
-        {isImage && viewUrl ? (
-          <img
-            alt={attachment.title}
-            className="max-h-[70vh] w-full rounded object-contain"
-            src={viewUrl}
-          />
-        ) : markdownBody ? (
-          <div className="text-foreground max-h-[70vh] overflow-y-auto text-sm">
-            <MarkdownMessage content={markdownBody} />
+      {isImage && viewUrl ? (
+        <DialogContent className="flex h-[95dvh] max-h-[95dvh] w-[95vw] max-w-[95vw] flex-col gap-2 overflow-hidden p-4 sm:max-w-[95vw]">
+          <DialogHeader>
+            <DialogTitle className="truncate pr-8 text-left">{attachment.title}</DialogTitle>
+          </DialogHeader>
+          <div className="flex min-h-0 flex-1 overflow-auto rounded bg-black/40">
+            <button
+              aria-label={isMaximized ? 'Fit image to screen' : 'Maximize image'}
+              className={cn(
+                'm-auto block rounded focus-visible:ring-2 focus-visible:outline-none',
+                isMaximized ? 'cursor-zoom-out' : 'cursor-zoom-in',
+              )}
+              onClick={() => setIsMaximized((value) => !value)}
+              type="button"
+            >
+              <img
+                alt={attachment.title}
+                className={cn(
+                  'rounded object-contain',
+                  isMaximized
+                    ? 'h-[calc(95dvh-10rem)] w-[calc(95vw-3rem)]'
+                    : 'max-h-[calc(95dvh-10rem)] max-w-[calc(95vw-3rem)]',
+                )}
+                data-maximized={isMaximized}
+                src={viewUrl}
+              />
+            </button>
           </div>
-        ) : (
-          <p className="text-muted-foreground">Could not load attachment content.</p>
-        )}
-      </DialogContent>
+          <p className="text-muted-foreground text-center text-xs">
+            {isMaximized
+              ? 'Click the image to fit it to the screen'
+              : 'Click the image to maximize it'}
+          </p>
+        </DialogContent>
+      ) : (
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{attachment.title}</DialogTitle>
+          </DialogHeader>
+          {markdownBody ? (
+            <div className="text-foreground max-h-[70vh] overflow-y-auto text-sm">
+              <MarkdownMessage content={markdownBody} />
+            </div>
+          ) : (
+            <p className="text-muted-foreground">Could not load attachment content.</p>
+          )}
+        </DialogContent>
+      )}
     </Dialog>
   )
 }

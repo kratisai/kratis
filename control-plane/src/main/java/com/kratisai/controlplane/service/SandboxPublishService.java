@@ -12,15 +12,20 @@ import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload.Preview;
 import com.kratisai.controlplane.model.SandboxExecution;
 import com.kratisai.controlplane.model.SandboxExecutionActivity;
 import com.kratisai.controlplane.model.event.SandboxExecutionActivityEvent;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -53,13 +58,37 @@ public class SandboxPublishService {
             List.of("image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif", "image/svg+xml");
     private static final String MARKDOWN_CONTENT_TYPE = "text/markdown";
 
-    /**
-     * Attachment ids become a single path segment under {@code attachments/<environmentId>/}, so
-     * the id must not contain a separator or a traversal segment. The allowlist is deliberately
-     * narrow: the id is agent-controlled and a {@code ../..} would escape the per-environment
-     * subtree and overwrite another environment's attachments or the diff-blob tree.
-     */
     private static final Pattern ATTACHMENT_ID_PATTERN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
+
+    /**
+     * How a published app expects its URL to reach it. A base-aware app (Vite/Next/etc. built with
+     * the preview path as its base) expects the {@code /preview/<env>/<port>} prefix intact; a
+     * root-mounted app expects the prefix stripped. The proxy detects the mode from the first
+     * served HTML document and caches it per environment/port.
+     */
+    public enum PreviewPathMode {
+        UNKNOWN,
+        STRIPPED,
+        PREFIXED
+    }
+
+    /** A preview's cached path mode and the publication generation it belongs to. */
+    public record PreviewSnapshot(PreviewPathMode mode, long generation) {}
+
+    /** Detected modes are a cache; sweep them well after any preview is likely to still be open. */
+    private static final Duration PREVIEW_MODE_TTL = Duration.ofHours(12);
+
+    private record PreviewKey(UUID environmentId, int port) {}
+
+    private record PreviewEntry(PreviewPathMode mode, long generation, Instant recordedAt) {
+        boolean expired(Instant now) {
+            return recordedAt.plus(PREVIEW_MODE_TTL).isBefore(now);
+        }
+    }
+
+    // Per-instance: Kratis runs one control-plane node (docs/internal/GAPS.md), like the other
+    // WebSocket/session registries. Horizontal scaling would need shared state for all of them.
+    private final ConcurrentMap<PreviewKey, PreviewEntry> previewStates = new ConcurrentHashMap<>();
 
     private final ExecutionActivityPersistenceService activityPersistenceService;
     private final BlobStorageService blobStorageService;
@@ -89,6 +118,10 @@ public class SandboxPublishService {
     public PreviewResult publishPreview(SandboxExecution execution, Preview params) {
         UUID environmentId = execution.getEnvironment().getId();
         UUID teamId = execution.getChat().getTeam().getId();
+
+        // A republish can point the same port at a rebuilt app with a different base mode. Bump
+        // the generation so a detection already in flight cannot re-plant the old mode.
+        invalidatePreviewState(environmentId, params.port());
 
         String previewUrl = previewUrl(environmentId, params.port(), params.path());
         ActivityDetail detail = ActivityDetail.forPreview(previewUrl, params.label());
@@ -157,10 +190,55 @@ public class SandboxPublishService {
     }
 
     /**
-     * Resolve the upstream the preview proxy dials for a published sandbox port. The control plane
-     * owns the sandbox-to-user address translation, so the user only ever sees the control-plane
-     * origin.
+     * The path mode detected for a live preview and the generation it was detected for, or {@link
+     * PreviewPathMode#UNKNOWN} when the proxy has not served a document for it yet.
      */
+    public PreviewSnapshot previewSnapshot(UUID environmentId, int port) {
+        PreviewKey key = new PreviewKey(environmentId, port);
+        Instant now = Instant.now();
+        PreviewEntry entry = previewStates.computeIfPresent(
+                key,
+                (ignored, current) -> current.expired(now)
+                        ? new PreviewEntry(PreviewPathMode.UNKNOWN, current.generation(), now)
+                        : current);
+        return entry == null
+                ? new PreviewSnapshot(PreviewPathMode.UNKNOWN, 0L)
+                : new PreviewSnapshot(entry.mode(), entry.generation());
+    }
+
+    /**
+     * Remember the path mode the preview proxy detected. A republish between the snapshot and this
+     * write bumps the generation, in which case the stale detection is discarded.
+     */
+    public void recordPreviewPathMode(UUID environmentId, int port, long expectedGeneration, PreviewPathMode mode) {
+        PreviewKey key = new PreviewKey(environmentId, port);
+        previewStates.compute(key, (ignored, current) -> {
+            long generation = current == null ? 0L : current.generation();
+            if (generation != expectedGeneration) {
+                return current;
+            }
+            return new PreviewEntry(mode, generation, Instant.now());
+        });
+    }
+
+    /** Invalidate a preview's detected mode when the same port is republished. */
+    void invalidatePreviewState(UUID environmentId, int port) {
+        PreviewKey key = new PreviewKey(environmentId, port);
+        previewStates.compute(
+                key,
+                (ignored, current) -> new PreviewEntry(
+                        PreviewPathMode.UNKNOWN, current == null ? 1L : current.generation() + 1, Instant.now()));
+    }
+
+    @Scheduled(fixedDelayString = "${kratis.preview.mode-sweep-interval:300000}")
+    void evictExpiredPreviewModes() {
+        evictExpiredPreviewModes(Instant.now());
+    }
+
+    void evictExpiredPreviewModes(Instant now) {
+        previewStates.entrySet().removeIf(entry -> entry.getValue().expired(now));
+    }
+
     public Optional<String> previewUpstream(UUID environmentId, int port) {
         try {
             return Optional.of(reachability.resolveUpstream(environmentId, port));

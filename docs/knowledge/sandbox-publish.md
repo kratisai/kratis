@@ -23,6 +23,12 @@ owns the sandbox-to-user address translation:
   to the sandbox-local port. `SandboxPreviewReachability` resolves the runner's address on
   `kratis-net-<envId>`; when the control plane runs in a container it joins that network
   (`docker network connect`) before proxying.
+- Preview apps must be built and served under `/preview/<environmentId>/<port>/`. The sandbox
+  exposes `KRATIS_ENVIRONMENT_ID` so the agent can compute the base; the web app reads it through
+  `VITE_BASE_PATH` and passes it to TanStack Router. The proxy detects from the first served HTML
+  whether the app advertises the preview prefix and forwards the full path to base-aware apps
+  (and the prefix-stripped path to root-mounted apps). Root-absolute URLs that omit the base
+  otherwise load from the control-plane origin and 404.
 - Attachment: images and markdown only, under 6 MB decoded. Bytes are stored in blob storage under
   `attachments/<environmentId>/<attachmentId>` with a `.content-type` sidecar; the inline view URL
   `/attachments/<environmentId>/<attachmentId>` is a capability URL (unguessable environment and

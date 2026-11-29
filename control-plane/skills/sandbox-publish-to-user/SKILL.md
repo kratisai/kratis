@@ -26,9 +26,13 @@ cat > .kratis/publish/preview-1.json <<'EOF'
 EOF
 ```
 
+The app must be built and served under the preview base (`/preview/<environmentId>/<port>/`),
+as described in `sandbox-run-application`. Otherwise its root-absolute assets load from the
+control-plane origin and 404.
+
 Fields: `port` (required, 1-65535), `label` (required, shown in the activity log), `path`
-(optional, appended to the URL), `description` (optional), `executionId` (optional; the sidecar
-fills the current execution).
+(optional, appended to the preview base), `description` (optional), `executionId` (optional; the
+sidecar fills the current execution).
 
 The control plane returns and logs a URL on its own origin, e.g.
 `/preview/<environmentId>/3000/`. The user opens that URL; the control plane proxies it to the

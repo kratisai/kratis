@@ -42,6 +42,19 @@ File: `preview-<anything>.json`
   plane proxies `/preview/<environmentId>/<port>/**` to the sandbox-local port, so the user only
   ever sees the control-plane origin.
 
+## Serving under the preview base
+
+The app must be built and served with `/preview/<environmentId>/<port>/` as its base path; the
+sandbox exposes `KRATIS_ENVIRONMENT_ID`. Root-absolute asset URLs (`/assets/...`) that omit the
+base load from the control-plane origin and 404. Use the framework's base/asset-prefix setting
+(for Vite, the project reads `VITE_BASE_PATH`).
+
+The proxy inspects the first served HTML document and remembers whether the app advertises the
+preview prefix. Base-aware apps receive the full `/preview/<environmentId>/<port>/...` path;
+root-mounted apps receive the path with the prefix stripped. This lets simple root-mounted
+services keep working, but their own router and root-absolute assets still need to be base-aware
+to navigate inside the preview.
+
 ## Attachment payload + manifest
 
 Payload: `attachment-<name>.<ext>` (any file the agent produced).
