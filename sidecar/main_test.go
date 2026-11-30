@@ -175,3 +175,50 @@ func TestParseConfig_DefaultPromptQuietPeriod(t *testing.T) {
 		t.Errorf("expected default %v, got %v", rpc.DefaultPromptQuietPeriod, cfg.PromptQuietPeriod)
 	}
 }
+
+func TestShouldRunShareCLI(t *testing.T) {
+	cases := []struct {
+		name     string
+		args     []string
+		wantOK   bool
+		wantArgs []string
+	}{
+		{
+			name:     "symlink invocation",
+			args:     []string{"/kratis/bin/kratis-share", "attachment", "--file", "a.png"},
+			wantOK:   true,
+			wantArgs: []string{"attachment", "--file", "a.png"},
+		},
+		{
+			name:     "subcommand invocation",
+			args:     []string{"/usr/local/bin/kratis-connector", "share", "preview", "--port", "3000"},
+			wantOK:   true,
+			wantArgs: []string{"preview", "--port", "3000"},
+		},
+		{
+			name:   "daemon invocation",
+			args:   []string{"/usr/local/bin/kratis-connector", "--mode=sidecar", "--token=t"},
+			wantOK: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotArgs, gotOK := shouldRunShareCLI(tc.args)
+			if gotOK != tc.wantOK {
+				t.Fatalf("shouldRunShareCLI(%v) ok = %v, want %v", tc.args, gotOK, tc.wantOK)
+			}
+			if !gotOK {
+				return
+			}
+			if len(gotArgs) != len(tc.wantArgs) {
+				t.Fatalf("args = %v, want %v", gotArgs, tc.wantArgs)
+			}
+			for i := range gotArgs {
+				if gotArgs[i] != tc.wantArgs[i] {
+					t.Errorf("args[%d] = %q, want %q", i, gotArgs[i], tc.wantArgs[i])
+				}
+			}
+		})
+	}
+}

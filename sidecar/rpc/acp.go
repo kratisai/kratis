@@ -78,13 +78,19 @@ func (c *Client) launchAcpAgentProcess(agentCommand string, logFiles []string, r
 		c.SendOutput(fmt.Sprintf("[ACP] Tailing agent logs: %s", strings.Join(logFiles, ", ")), "stdout")
 	}
 
+	c.ensureShareShim()
+	agentEnv := c.agentEnv()
+	if c.terminalManager != nil {
+		c.terminalManager.SetEnv(agentEnv)
+	}
+
 	// Source the persisted environment file before running the agent command
 	agentCmd := fmt.Sprintf("set -a && . %s 2>/dev/null; set +a; %s", envFile, agentCommand)
 	cmd := exec.CommandContext(context.Background(), "sh", "-c", agentCmd) //nolint:gosec // G204: launches the ACP agent binary via shell
 	c.mu.Lock()
 	cmd.Dir = workspace
 	c.mu.Unlock()
-	cmd.Env = os.Environ()
+	cmd.Env = agentEnv
 	// Start in its own process group so we can signal the entire group (including child processes)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 

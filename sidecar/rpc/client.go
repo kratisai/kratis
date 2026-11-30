@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -112,10 +113,10 @@ type Client struct {
 	// terminalManager manages ACP terminal sessions
 	terminalManager *acp.TerminalManager
 
-	// publishPoller forwards agent-dropped publish spool entries (preview URLs and
-	// attachments) to the control plane. Started once per client, stopped on Close.
-	publishPoller     *PublishPoller
-	publishPollerOnce sync.Once
+	// Local share server (Unix socket) backing the kratis-share CLI shim
+	shareSocket   string
+	shareListener *net.UnixListener
+	shareSockDir  string
 
 	// Permission cancellation context
 	permCtx    context.Context
@@ -208,6 +209,7 @@ func NewClient(serverURL, token, workspace string) *Client {
 		c.credentialSocket = socketPath
 		c.mu.Unlock()
 	}
+	c.startShareServer()
 	return c
 }
 
@@ -458,24 +460,6 @@ func (c *Client) Start(ctx context.Context) {
 
 			c.reportDisconnect()
 
-			// Forward agent-dropped publish spool entries (preview URLs, attachments)
-			// to the control plane. Started once per client so reconnects do not spawn
-			// a second poller; the spool is idempotent and done/ entries never replay.
-			c.publishPollerOnce.Do(func() {
-				c.publishPoller = c.StartPublishPolling(func(result PublishResult) {
-					if result.Error != "" {
-						log.Printf("[PUBLISH] %s entry %s failed: %s", result.Kind, result.Source, result.Error)
-						return
-					}
-					if result.PreviewURL != "" {
-						log.Printf("[PUBLISH] preview published: %s", result.PreviewURL)
-					}
-					if result.ViewURL != "" {
-						log.Printf("[PUBLISH] attachment published: %s", result.ViewURL)
-					}
-				})
-			})
-
 			// Heartbeat ticker
 			ticker := time.NewTicker(c.Timeouts.HeartbeatInterval)
 
@@ -576,12 +560,7 @@ func (c *Client) cleanupCredentials() {
 }
 
 func (c *Client) closeAll() {
-	// Drain the publish spool one final time, then stop the poller so shutdown does
-	// not leave a goroutine or a half-processed entry behind.
-	if c.publishPoller != nil {
-		c.publishPoller.Stop()
-		c.publishPoller = nil
-	}
+	c.closeShareServer()
 
 	c.mu.Lock()
 	sup := c.supervisor

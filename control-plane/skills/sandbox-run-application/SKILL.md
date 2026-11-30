@@ -1,14 +1,14 @@
 ---
 name: sandbox-run-application
-description: Start an application in the Kratis sandbox, keep it alive across agent turns, prove it is up, and publish a user-openable preview URL. Use when dev-testing a server, a web app, or any long-running process, when a task needs a running service, or when the user asks to run or preview the app.
+description: Start or deploy an application in the Kratis sandbox, keep it alive across agent turns, prove it is up, and share a user-openable preview URL. Use when deploying a live preview, dev-testing a server, a web app, or any long-running process, when a task needs a running service, or when the user asks to deploy, run, or preview the app.
 ---
 
-# Run an application in the sandbox
+# Run or deploy an application in the sandbox
 
 The sandbox is a non-root container with no published ports. A user cannot open a sandbox
-service in a browser directly. When the app is up, publish a preview through the control plane so
-the user gets a working URL (see `sandbox-publish-to-user`). Read `references/reachability.md`
-before you rely on any address.
+service in a browser directly. When the user asks to deploy or preview the app, start it in the
+sandbox and share a live preview URL through the control plane so the user gets a working link
+(see `sandbox-share-with-user`). Read `references/reachability.md` before you rely on any address.
 
 ## Serve under the preview base path
 
@@ -27,10 +27,10 @@ VITE_BASE_PATH="$PREVIEW_BASE" setsid npx vite preview --host 0.0.0.0 --port 417
 
 Use the same base for a dev server if you run one. For other frameworks set the equivalent
 base/asset prefix (Next.js `basePath`, Angular `--base-href`, Django `FORCE_SCRIPT_NAME`, or a
-router mount path). The published `path` is relative to that base: `{"path": "/repos"}` opens
+router mount path). The `--path` flag is relative to that base: `--path /repos` opens
 `/preview/<environmentId>/4173/repos`, which the app routes as `/repos`.
 
-If the app cannot be mounted under a path, publish screenshots instead of a broken preview.
+If the app cannot be mounted under a path, share screenshots instead of a broken preview.
 
 ## 1. Start so the process survives
 
@@ -72,23 +72,19 @@ curl -sS http://host.docker.internal:8080/actuator/health
 
 The first two are the runner loopback and sandbox-net IP; the last is the control plane.
 
-## 4. Publish a preview URL to the user
+## 4. Share a preview URL with the user
 
-Once the app answers, publish it so the user can open it. Drop a manifest into the publish
-spool at `.kratis/publish` (inside the workspace so harnesses restricted to it can write there,
-and git-excluded so it never touches the diff); the sidecar polls it and forwards it to the
-control plane, which owns the address translation and records the URL in the task activity log:
+Once the app answers, share it so the user can open it. Run `kratis-share preview`; the sidecar
+forwards the request to the control plane, which owns the address translation and records the URL
+in the task activity log:
 
 ```
-mkdir -p .kratis/publish
-cat > .kratis/publish/preview-1.json <<'EOF'
-{"port": 4173, "label": "Web app", "path": "/"}
-EOF
+kratis-share preview --port 4173 --label "Web app" --path /
 ```
 
-The control plane returns and logs a URL like `/preview/<environmentId>/4173/` on the
-control-plane origin. Do not hand the user a raw sandbox IP or port — those are not reachable
-from the user's browser. See `sandbox-publish-to-user` for the full contract.
+The command prints a URL like `/preview/<environmentId>/4173/` on the control-plane origin. Do not
+hand the user a raw sandbox IP or port — those are not reachable from the user's browser. See
+`sandbox-share-with-user` for the full contract.
 
 ## 5. Stop cleanly
 
