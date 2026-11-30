@@ -208,11 +208,11 @@ class SandboxExecutionPublishControllerTest {
                                 ObjectNode result = response.putObject("result");
                                 result.put("defaultBranch", "main");
                                 result.put("defaultSha", "sha-main");
-                                result.put("executionBaseSha", "sha-main");
                                 result.put("defaultIsAncestorOfHead", true);
                                 result.put("incomingCommitCount", 0);
                                 result.put("commitCount", 1);
                                 result.put("hasUncommittedChanges", false);
+                                result.put("hasUnpushedChanges", true);
                                 ObjectNode cs = result.putObject("changeSet");
                                 cs.put("additions", 10);
                                 cs.put("deletions", 2);

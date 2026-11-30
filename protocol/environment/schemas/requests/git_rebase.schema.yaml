@@ -3,12 +3,9 @@ title: GitRebaseParams
 type: object
 required:
 - defaultBranch
-- expectedDefaultSha
 properties:
   executionId:
     type: string
   defaultBranch:
-    type: string
-  expectedDefaultSha:
     type: string
 additionalProperties: false

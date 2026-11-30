@@ -324,39 +324,6 @@ func (c *Client) diffBaseBranchPath() string {
 	return c.statePath("diff_base_branch")
 }
 
-// executionBaseShaPath returns the location of the persisted execution base SHA.
-// It sits in the state root (outside the workspace) so it survives a sandbox
-// suspend snapshot and is never part of the git working tree.
-func (c *Client) executionBaseShaPath() string {
-	return c.statePath("execution_base_sha")
-}
-
-// readPersistedExecutionBaseSha returns the base commit SHA recorded at checkout or updated after rebase.
-func (c *Client) readPersistedExecutionBaseSha() string {
-	data, err := os.ReadFile(c.executionBaseShaPath())
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
-}
-
-// persistExecutionBaseSha records the execution base SHA so a connector restarted from
-// a suspend snapshot can still resolve the base commit.
-func (c *Client) persistExecutionBaseSha(sha string) {
-	sha = strings.TrimSpace(sha)
-	if sha == "" {
-		return
-	}
-	path := c.executionBaseShaPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		log.Printf("[GIT] Failed to create base sha directory %s: %v", filepath.Dir(path), err)
-		return
-	}
-	if err := os.WriteFile(path, []byte(sha), 0o600); err != nil {
-		log.Printf("[GIT] Failed to persist execution base sha to %s: %v", path, err)
-	}
-}
-
 // readPersistedBaseBranch returns the branch recorded at checkout, or "" when no
 // checkout has happened in this sandbox.
 func (c *Client) readPersistedBaseBranch() string {

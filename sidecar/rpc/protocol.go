@@ -515,7 +515,6 @@ type GitPushParams struct {
 	ExpectedHeadSha         string `json:"expectedHeadSha,omitempty"`
 	DefaultBranch           string `json:"defaultBranch,omitempty"`
 	TargetBranch            string `json:"targetBranch,omitempty"`
-	ExpectedDefaultSha      string `json:"expectedDefaultSha,omitempty"`
 	ExpectedChangeSetDigest string `json:"expectedChangeSetDigest,omitempty"`
 	Squash                  bool   `json:"squash,omitempty"`
 	Force                   bool   `json:"force,omitempty"`
@@ -536,8 +535,9 @@ type GitPushResult struct {
 
 // GitObservePublishParams is the parameters payload for env.git_observe_publish.
 type GitObservePublishParams struct {
-	ExecutionID string `json:"executionId,omitempty"`
-	HeadBranch  string `json:"headBranch,omitempty"`
+	ExecutionID  string `json:"executionId,omitempty"`
+	HeadBranch   string `json:"headBranch,omitempty"`
+	TargetBranch string `json:"targetBranch,omitempty"`
 }
 
 // GitChangeSetFile represents a single modified/added/deleted file in a change set.
@@ -560,20 +560,18 @@ type GitChangeSetStats struct {
 type GitObservePublishResult struct {
 	DefaultBranch           string            `json:"defaultBranch"`
 	DefaultSha              string            `json:"defaultSha"`
-	ExecutionBaseSha        string            `json:"executionBaseSha"`
 	DefaultIsAncestorOfHead bool              `json:"defaultIsAncestorOfHead"`
 	IncomingCommitCount     int               `json:"incomingCommitCount"`
 	CommitCount             int               `json:"commitCount"`
 	HasUncommittedChanges   bool              `json:"hasUncommittedChanges"`
-	HeadSha                 string            `json:"headSha,omitempty"`
+	HasUnpushedChanges      bool              `json:"hasUnpushedChanges"`
 	ChangeSet               GitChangeSetStats `json:"changeSet"`
 }
 
 // GitRebaseParams is the parameters payload for env.git_rebase.
 type GitRebaseParams struct {
-	ExecutionID        string `json:"executionId,omitempty"`
-	DefaultBranch      string `json:"defaultBranch"`
-	ExpectedDefaultSha string `json:"expectedDefaultSha"`
+	ExecutionID   string `json:"executionId,omitempty"`
+	DefaultBranch string `json:"defaultBranch"`
 }
 
 // GitRebaseResult is the success response payload for env.git_rebase.

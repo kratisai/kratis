@@ -4,18 +4,16 @@ type: object
 required:
 - defaultBranch
 - defaultSha
-- executionBaseSha
 - defaultIsAncestorOfHead
 - incomingCommitCount
 - commitCount
 - hasUncommittedChanges
+- hasUnpushedChanges
 - changeSet
 properties:
   defaultBranch:
     type: string
   defaultSha:
-    type: string
-  executionBaseSha:
     type: string
   defaultIsAncestorOfHead:
     type: boolean
@@ -25,8 +23,8 @@ properties:
     type: integer
   hasUncommittedChanges:
     type: boolean
-  headSha:
-    type: string
+  hasUnpushedChanges:
+    type: boolean
   changeSet:
     type: object
     required:

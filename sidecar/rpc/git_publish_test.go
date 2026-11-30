@@ -22,18 +22,6 @@ func TestGitObservePublish_CleanAndRebase(t *testing.T) {
 	client := newTestClient(t, workDir)
 
 	// 1. Initial checkout state: base SHA should be recorded
-	headCmd := exec.Command("git", "rev-parse", "HEAD")
-	headCmd.Dir = workDir
-	initialHeadBytes, _ := headCmd.Output()
-	initialHead := strings.TrimSpace(string(initialHeadBytes))
-
-	client.persistExecutionBaseSha(initialHead)
-
-	// Verify persistence survives reading
-	if got := client.readPersistedExecutionBaseSha(); got != initialHead {
-		t.Fatalf("Expected execution base %s, got %s", initialHead, got)
-	}
-
 	// Make an uncommitted file
 	featureFile := filepath.Join(workDir, "feature.txt")
 	if err := os.WriteFile(featureFile, []byte("feature work line 1\nline 2\n"), 0600); err != nil {
@@ -82,9 +70,6 @@ func TestGitObservePublish_CleanAndRebase(t *testing.T) {
 		res := resp.Result
 		if res.DefaultBranch != "main" {
 			t.Errorf("Expected defaultBranch=main, got %s", res.DefaultBranch)
-		}
-		if res.ExecutionBaseSha != initialHead {
-			t.Errorf("Expected executionBaseSha=%s, got %s", initialHead, res.ExecutionBaseSha)
 		}
 		if !res.DefaultIsAncestorOfHead {
 			t.Errorf("Expected defaultIsAncestorOfHead=true")
@@ -138,29 +123,9 @@ func TestGitObservePublish_CleanAndRebase(t *testing.T) {
 		t.Fatal("Timeout waiting for second observe response")
 	}
 
-	// 4. Publish without rebase should fail with REBASE_REQUIRED
-	client.ExecuteGitPublish(GitPushParams{
-		BranchName:         "kratis/test-branch",
-		DefaultBranch:      "main",
-		ExpectedDefaultSha: newDefaultSha,
-		CreateBranch:       true,
-	}, "req-pub-1")
-
-	select {
-	case data := <-received:
-		var errResp JsonRpcResponse
-		_ = json.Unmarshal(data, &errResp)
-		if errResp.Error == nil || errResp.Error.Message != "REBASE_REQUIRED" {
-			t.Errorf("Expected REBASE_REQUIRED error, got %v", errResp)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Timeout waiting for publish rejection")
-	}
-
-	// 5. Rebase
+	// 4. Rebase onto origin/main
 	client.ExecuteGitRebase(GitRebaseParams{
-		DefaultBranch:      "main",
-		ExpectedDefaultSha: newDefaultSha,
+		DefaultBranch: "main",
 	}, "req-reb-1")
 
 	select {
@@ -171,9 +136,6 @@ func TestGitObservePublish_CleanAndRebase(t *testing.T) {
 		}
 		if resp.Result.NewBaseSha != newDefaultSha {
 			t.Errorf("Expected newBaseSha=%s, got %s", newDefaultSha, resp.Result.NewBaseSha)
-		}
-		if client.readPersistedExecutionBaseSha() != newDefaultSha {
-			t.Errorf("Expected persisted execution base to be updated to %s", newDefaultSha)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Timeout waiting for rebase response")
@@ -186,14 +148,12 @@ func TestGitObservePublish_CleanAndRebase(t *testing.T) {
 	}
 
 	// 6. Publish with squash=true succeeds
-	publishedSha := ""
 	client.ExecuteGitPublish(GitPushParams{
-		BranchName:         "kratis/test-branch",
-		DefaultBranch:      "main",
-		ExpectedDefaultSha: newDefaultSha,
-		CreateBranch:       true,
-		Squash:             true,
-		CommitMessage:      "Publish feature",
+		BranchName:    "kratis/test-branch",
+		DefaultBranch: "main",
+		CommitMessage: "feat: squashed feature",
+		CreateBranch:  true,
+		Squash:        true,
 	}, "req-pub-2")
 
 	select {
@@ -208,7 +168,6 @@ func TestGitObservePublish_CleanAndRebase(t *testing.T) {
 		if resp.Result.CommitSha == "" {
 			t.Errorf("Expected non-empty commitSha")
 		}
-		publishedSha = resp.Result.CommitSha
 	case <-time.After(3 * time.Second):
 		t.Fatal("Timeout waiting for publish success")
 	}
@@ -225,23 +184,23 @@ func TestGitObservePublish_CleanAndRebase(t *testing.T) {
 		if err := json.Unmarshal(data, &resp); err != nil {
 			t.Fatalf("Failed to parse post-publish observe response: %v, raw: %s", err, string(data))
 		}
-		if resp.Result.HeadSha != publishedSha {
-			t.Errorf("Expected headSha=%s, got %s", publishedSha, resp.Result.HeadSha)
-		}
 		if resp.Result.CommitCount != 0 {
 			t.Errorf("Expected no unpushed commits, got %d", resp.Result.CommitCount)
 		}
 		if resp.Result.HasUncommittedChanges {
 			t.Errorf("Expected hasUncommittedChanges=false after publish")
 		}
-		if len(resp.Result.ChangeSet.Files) != 0 {
-			t.Errorf("Expected empty change set after publish, got %v", resp.Result.ChangeSet.Files)
+		if resp.Result.HasUnpushedChanges {
+			t.Errorf("Expected hasUnpushedChanges=false after publish")
+		}
+		if len(resp.Result.ChangeSet.Files) != 1 || resp.Result.ChangeSet.Files[0].Path != "feature.txt" {
+			t.Errorf("Expected whole-feature diff with feature.txt after publish, got %v", resp.Result.ChangeSet.Files)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Timeout waiting for post-publish observe response")
 	}
 
-	// 8. A later uncommitted change is the only publish delta
+	// 8. A later uncommitted change flips hasUnpushedChanges=true while keeping the whole-feature diff
 	deltaPath := filepath.Join(workDir, "delta.txt")
 	if err := os.WriteFile(deltaPath, []byte("delta line\n"), 0600); err != nil {
 		t.Fatalf("Failed to write delta file: %v", err)
@@ -264,85 +223,14 @@ func TestGitObservePublish_CleanAndRebase(t *testing.T) {
 		if !resp.Result.HasUncommittedChanges {
 			t.Errorf("Expected hasUncommittedChanges=true")
 		}
-		if len(resp.Result.ChangeSet.Files) != 1 {
-			t.Fatalf("Expected only the new delta file, got %v", resp.Result.ChangeSet.Files)
+		if !resp.Result.HasUnpushedChanges {
+			t.Errorf("Expected hasUnpushedChanges=true")
 		}
-		if resp.Result.ChangeSet.Files[0].Path != "delta.txt" {
-			t.Errorf("Expected delta.txt, got %s", resp.Result.ChangeSet.Files[0].Path)
+		if len(resp.Result.ChangeSet.Files) != 2 {
+			t.Fatalf("Expected whole-feature diff (feature.txt + delta.txt), got %v", resp.Result.ChangeSet.Files)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Timeout waiting for delta observe response")
-	}
-}
-
-func TestGitObservePublish_RepairsInvalidPersistedBase(t *testing.T) {
-	bareDir, workDir := setupTestGitRepoWithRemote(t)
-	defer func() {
-		_ = os.RemoveAll(bareDir)
-		_ = os.RemoveAll(workDir)
-	}()
-
-	base := gitOutput(t, workDir, "rev-parse", "HEAD")
-	client := newTestClient(t, workDir)
-	client.persistExecutionBaseSha(base)
-
-	if err := os.WriteFile(filepath.Join(workDir, "agent.txt"), []byte("agent work\n"), 0600); err != nil {
-		t.Fatalf("Failed to write agent file: %v", err)
-	}
-	runGitCmd(t, workDir, "add", "agent.txt")
-	runGitCmd(t, workDir, "commit", "-m", "feat: agent work")
-
-	const corruptBase = "fc645f37dadbb7812fed2699ea0197126adbb164"
-	if err := os.WriteFile(client.executionBaseShaPath(), []byte(corruptBase), 0600); err != nil {
-		t.Fatalf("Failed to corrupt execution base: %v", err)
-	}
-
-	received := make(chan []byte, 10)
-	srv := newTestServer(t, func(conn *websocket.Conn) {
-		defer func() { _ = conn.Close() }()
-		for {
-			_, msg, err := conn.ReadMessage()
-			if err != nil {
-				return
-			}
-			received <- msg
-		}
-	})
-	defer srv.Close()
-
-	client.serverURL = wsURL(srv)
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
-	if err != nil {
-		t.Fatalf("Dial error: %v", err)
-	}
-	defer func() { _ = conn.Close() }()
-	client.wsConn = conn
-
-	client.ExecuteGitObservePublish(GitObservePublishParams{
-		ExecutionID: "exec-corrupt-base",
-	}, "req-obs-corrupt")
-
-	select {
-	case data := <-received:
-		var resp jsonRpcSuccessEnvelope[GitObservePublishResult]
-		if err := json.Unmarshal(data, &resp); err != nil {
-			t.Fatalf("Failed to parse observe response: %v, raw: %s", err, string(data))
-		}
-		if resp.Result.ExecutionBaseSha != base {
-			t.Errorf("Expected repaired execution base %s, got %s", base, resp.Result.ExecutionBaseSha)
-		}
-		if resp.Result.CommitCount != 1 {
-			t.Errorf("Expected one unpushed commit, got %d", resp.Result.CommitCount)
-		}
-		if len(resp.Result.ChangeSet.Files) == 0 {
-			t.Error("Expected changes after repairing the base, got none")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Timeout waiting for observe response")
-	}
-
-	if got := client.readPersistedExecutionBaseSha(); got != base {
-		t.Errorf("Expected persisted base to be repaired to %s, got %s", base, got)
 	}
 }
 
@@ -374,7 +262,6 @@ func TestGitObservePublish_AgentRebaseClearsIncomingWithStalePersistedBase(t *te
 	}
 	runGitCmd(t, workDir, "add", "work.txt")
 	runGitCmd(t, workDir, "commit", "-m", "feat: agent work")
-	staleBase := gitOutput(t, workDir, "rev-parse", "main")
 
 	upstreamDir := t.TempDir()
 	runGitCmd(t, upstreamDir, "clone", bareDir, ".")
@@ -391,7 +278,6 @@ func TestGitObservePublish_AgentRebaseClearsIncomingWithStalePersistedBase(t *te
 	runGitCmd(t, workDir, "rebase", "origin/main")
 
 	client, received := connectedGitClient(t, workDir)
-	client.persistExecutionBaseSha(staleBase)
 	client.ExecuteGitObservePublish(GitObservePublishParams{
 		ExecutionID: "exec-agent-rebased",
 		HeadBranch:  branch,
@@ -402,9 +288,6 @@ func TestGitObservePublish_AgentRebaseClearsIncomingWithStalePersistedBase(t *te
 		var resp jsonRpcSuccessEnvelope[GitObservePublishResult]
 		if err := json.Unmarshal(data, &resp); err != nil {
 			t.Fatalf("Failed to parse observe response: %v, raw: %s", err, string(data))
-		}
-		if resp.Result.ExecutionBaseSha != staleBase {
-			t.Errorf("Expected persisted executionBaseSha %s to be reported unchanged, got %s", staleBase, resp.Result.ExecutionBaseSha)
 		}
 		if resp.Result.IncomingCommitCount != 0 {
 			t.Errorf("Expected incomingCommitCount=0 after agent rebase onto origin/main, got %d", resp.Result.IncomingCommitCount)
@@ -428,7 +311,6 @@ func TestExecuteGitPublish_AgentRebaseWithStalePersistedBasePublishes(t *testing
 	}
 	runGitCmd(t, workDir, "add", "work.txt")
 	runGitCmd(t, workDir, "commit", "-m", "feat: agent work")
-	staleBase := gitOutput(t, workDir, "rev-parse", "main")
 
 	upstreamDir := t.TempDir()
 	runGitCmd(t, upstreamDir, "clone", bareDir, ".")
@@ -448,7 +330,6 @@ func TestExecuteGitPublish_AgentRebaseWithStalePersistedBasePublishes(t *testing
 	}
 
 	client, received := connectedGitClient(t, workDir)
-	client.persistExecutionBaseSha(staleBase)
 	client.ExecuteGitPublish(GitPushParams{
 		BranchName:    branch,
 		CommitMessage: "feat: publish after rebase",
@@ -486,5 +367,462 @@ func TestDeriveNewBranchName_FailsWhenRemoteListingFails(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "output:") || !strings.Contains(err.Error(), "fatal:") {
 		t.Errorf("Expected git's stderr diagnostic in the error, got %q", err.Error())
+	}
+}
+
+func TestExecuteGitPublish_RebasedBranchReplacesStaleRemoteTipWithoutUnrebasing(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	// Seed an upstream file that a later main commit will delete, plus a shared file.
+	if err := os.WriteFile(filepath.Join(workDir, "obsolete.md"), []byte("to delete on main\n"), 0600); err != nil {
+		t.Fatalf("write obsolete.md: %v", err)
+	}
+	runGitCmd(t, workDir, "add", "obsolete.md")
+	runGitCmd(t, workDir, "commit", "-m", "chore: seed obsolete.md")
+	runGitCmd(t, workDir, "push", "origin", "main")
+
+	const branch = "feat/rebased-pr"
+	runGitCmd(t, workDir, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(workDir, "feature.txt"), []byte("feature v1\n"), 0600); err != nil {
+		t.Fatalf("write feature.txt: %v", err)
+	}
+	runGitCmd(t, workDir, "add", "feature.txt")
+	runGitCmd(t, workDir, "commit", "-m", "feat: initial PR")
+	runGitCmd(t, workDir, "push", "-u", "origin", branch)
+
+	// Advance main from another clone (deleting obsolete.md and editing README.md).
+	upstreamDir := t.TempDir()
+	runGitCmd(t, upstreamDir, "clone", bareDir, ".")
+	runGitCmd(t, upstreamDir, "config", "user.name", "Upstream")
+	runGitCmd(t, upstreamDir, "config", "user.email", "upstream@kratis.ai")
+	runGitCmd(t, upstreamDir, "rm", "obsolete.md")
+	if err := os.WriteFile(filepath.Join(upstreamDir, "README.md"), []byte("upstream readme\n"), 0600); err != nil {
+		t.Fatalf("write upstream README.md: %v", err)
+	}
+	runGitCmd(t, upstreamDir, "add", "README.md")
+	runGitCmd(t, upstreamDir, "commit", "-m", "chore: upstream delete and edit")
+	runGitCmd(t, upstreamDir, "push", "origin", "main")
+	newMainSha := gitOutput(t, upstreamDir, "rev-parse", "main")
+
+	// Agent rebases locally onto origin/main without touching origin/<branch>.
+	runGitCmd(t, workDir, "fetch", "origin")
+	runGitCmd(t, workDir, "rebase", "origin/main")
+	rebasedHead := gitOutput(t, workDir, "rev-parse", "HEAD")
+
+	client, received := connectedGitClient(t, workDir)
+	client.ExecuteGitObservePublish(GitObservePublishParams{
+		ExecutionID: "exec-rebased-pr",
+		HeadBranch:  branch,
+	}, "req-obs-rebased")
+
+	select {
+	case data := <-received:
+		var resp jsonRpcSuccessEnvelope[GitObservePublishResult]
+		if err := json.Unmarshal(data, &resp); err != nil {
+			t.Fatalf("parse observe: %v", err)
+		}
+		if resp.Result.IncomingCommitCount != 0 {
+			t.Errorf("Expected incomingCommitCount=0, got %d", resp.Result.IncomingCommitCount)
+		}
+		if !resp.Result.HasUnpushedChanges {
+			t.Errorf("Expected hasUnpushedChanges=true after rebase")
+		}
+		if resp.Result.CommitCount != 1 {
+			t.Errorf("Expected commitCount=1, got %d", resp.Result.CommitCount)
+		}
+		if len(resp.Result.ChangeSet.Files) != 1 || resp.Result.ChangeSet.Files[0].Path != "feature.txt" {
+			t.Errorf("Expected only feature.txt in observe changeSet, got %+v", resp.Result.ChangeSet.Files)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Timeout waiting for observe response")
+	}
+
+	// Publish with squash=true must keep the branch on top of newMainSha and never un-rebase.
+	client.ExecuteGitPublish(GitPushParams{
+		BranchName:    branch,
+		CommitMessage: "feat: initial PR",
+		Squash:        true,
+		DefaultBranch: "main",
+		Force:         true,
+		ExecutionID:   "exec-rebased-pr",
+	}, "req-pub-rebased")
+
+	result := awaitGitPushResult(t, received)
+	if result.CommitSha == "" {
+		t.Fatal("Expected non-empty commitSha")
+	}
+	if !gitIsAncestor(workDir, os.Environ(), newMainSha, result.CommitSha) {
+		t.Errorf("Expected published commit %s to remain rebased onto %s (rebased HEAD was %s)", result.CommitSha, newMainSha, rebasedHead)
+	}
+	remoteFiles := gitOutput(t, bareDir, "diff", "--name-only", "main.."+branch)
+	if strings.TrimSpace(remoteFiles) != "feature.txt" {
+		t.Errorf("Expected only feature.txt on remote branch, got %q", remoteFiles)
+	}
+}
+
+func TestExecuteGitPublish_SameBaseExternalCommitPreservedWithSquashedLocalCommits(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	const branch = "feat/external-commit"
+	runGitCmd(t, workDir, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(workDir, "base.txt"), []byte("base\n"), 0600); err != nil {
+		t.Fatalf("write base.txt: %v", err)
+	}
+	runGitCmd(t, workDir, "add", "base.txt")
+	runGitCmd(t, workDir, "commit", "-m", "feat: initial")
+	runGitCmd(t, workDir, "push", "-u", "origin", branch)
+
+	// Reviewer pushes an external commit on the same target base.
+	reviewerDir := t.TempDir()
+	runGitCmd(t, reviewerDir, "clone", "-b", branch, bareDir, ".")
+	runGitCmd(t, reviewerDir, "config", "user.name", "Reviewer")
+	runGitCmd(t, reviewerDir, "config", "user.email", "reviewer@kratis.ai")
+	if err := os.WriteFile(filepath.Join(reviewerDir, "review.txt"), []byte("review fix\n"), 0600); err != nil {
+		t.Fatalf("write review.txt: %v", err)
+	}
+	runGitCmd(t, reviewerDir, "add", "review.txt")
+	runGitCmd(t, reviewerDir, "commit", "-m", "fix: reviewer adjustment")
+	runGitCmd(t, reviewerDir, "push", "origin", branch)
+
+	// Agent adds two local commits without pulling reviewer's commit first.
+	for _, name := range []string{"local1.txt", "local2.txt"} {
+		if err := os.WriteFile(filepath.Join(workDir, name), []byte("local "+name+"\n"), 0600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		runGitCmd(t, workDir, "add", name)
+		runGitCmd(t, workDir, "commit", "-m", "feat: "+name)
+	}
+
+	client, received := connectedGitClient(t, workDir)
+	client.ExecuteGitPublish(GitPushParams{
+		BranchName:    branch,
+		CommitMessage: "feat: squashed local delta",
+		Squash:        true,
+		DefaultBranch: "main",
+		Force:         true,
+		ExecutionID:   "exec-external-commit",
+	}, "req-pub-external")
+
+	_ = awaitGitPushResult(t, received)
+	subjects := gitOutput(t, bareDir, "log", "--format=%s", "main.."+branch)
+	if !strings.Contains(subjects, "fix: reviewer adjustment") {
+		t.Errorf("Expected reviewer commit to be preserved, got:\n%s", subjects)
+	}
+	if !strings.Contains(subjects, "feat: squashed local delta") {
+		t.Errorf("Expected squashed local delta commit, got:\n%s", subjects)
+	}
+	count := gitOutput(t, bareDir, "rev-list", "--count", "main.."+branch)
+	if count != "3" {
+		t.Errorf("Expected 3 commits (initial + reviewer + squashed local delta), got %s:\n%s", count, subjects)
+	}
+}
+
+func TestExecuteGitPublish_FailedRebaseRestoresPrePublishHeadAndWorkingTree(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	const branch = "feat/rollback-check"
+	runGitCmd(t, workDir, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(workDir, "README.md"), []byte("local feature\n"), 0600); err != nil {
+		t.Fatalf("write README.md: %v", err)
+	}
+	runGitCmd(t, workDir, "add", "README.md")
+	runGitCmd(t, workDir, "commit", "-m", "feat: local commit")
+	prePublishHead := gitOutput(t, workDir, "rev-parse", "HEAD")
+
+	if err := os.WriteFile(filepath.Join(workDir, "uncommitted.txt"), []byte("keep me\n"), 0600); err != nil {
+		t.Fatalf("write uncommitted.txt: %v", err)
+	}
+	advanceMainOnBare(t, bareDir, "# Conflicting upstream change\n")
+
+	client, received := connectedGitClient(t, workDir)
+	client.ExecuteGitPublish(GitPushParams{
+		BranchName:    branch,
+		CommitMessage: "feat: squashed commit",
+		Squash:        true,
+		DefaultBranch: "main",
+		CreateBranch:  true,
+		ExecutionID:   "exec-rollback",
+	}, "req-rollback")
+
+	var errEnv jsonRpcErrorEnvelope
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case data := <-received:
+			if err := json.Unmarshal(data, &errEnv); err == nil && errEnv.Error.Code == -32001 {
+				goto checked
+			}
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	t.Fatal("Expected REBASE_CONFLICT error response")
+checked:
+	if !strings.Contains(errEnv.Error.Message, "REBASE_CONFLICT") {
+		t.Fatalf("Expected REBASE_CONFLICT, got %q", errEnv.Error.Message)
+	}
+	if gotHead := gitOutput(t, workDir, "rev-parse", "HEAD"); gotHead != prePublishHead {
+		t.Errorf("Expected HEAD to be restored to %s after failed publish, got %s", prePublishHead, gotHead)
+	}
+	content, err := os.ReadFile(filepath.Join(workDir, "uncommitted.txt"))
+	if err != nil || string(content) != "keep me\n" {
+		t.Errorf("Expected uncommitted working-tree edit to be preserved, got %q (err=%v)", string(content), err)
+	}
+}
+
+func TestExecuteGitPublish_FailedPushRestoresPrePublishHeadAndBranch(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	// Work on main with one local commit plus an uncommitted file; ask publish to
+	// target a feature branch, and reject the push at the remote hook so fetch
+	// succeeds but git push fails.
+	if err := os.WriteFile(filepath.Join(workDir, "committed.txt"), []byte("committed\n"), 0600); err != nil {
+		t.Fatalf("write committed.txt: %v", err)
+	}
+	runGitCmd(t, workDir, "add", "committed.txt")
+	runGitCmd(t, workDir, "commit", "-m", "feat: committed")
+	prePublishHead := gitOutput(t, workDir, "rev-parse", "HEAD")
+
+	if err := os.WriteFile(filepath.Join(workDir, "dirty.txt"), []byte("keep me\n"), 0600); err != nil {
+		t.Fatalf("write dirty.txt: %v", err)
+	}
+
+	hookPath := filepath.Join(bareDir, "hooks", "pre-receive")
+	if err := os.WriteFile(hookPath, []byte("#!/bin/sh\necho 'hook rejected' >&2\nexit 1\n"), 0700); err != nil {
+		t.Fatalf("write pre-receive hook: %v", err)
+	}
+
+	client, received := connectedGitClient(t, workDir)
+	client.ExecuteGitPublish(GitPushParams{
+		BranchName:    "feat/rejected-push",
+		CommitMessage: "feat: squashed",
+		Squash:        true,
+		DefaultBranch: "main",
+		CreateBranch:  true,
+		ExecutionID:   "exec-failed-push",
+	}, "req-failed-push")
+
+	var errEnv jsonRpcErrorEnvelope
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case data := <-received:
+			if err := json.Unmarshal(data, &errEnv); err == nil && errEnv.Error.Code == -32000 {
+				goto checked
+			}
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	t.Fatal("Expected push failure error response")
+checked:
+	if !strings.Contains(errEnv.Error.Message, "Failed to push branch to remote") {
+		t.Fatalf("Expected push failure message, got %q", errEnv.Error.Message)
+	}
+	if gotBranch := gitOutput(t, workDir, "branch", "--show-current"); gotBranch != "main" {
+		t.Errorf("Expected original branch 'main' to be restored, got %q", gotBranch)
+	}
+	if gotHead := gitOutput(t, workDir, "rev-parse", "HEAD"); gotHead != prePublishHead {
+		t.Errorf("Expected HEAD %s to be restored after failed push, got %s", prePublishHead, gotHead)
+	}
+	content, err := os.ReadFile(filepath.Join(workDir, "dirty.txt"))
+	if err != nil || string(content) != "keep me\n" {
+		t.Errorf("Expected uncommitted dirty.txt to remain intact, got %q (err=%v)", string(content), err)
+	}
+}
+
+func TestGitObservePublish_DeletedBranchWithStaleTrackingRefReportsUnpushedWork(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	const branch = "feat/closed-without-merge"
+	runGitCmd(t, workDir, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(workDir, "feature.txt"), []byte("feature\n"), 0600); err != nil {
+		t.Fatalf("write feature.txt: %v", err)
+	}
+	runGitCmd(t, workDir, "add", "feature.txt")
+	runGitCmd(t, workDir, "commit", "-m", "feat: unmerged work")
+	runGitCmd(t, workDir, "push", "-u", "origin", branch)
+	branchHead := gitOutput(t, workDir, "rev-parse", "HEAD")
+	runGitCmd(t, workDir, "push", "origin", ":"+branch)
+	// Simulate a fetch that did not prune: the branch is gone from origin but
+	// refs/remotes/origin/<branch> still points at HEAD.
+	runGitCmd(t, workDir, "update-ref", "refs/remotes/origin/"+branch, branchHead)
+
+	client, received := connectedGitClient(t, workDir)
+	client.ExecuteGitObservePublish(GitObservePublishParams{
+		ExecutionID:  "exec-closed-branch",
+		HeadBranch:   branch,
+		TargetBranch: "main",
+	}, "req-closed-branch")
+
+	select {
+	case data := <-received:
+		var resp jsonRpcSuccessEnvelope[GitObservePublishResult]
+		if err := json.Unmarshal(data, &resp); err != nil {
+			t.Fatalf("parse observe: %v", err)
+		}
+		if resp.Result.CommitCount != 1 {
+			t.Errorf("Expected one unpushed commit for a deleted unmerged branch, got %d", resp.Result.CommitCount)
+		}
+		if !resp.Result.HasUnpushedChanges {
+			t.Errorf("Expected hasUnpushedChanges=true for a deleted unmerged branch")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Timeout waiting for observe response")
+	}
+}
+
+func TestGitObservePublish_RebaseMergedBranchReportsNoUnpushedWork(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	const branch = "feat/rebase-merged"
+	runGitCmd(t, workDir, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(workDir, "feature.txt"), []byte("feature\n"), 0600); err != nil {
+		t.Fatalf("write feature.txt: %v", err)
+	}
+	runGitCmd(t, workDir, "add", "feature.txt")
+	runGitCmd(t, workDir, "commit", "-m", "feat: merged work")
+	runGitCmd(t, workDir, "push", "-u", "origin", branch)
+
+	// Rebase-merge the patch onto main from another clone, then delete the branch.
+	upstreamDir := t.TempDir()
+	runGitCmd(t, upstreamDir, "clone", bareDir, ".")
+	runGitCmd(t, upstreamDir, "config", "user.name", "Upstream")
+	runGitCmd(t, upstreamDir, "config", "user.email", "upstream@kratis.ai")
+	runGitCmd(t, upstreamDir, "cherry-pick", "origin/"+branch)
+	// Change the commit identity so the rebase-merge produces a new SHA; otherwise
+	// cherry-pick can recreate the identical commit and this is not a rebase.
+	runGitCmd(t, upstreamDir, "commit", "--amend", "--no-edit", "-m", "feat: merged work (upstream)")
+	runGitCmd(t, upstreamDir, "push", "origin", "main")
+	runGitCmd(t, upstreamDir, "push", "origin", ":"+branch)
+
+	runGitCmd(t, workDir, "fetch", "origin")
+
+	client, received := connectedGitClient(t, workDir)
+	client.ExecuteGitObservePublish(GitObservePublishParams{
+		ExecutionID:  "exec-rebase-merged",
+		HeadBranch:   branch,
+		TargetBranch: "main",
+	}, "req-rebase-merged")
+
+	select {
+	case data := <-received:
+		var resp jsonRpcSuccessEnvelope[GitObservePublishResult]
+		if err := json.Unmarshal(data, &resp); err != nil {
+			t.Fatalf("parse observe: %v", err)
+		}
+		if resp.Result.CommitCount != 0 {
+			t.Errorf("Expected no unpushed commits after rebase-merge, got %d", resp.Result.CommitCount)
+		}
+		if resp.Result.HasUnpushedChanges {
+			t.Errorf("Expected hasUnpushedChanges=false after rebase-merge")
+		}
+		if len(resp.Result.ChangeSet.Files) == 0 {
+			t.Errorf("Expected the merged feature diff to remain in changeSet: %+v", resp.Result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Timeout waiting for observe response")
+	}
+}
+
+func TestExecuteGitPublish_FailedPushAfterRebaseRestoresPrePublishTree(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	const branch = "feat/restore-after-rebase"
+	runGitCmd(t, workDir, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(workDir, "feature.txt"), []byte("feature\n"), 0600); err != nil {
+		t.Fatalf("write feature.txt: %v", err)
+	}
+	runGitCmd(t, workDir, "add", "feature.txt")
+	runGitCmd(t, workDir, "commit", "-m", "feat: local commit")
+	prePublishHead := gitOutput(t, workDir, "rev-parse", "HEAD")
+
+	if err := os.WriteFile(filepath.Join(workDir, "dirty.txt"), []byte("keep me\n"), 0600); err != nil {
+		t.Fatalf("write dirty.txt: %v", err)
+	}
+
+	// Advance origin/main with an unrelated upstream file; publish will rebase
+	// onto it successfully before the push is rejected.
+	upstreamDir := t.TempDir()
+	runGitCmd(t, upstreamDir, "clone", bareDir, ".")
+	runGitCmd(t, upstreamDir, "config", "user.name", "Upstream")
+	runGitCmd(t, upstreamDir, "config", "user.email", "upstream@kratis.ai")
+	if err := os.WriteFile(filepath.Join(upstreamDir, "upstream.txt"), []byte("upstream\n"), 0600); err != nil {
+		t.Fatalf("write upstream.txt: %v", err)
+	}
+	runGitCmd(t, upstreamDir, "add", "upstream.txt")
+	runGitCmd(t, upstreamDir, "commit", "-m", "chore: upstream")
+	runGitCmd(t, upstreamDir, "push", "origin", "main")
+
+	hookPath := filepath.Join(bareDir, "hooks", "pre-receive")
+	if err := os.WriteFile(hookPath, []byte("#!/bin/sh\necho 'hook rejected' >&2\nexit 1\n"), 0700); err != nil {
+		t.Fatalf("write pre-receive hook: %v", err)
+	}
+
+	client, received := connectedGitClient(t, workDir)
+	client.ExecuteGitPublish(GitPushParams{
+		BranchName:    branch,
+		CommitMessage: "feat: squashed",
+		Squash:        true,
+		DefaultBranch: "main",
+		CreateBranch:  true,
+		ExecutionID:   "exec-restore-after-rebase",
+	}, "req-restore-after-rebase")
+
+	var errEnv jsonRpcErrorEnvelope
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case data := <-received:
+			if err := json.Unmarshal(data, &errEnv); err == nil && errEnv.Error.Code == -32000 {
+				goto checked
+			}
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	t.Fatal("Expected push failure error response")
+checked:
+	if gotBranch := gitOutput(t, workDir, "branch", "--show-current"); gotBranch != branch {
+		t.Errorf("Expected original branch %q to be restored, got %q", branch, gotBranch)
+	}
+	if gotHead := gitOutput(t, workDir, "rev-parse", "HEAD"); gotHead != prePublishHead {
+		t.Errorf("Expected HEAD %s to be restored after failed push, got %s", prePublishHead, gotHead)
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "upstream.txt")); err == nil {
+		t.Errorf("Expected upstream.txt to be removed from the restored working tree")
+	}
+	content, err := os.ReadFile(filepath.Join(workDir, "dirty.txt"))
+	if err != nil || string(content) != "keep me\n" {
+		t.Errorf("Expected uncommitted dirty.txt to survive, got %q (err=%v)", string(content), err)
+	}
+	status := gitOutput(t, workDir, "status", "--porcelain")
+	if strings.Contains(status, "upstream.txt") {
+		t.Errorf("Upstream deltas leaked into restored status: %s", status)
 	}
 }

@@ -42,6 +42,7 @@ import com.kratisai.controlplane.model.event.SandboxExecutionSuspendedEvent;
 import com.kratisai.controlplane.repository.*;
 import com.kratisai.controlplane.testsupport.HarnessCatalogFixture;
 import com.kratisai.controlplane.testsupport.ResourcelessTransactionManager;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -1288,9 +1289,14 @@ class SandboxExecutionServiceTest {
     void dispatchSteeringPrompt_nullPromptId_failsFast() {
         SandboxExecution execution = createTestExecution();
 
-        assertThatThrownBy(() -> sandboxExecutionService.dispatchSteeringPrompt(execution, "steering guidance", null))
+        assertThatThrownBy(() -> dispatchSteeringPromptWithNullId(execution))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessage("promptId");
+    }
+
+    @SuppressFBWarnings("NP_NULL_PARAM_DEREF_ALL_TARGETS_DANGEROUS")
+    private void dispatchSteeringPromptWithNullId(SandboxExecution execution) {
+        sandboxExecutionService.dispatchSteeringPrompt(execution, "steering guidance", null);
     }
 
     @Test

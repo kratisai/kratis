@@ -6,4 +6,6 @@ properties:
     type: string
   headBranch:
     type: string
+  targetBranch:
+    type: string
 additionalProperties: false

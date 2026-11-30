@@ -12,8 +12,6 @@ properties:
     type: string
   defaultBranch:
     type: string
-  expectedDefaultSha:
-    type: string
   expectedChangeSetDigest:
     type: string
   commitMessage:

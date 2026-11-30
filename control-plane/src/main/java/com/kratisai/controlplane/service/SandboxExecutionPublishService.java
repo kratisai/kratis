@@ -214,7 +214,8 @@ public class SandboxExecutionPublishService {
         try {
             obsResult = environmentRpcClient.request(
                     env.getId(),
-                    new EnvironmentRpcPayload.GitObservePublish(executionId.toString(), targetHeadBranch),
+                    new EnvironmentRpcPayload.GitObservePublish(
+                            executionId.toString(), targetHeadBranch, resolveTargetBranch(execution)),
                     GIT_DIFF_TIMEOUT_SECONDS,
                     TimeUnit.SECONDS);
         } catch (Exception e) {
@@ -294,9 +295,7 @@ public class SandboxExecutionPublishService {
                 files,
                 obsResult.changeSet().digest());
 
-        boolean hasChanges = obsResult.commitCount() > 0
-                || obsResult.hasUncommittedChanges()
-                || !obsResult.changeSet().files().isEmpty();
+        boolean hasChanges = Boolean.TRUE.equals(obsResult.hasUnpushedChanges());
 
         int commitsAhead = obsResult.commitCount();
         int additions = obsResult.changeSet().additions();
@@ -382,9 +381,8 @@ public class SandboxExecutionPublishService {
         }
 
         String digestInputs = String.format(
-                "%s:%s:%s:%s:%s",
+                "%s:%s:%s:%s",
                 obsResult.defaultSha(),
-                obsResult.executionBaseSha(),
                 target.kind(),
                 target.prNumber(),
                 obsResult.changeSet().digest());
@@ -476,7 +474,7 @@ public class SandboxExecutionPublishService {
         try {
             environmentRpcClient.request(
                     env.getId(),
-                    new EnvironmentRpcPayload.GitRebase(executionId.toString(), defaultBranch, ""),
+                    new EnvironmentRpcPayload.GitRebase(executionId.toString(), defaultBranch),
                     GIT_PUSH_TIMEOUT_SECONDS,
                     TimeUnit.SECONDS);
         } catch (EnvironmentRpcClient.EnvironmentRpcException e) {
@@ -962,7 +960,6 @@ public class SandboxExecutionPublishService {
                             !force,
                             null,
                             targetBranch,
-                            null,
                             null,
                             commitMessage,
                             force,

@@ -27,8 +27,8 @@ The default is `main`.
 | Provider unavailable, prior PR exists | none | Blocked with `PROVIDER_UNAVAILABLE`. |
 
 `env.checkout` always clones with an `origin` remote.
-The connector persists the checked-out branch to `<credentials-dir>/diff_base_branch` and the base commit SHA to `<credentials-dir>/execution_base_sha`.
-A resume never re-runs `env.checkout`, so without persistence the base would be unknown.
+The connector persists the checked-out branch to `<credentials-dir>/diff_base_branch`.
+A resume never re-runs `env.checkout`, so without persistence the base branch would be unknown.
 
 The sidecar treats a missing `origin` as a new repository, diffing against the root
 commit (`git rev-list --max-parents=0 HEAD`). A workspace with an `origin` remote is
@@ -53,8 +53,14 @@ while the sandbox sleeps, disconnects, or terminates. Only hunk context
 expansion (`/diff/context`) reads live file content from a connected sandbox.
 
 The publish flow (`SandboxExecutionPublishService`) pulls a fresh summary via
-`env.git_observe_publish` because it must stage and commit the sandbox's current
-working tree at publish time.
+`env.git_observe_publish` because it must reflect the sandbox's current working
+tree at publish time. The control plane passes the execution's target branch, and
+`env.git_observe_publish` measures `changeSet` as the whole feature diff from
+`merge-base(origin/<target>, HEAD)` to the working tree. `commitCount` and
+`hasUnpushedChanges` report whether anything still needs to be pushed to
+`origin/<branch>`; when that branch is gone, commits are compared with the target
+by patch so merged work is not reported as unpublished. The observe fetch prunes
+deleted remote branches so stale tracking refs cannot mask unpushed work.
 
 ## New repository publish
 
@@ -118,38 +124,41 @@ from the last published branch (`change_sets.branch_name`), not from a new model
 
 ## Squash
 
-`env.git_push` creates the delta commit before any rebase.
-The squash base is the merge-base of the candidate base and HEAD.
-Do not squash onto the current `origin/<target>`.
+`env.git_push` creates the delta commit before any rebase onto `origin/<branch>`.
+Do not squash onto a stale remote branch tip when the workspace has already rebased onto a
+newer `origin/<target>`.
 
 | Mode | Action |
 |------|--------|
 | First publish with squash | Soft-reset to `merge-base(origin/<target>, HEAD)` and commit |
-| Republish with squash | Soft-reset to `merge-base(origin/<feature>, HEAD)` and commit |
+| Republish on same target base with squash | Soft-reset to `merge-base(origin/<feature>, HEAD)` and commit local delta only |
+| Republish after rebase onto newer target with squash | Soft-reset to `merge-base(origin/<target>, HEAD)` and commit; force-with-lease replaces stale `origin/<feature>` |
 | No squash | Commit working-tree changes only. Keep agent commits. |
 
-This keeps upstream target commits and external feature commits in history.
-The rebase then replays only the delta.
+This keeps upstream target commits and external feature commits on the same base in history.
 
 ## Rebase on publish
 
 Sidecar push order:
 
-1. Fetch `origin`.
+1. Fetch `origin` and capture the current `HEAD` and branch for atomic rollback on failure.
 2. Reset the local branch with `git checkout -B <branch>`. The working tree carries the changes.
 3. Create the delta commit on that branch.
-4. If the remote branch exists (republish), rebase onto its fetched tip.
+4. If the remote branch exists on the same target base (not already superseded by a local rebase onto a newer `origin/<target>`), rebase onto its fetched tip.
 5. If `origin/<target>` is not an ancestor, rebase onto it.
 6. Push. When the remote branch exists, push with `--force-with-lease` pinned to the fetched tip.
+7. If any step from squash through push fails, restore the pre-publish `HEAD`, branch, and
+   working tree so working-tree edits survive and the workspace is never left on a
+   half-published commit. The delta commit is discarded.
 
 The delta commit is a normal commit, so rebase replays it.
 If the requested branch was already merged, the sidecar derives `kratis/<executionId>-<n>`
 and the control plane opens a new PR for it instead of updating the merged PR.
 If listing remote branches fails, the publish fails rather than guessing a free name.
 
-On conflict, abort the rebase.
+On conflict, abort the rebase and restore the pre-publish `HEAD`, branch, and working tree.
 Return `-32001 REBASE_CONFLICT` (HTTP 409).
-The delta commit remains.
+The delta commit is discarded; the agent's edits remain in the working tree.
 For `RUNNING` or `IDLE` executions, the dialog offers **Ask agent to rebase & retest**.
 The prompt tells the agent to rebase onto `origin/<target>`.
 The agent must resolve conflicts and re-run tests.

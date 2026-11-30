@@ -44,21 +44,56 @@ func (c *Client) remoteBranchHeadSha(workspace string, cmdEnv []string, branchNa
 	return "", nil
 }
 
-// resolvePublishStatsBase returns the commit that the publish change set is measured against.
-// When the target branch exists on origin, the publish delta is relative to its tip; otherwise the
-// delta starts at the execution base.
-func resolvePublishStatsBase(workspace string, cmdEnv []string, execBaseSha, headSha string) string {
+// countUnmergedCommits counts commits in HEAD whose patch is not already on
+// targetRef. It is patch-based (git cherry), so commits already rebased or
+// cherry-picked onto the target are not reported as unpushed work.
+func countUnmergedCommits(workspace string, cmdEnv []string, targetRef, headCommit string) (int, error) {
+	cmd := exec.Command("git", "cherry", targetRef, headCommit) //nolint:gosec
+	cmd.Dir = workspace
+	cmd.Env = cmdEnv
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "+ ") {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// countUnpushedCommits counts local commits that are not yet on origin/<branch>
+// (headSha). When the remote branch is absent, commits are compared with the
+// target by patch so work already merged upstream is not reported as unpushed.
+// When HEAD was rebased onto a newer target branch than headSha, commits since
+// publishBase (merge-base with target) are counted so the rebased branch stays
+// publishable.
+func countUnpushedCommits(workspace string, cmdEnv []string, publishBase, defaultSha, headSha string) (int, error) {
 	headSha = strings.TrimSpace(headSha)
-	if headSha == "" {
-		return execBaseSha
+	if headSha == "" || !gitCommitExists(workspace, cmdEnv, headSha) {
+		if defaultSha != "" && gitCommitExists(workspace, cmdEnv, defaultSha) {
+			if count, err := countUnmergedCommits(workspace, cmdEnv, defaultSha, "HEAD"); err == nil {
+				return count, nil
+			}
+		}
+		return countCommitsBetween(workspace, cmdEnv, publishBase, "HEAD")
 	}
-	verifyCmd := exec.Command("git", "cat-file", "-e", headSha+"^{commit}") //nolint:gosec
-	verifyCmd.Dir = workspace
-	verifyCmd.Env = cmdEnv
-	if verifyCmd.Run() != nil {
-		return execBaseSha
+	if gitIsAncestor(workspace, cmdEnv, "HEAD", headSha) {
+		return 0, nil
 	}
-	return headSha
+	if gitIsAncestor(workspace, cmdEnv, headSha, "HEAD") {
+		return countCommitsBetween(workspace, cmdEnv, headSha, "HEAD")
+	}
+	if gitIsAncestor(workspace, cmdEnv, defaultSha, "HEAD") &&
+		!gitIsAncestor(workspace, cmdEnv, defaultSha, headSha) {
+		return countCommitsBetween(workspace, cmdEnv, publishBase, "HEAD")
+	}
+	if mb, err := mergeBaseWithHead(workspace, headSha); err == nil {
+		return countCommitsBetween(workspace, cmdEnv, mb, "HEAD")
+	}
+	return countCommitsBetween(workspace, cmdEnv, publishBase, "HEAD")
 }
 
 // publishDeltaBase is the commit the publish change set is measured from when no remote
@@ -92,27 +127,6 @@ func gitIsAncestor(workspace string, cmdEnv []string, ancestor, descendant strin
 	cmd.Dir = workspace
 	cmd.Env = cmdEnv
 	return cmd.Run() == nil
-}
-
-// resolveExecutionBaseSha returns a base commit that is valid and reachable from
-// HEAD. It repairs stale or corrupt persisted state instead of letting git
-// failures masquerade as "no changes": a missing object (for example after a
-// force-push) or a rewritten history falls back to the merge-base with the
-// default branch.
-func (c *Client) resolveExecutionBaseSha(
-	workspace string, cmdEnv []string, defaultRef, defaultSha string) string {
-	persisted := c.readPersistedExecutionBaseSha()
-	if persisted != "" &&
-		gitCommitExists(workspace, cmdEnv, persisted) &&
-		gitIsAncestor(workspace, cmdEnv, persisted, "HEAD") {
-		return persisted
-	}
-	if mergeBase, err := mergeBaseWithHead(workspace, defaultRef); err == nil {
-		c.persistExecutionBaseSha(mergeBase)
-		return mergeBase
-	}
-	c.persistExecutionBaseSha(defaultSha)
-	return defaultSha
 }
 
 // computeChangeSetStats computes the files modified/added/deleted between baseCommit and the working tree,
@@ -298,8 +312,9 @@ func (c *Client) ExecuteGitObservePublish(params GitObservePublishParams, reqID 
 
 	c.reassertCredentialConfig()
 
-	// 1. Fetch origin
-	fetchCmd := exec.Command("git", "fetch", "origin") //nolint:gosec
+	// 1. Fetch origin, pruning deleted branches so stale remote-tracking refs
+	// cannot mask work that is no longer on its branch.
+	fetchCmd := exec.Command("git", "fetch", "--prune", "origin") //nolint:gosec
 	fetchCmd.Dir = workspace
 	fetchCmd.Env = cmdEnv
 	if out, err := fetchCmd.CombinedOutput(); err != nil {
@@ -309,8 +324,11 @@ func (c *Client) ExecuteGitObservePublish(params GitObservePublishParams, reqID 
 		return
 	}
 
-	// 2. Resolve default branch
-	defaultBranch := originDefaultBranch(workspace)
+	// 2. Resolve the publish target branch, falling back to origin's default.
+	defaultBranch := strings.TrimSpace(params.TargetBranch)
+	if defaultBranch == "" {
+		defaultBranch = originDefaultBranch(workspace)
+	}
 	if defaultBranch == "" {
 		defaultBranch = "main"
 	}
@@ -327,20 +345,13 @@ func (c *Client) ExecuteGitObservePublish(params GitObservePublishParams, reqID 
 	}
 	defaultSha := strings.TrimSpace(string(defaultShaBytes))
 
-	// 3. Execution base SHA. Persisted state is repaired when it no longer
-	// resolves to a commit reachable from HEAD (for example, corrupt state from
-	// a test or a force-push). Invalid git ranges must never look like "no
-	// changes".
-	execBaseSha := c.resolveExecutionBaseSha(workspace, cmdEnv, defaultRef, defaultSha)
-
-	// 4. Default is ancestor of HEAD
+	// 3. Default is ancestor of HEAD
 	ancCmd := exec.Command("git", "merge-base", "--is-ancestor", defaultSha, "HEAD") //nolint:gosec
 	ancCmd.Dir = workspace
 	ancCmd.Env = cmdEnv
 	defaultIsAncestorOfHead := ancCmd.Run() == nil
 
-	// 5. Incoming commits on the default branch that HEAD does not contain. Measured against
-	// HEAD itself: the persisted base is a cache that goes stale when the agent rebases.
+	// 4. Incoming commits on the default branch that HEAD does not contain.
 	incomingCommitCount, err := countCommitsBetween(workspace, cmdEnv, "HEAD", defaultSha)
 	if err != nil {
 		if reqID != nil {
@@ -349,7 +360,7 @@ func (c *Client) ExecuteGitObservePublish(params GitObservePublishParams, reqID 
 		return
 	}
 
-	// 6. Head branch SHA on remote
+	// 5. Head branch SHA on remote
 	headSha, headErr := c.remoteBranchHeadSha(workspace, cmdEnv, params.HeadBranch)
 	if headErr != nil {
 		if reqID != nil {
@@ -358,10 +369,11 @@ func (c *Client) ExecuteGitObservePublish(params GitObservePublishParams, reqID 
 		return
 	}
 
-	// 7. Publish delta: workspace relative to the target branch when it exists, otherwise the
-	// execution base. The main diff view keeps using the execution base.
-	publishBase := resolvePublishStatsBase(workspace, cmdEnv, publishDeltaBase(workspace, defaultRef, execBaseSha), headSha)
-	commitCount, err := countCommitsBetween(workspace, cmdEnv, publishBase, "HEAD")
+	// 6. Feature diff is measured from merge-base(origin/<target>, HEAD) to the
+	// working tree so it matches the PR diff and the Changes tab, while
+	// commitCount and hasUnpushedChanges track what still needs pushing.
+	publishBase := publishDeltaBase(workspace, defaultRef, defaultSha)
+	commitCount, err := countUnpushedCommits(workspace, cmdEnv, publishBase, defaultSha, headSha)
 	if err != nil {
 		if reqID != nil {
 			c.sendErrorResponse(reqID, -32000, "Failed to count workspace commits", err.Error())
@@ -369,6 +381,7 @@ func (c *Client) ExecuteGitObservePublish(params GitObservePublishParams, reqID 
 		return
 	}
 	hasUncommittedChanges := c.hasWorkspaceUncommittedChanges(workspace, cmdEnv)
+	hasUnpushedChanges := hasUncommittedChanges || commitCount > 0
 	stats, statsErr := c.computeChangeSetStats(workspace, cmdEnv, publishBase)
 	if statsErr != nil {
 		if reqID != nil {
@@ -381,12 +394,11 @@ func (c *Client) ExecuteGitObservePublish(params GitObservePublishParams, reqID 
 		c.sendSuccessResponse(reqID, GitObservePublishResult{
 			DefaultBranch:           defaultBranch,
 			DefaultSha:              defaultSha,
-			ExecutionBaseSha:        execBaseSha,
 			DefaultIsAncestorOfHead: defaultIsAncestorOfHead,
 			IncomingCommitCount:     incomingCommitCount,
 			CommitCount:             commitCount,
 			HasUncommittedChanges:   hasUncommittedChanges,
-			HeadSha:                 headSha,
+			HasUnpushedChanges:      hasUnpushedChanges,
 			ChangeSet:               stats,
 		})
 	}
@@ -431,13 +443,6 @@ func (c *Client) ExecuteGitRebase(params GitRebaseParams, reqID interface{}) {
 		return
 	}
 	actualDefaultSha := strings.TrimSpace(string(defShaBytes))
-
-	if params.ExpectedDefaultSha != "" && params.ExpectedDefaultSha != actualDefaultSha {
-		if reqID != nil {
-			c.sendErrorResponse(reqID, -32001, "DEFAULT_BRANCH_MOVED", fmt.Sprintf("expected %s, found %s", params.ExpectedDefaultSha, actualDefaultSha))
-		}
-		return
-	}
 
 	// 2. Stage platform dir aside so .kratis is never touched by git stash or rebase
 	stagedPlatformDir := ""
@@ -500,12 +505,9 @@ func (c *Client) ExecuteGitRebase(params GitRebaseParams, reqID interface{}) {
 		}
 	}
 
-	// 6. Update execution base SHA
-	c.persistExecutionBaseSha(actualDefaultSha)
-
 	c.pushDiffManifestSync()
 
-	// 7. Compute updated stats
+	// 6. Compute updated stats
 	stats, statsErr := c.computeChangeSetStats(workspace, cmdEnv, actualDefaultSha)
 	if statsErr != nil {
 		log.Printf("failed to compute changeset stats after rebase: %v", statsErr)
@@ -618,26 +620,6 @@ func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 	}
 	actualDefaultSha := strings.TrimSpace(string(defShaBytes))
 
-	if params.ExpectedDefaultSha != "" && params.ExpectedDefaultSha != actualDefaultSha {
-		if reqID != nil {
-			c.sendErrorResponse(reqID, -32001, "DEFAULT_BRANCH_MOVED", fmt.Sprintf("expected %s, found %s", params.ExpectedDefaultSha, actualDefaultSha))
-		}
-		return
-	}
-
-	// A missing persisted base (legacy/resumed sandboxes) is unknown, not stale:
-	// keep the legacy behaviour and let the push flow decide from origin. A
-	// non-empty base is validated and repaired so corruption cannot silently
-	// disable the rebase gate.
-	// The gate is git truth: HEAD must contain the default branch tip. The persisted
-	// base is only a cache and goes stale when the agent rebases.
-	if c.readPersistedExecutionBaseSha() != "" && !gitIsAncestor(workspace, cmdEnv, actualDefaultSha, "HEAD") {
-		if reqID != nil {
-			c.sendErrorResponse(reqID, -32001, "REBASE_REQUIRED", fmt.Sprintf("HEAD does not contain default %s", actualDefaultSha))
-		}
-		return
-	}
-
 	// 3. Resolve the remote state of the requested branch. The remote is
 	// authoritative: an agent may have pushed the branch directly, and a
 	// previous publish may have created it. Reusing it under a lease turns a
@@ -680,7 +662,7 @@ func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 
 	// 4. Verify changeset digest if supplied
 	if params.ExpectedChangeSetDigest != "" {
-		baseForStats := resolvePublishStatsBase(workspace, cmdEnv, publishDeltaBase(workspace, defaultRef, actualDefaultSha), remoteHeadSha)
+		baseForStats := publishDeltaBase(workspace, defaultRef, actualDefaultSha)
 		stats, statsErr := c.computeChangeSetStats(workspace, cmdEnv, baseForStats)
 		if statsErr != nil {
 			if reqID != nil {
@@ -696,31 +678,137 @@ func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 		}
 	}
 
+	// Capture pre-publish HEAD/branch so any conflict or push rejection restores the
+	// workspace atomically instead of stranding it on an un-rebased squashed commit.
+	origBranch := currentGitBranch(workspace)
+	origHeadCmd := exec.Command("git", "rev-parse", "--verify", "HEAD") //nolint:gosec
+	origHeadCmd.Dir = workspace
+	origHeadCmd.Env = cmdEnv
+	origHeadBytes, origHeadErr := origHeadCmd.Output()
+	origHeadSha := ""
+	if origHeadErr == nil {
+		origHeadSha = strings.TrimSpace(string(origHeadBytes))
+	}
+	prePublishTree := ""
+	restoreOnFailure := func() {
+		if origHeadSha == "" {
+			return
+		}
+		restoreHeadCmd := exec.Command("git", "rev-parse", "--verify", "HEAD") //nolint:gosec
+		restoreHeadCmd.Dir = workspace
+		restoreHeadCmd.Env = cmdEnv
+		restoreHeadOut, restoreHeadErr := restoreHeadCmd.Output()
+		restoreHeadSha := ""
+		if restoreHeadErr == nil {
+			restoreHeadSha = strings.TrimSpace(string(restoreHeadOut))
+		}
+		if origBranch != "" {
+			if origBranch != branchName {
+				coCmd := exec.Command("git", "checkout", "-f", origBranch) //nolint:gosec
+				coCmd.Dir = workspace
+				coCmd.Env = cmdEnv
+				if out, err := coCmd.CombinedOutput(); err != nil {
+					log.Printf("[GIT] Failed to restore branch %s: %v, output: %s", origBranch, err, string(out))
+				}
+			}
+		} else {
+			coCmd := exec.Command("git", "checkout", "-f", "--detach", origHeadSha) //nolint:gosec
+			coCmd.Dir = workspace
+			coCmd.Env = cmdEnv
+			if out, err := coCmd.CombinedOutput(); err != nil {
+				log.Printf("[GIT] Failed to detach at %s: %v, output: %s", origHeadSha, err, string(out))
+			}
+		}
+
+		resetCmd := exec.Command("git", "reset", "--mixed", origHeadSha) //nolint:gosec
+		resetCmd.Dir = workspace
+		resetCmd.Env = cmdEnv
+		if out, err := resetCmd.CombinedOutput(); err != nil {
+			log.Printf("[GIT] Failed to restore HEAD to %s: %v, output: %s", origHeadSha, err, string(out))
+		}
+
+		if prePublishTree != "" {
+			// Remove files the rebase pulled in from upstream that were not part of
+			// the pre-publish working tree; leaving them behind pollutes the next
+			// publish with phantom uncommitted changes.
+			if restoreHeadSha != "" {
+				addedCmd := exec.Command("git", "diff", "--name-only", "--diff-filter=A", "--no-renames", prePublishTree, restoreHeadSha) //nolint:gosec
+				addedCmd.Dir = workspace
+				addedCmd.Env = cmdEnv
+				if addedOut, addedErr := addedCmd.Output(); addedErr == nil {
+					for _, relPath := range strings.Split(strings.TrimSpace(string(addedOut)), "\n") {
+						relPath = strings.TrimSpace(relPath)
+						if relPath == "" {
+							continue
+						}
+						if removeErr := os.Remove(filepath.Join(workspace, relPath)); removeErr != nil && !os.IsNotExist(removeErr) {
+							log.Printf("[GIT] Failed to remove rebase-added file %s: %v", relPath, removeErr)
+						}
+					}
+				}
+			}
+
+			treeCmd := exec.Command("git", "checkout", "-f", prePublishTree, "--", ".") //nolint:gosec
+			treeCmd.Dir = workspace
+			treeCmd.Env = cmdEnv
+			if out, err := treeCmd.CombinedOutput(); err != nil {
+				log.Printf("[GIT] Failed to restore working tree %s: %v, output: %s", prePublishTree, err, string(out))
+			}
+			unstageCmd := exec.Command("git", "reset", "--mixed", origHeadSha) //nolint:gosec
+			unstageCmd.Dir = workspace
+			unstageCmd.Env = cmdEnv
+			_ = unstageCmd.Run()
+		}
+	}
+
+	// If HEAD was already rebased onto a newer default branch than remoteHeadSha,
+	// remoteHeadSha is obsolete pre-rebase history. Squashing against it or rebasing
+	// onto it would undo the rebase; --force-with-lease replaces it instead.
+	rebasedOntoNewerDefault := republished &&
+		gitCommitExists(workspace, cmdEnv, remoteHeadSha) &&
+		gitIsAncestor(workspace, cmdEnv, actualDefaultSha, "HEAD") &&
+		!gitIsAncestor(workspace, cmdEnv, actualDefaultSha, remoteHeadSha)
+
 	// 5. Stage changes and switch to the publish branch before rewriting history,
 	// so a squash never moves the branch the agent was working on.
 	if !c.stageAll(workspace, cmdEnv, reqID) {
 		return
 	}
+	treeCmd := exec.Command("git", "write-tree") //nolint:gosec
+	treeCmd.Dir = workspace
+	treeCmd.Env = cmdEnv
+	treeOut, treeErr := treeCmd.CombinedOutput()
+	if treeErr != nil {
+		if reqID != nil {
+			c.sendErrorResponse(reqID, -32000, "Failed to snapshot the working tree", string(treeOut))
+		}
+		return
+	}
+	prePublishTree = strings.TrimSpace(string(treeOut))
+
 	checkoutCmd := exec.Command("git", "checkout", "-B", branchName) //nolint:gosec
 	checkoutCmd.Dir = workspace
 	checkoutCmd.Env = cmdEnv
 	if out, err := checkoutCmd.CombinedOutput(); err != nil {
+		restoreOnFailure()
 		if reqID != nil {
 			c.sendErrorResponse(reqID, -32000, "Failed to create/switch branch", string(out))
 		}
 		return
 	}
 
-	// 6. Create the delta commit. On republish the squash base is the remote
-	// branch tip's merge-base so commits already pushed to the branch stay in
-	// its history and are never reverted by the delta commit.
+	// 6. Create the delta commit. On a same-base republish, squash only the local
+	// commits not yet on origin/<branch> so external commits on the branch stay in
+	// its history; when already rebased onto a newer target, squash onto the target's
+	// merge-base.
 	if params.Squash {
 		candidateBase := defaultRef
-		if republished {
+		if republished && !rebasedOntoNewerDefault {
 			candidateBase = remoteHeadSha
 		}
 		squashBase, mbErr := mergeBaseWithHead(workspace, candidateBase)
 		if mbErr != nil {
+			restoreOnFailure()
 			if reqID != nil {
 				c.sendErrorResponse(reqID, -32000, "Failed to squash changes", mbErr.Error())
 			}
@@ -730,25 +818,32 @@ func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 		resetCmd.Dir = workspace
 		resetCmd.Env = cmdEnv
 		if out, err := resetCmd.CombinedOutput(); err != nil {
+			restoreOnFailure()
 			if reqID != nil {
 				c.sendErrorResponse(reqID, -32000, "Failed to squash changes", string(out))
 			}
 			return
 		}
-		c.commitWithMessage(workspace, cmdEnv, commitMessage, reqID)
+		if !c.commitWithMessage(workspace, cmdEnv, commitMessage, reqID) {
+			restoreOnFailure()
+			return
+		}
 	} else if c.hasStagedChanges(workspace, cmdEnv) {
-		c.commitWithMessage(workspace, cmdEnv, commitMessage, reqID)
+		if !c.commitWithMessage(workspace, cmdEnv, commitMessage, reqID) {
+			restoreOnFailure()
+			return
+		}
 	}
 
-	// 7. Replay the delta on top of the remote branch when it advanced or moved.
-	// This handles a branch the agent pushed directly, a publish from a newer
-	// sandbox, and an external push that landed after the sandbox checkout.
-	if republished && !c.rebaseOnto(workspace, cmdEnv, remoteHeadSha, reqID) {
+	// 7. Replay new local delta on top of origin/<branch> when sharing the same target base.
+	if republished && !rebasedOntoNewerDefault && !c.rebaseOnto(workspace, cmdEnv, remoteHeadSha, reqID) {
+		restoreOnFailure()
 		return
 	}
 
 	// 8. Replay onto the target branch when it is not an ancestor.
 	if !c.rebaseOnto(workspace, cmdEnv, actualDefaultSha, reqID) {
+		restoreOnFailure()
 		return
 	}
 
@@ -770,6 +865,7 @@ func (c *Client) ExecuteGitPublish(params GitPushParams, reqID interface{}) {
 	pushCmd.Dir = workspace
 	pushCmd.Env = cmdEnv
 	if pushOut, pushErr := pushCmd.CombinedOutput(); pushErr != nil {
+		restoreOnFailure()
 		if reqID != nil {
 			c.sendErrorResponse(reqID, -32000, "Failed to push branch to remote", string(pushOut))
 		}

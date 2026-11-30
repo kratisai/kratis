@@ -196,20 +196,19 @@ public sealed interface EnvironmentConnectorResult {
     record GitObservePublish(
             @JsonProperty("defaultBranch") String defaultBranch,
             @JsonProperty("defaultSha") String defaultSha,
-            @JsonProperty("executionBaseSha") String executionBaseSha,
             @JsonProperty("defaultIsAncestorOfHead") Boolean defaultIsAncestorOfHead,
             @JsonProperty("incomingCommitCount") int incomingCommitCount,
             @JsonProperty("commitCount") int commitCount,
             @JsonProperty("hasUncommittedChanges") Boolean hasUncommittedChanges,
-            @JsonProperty("headSha") String headSha,
+            @JsonProperty("hasUnpushedChanges") Boolean hasUnpushedChanges,
             @JsonProperty("changeSet") GitChangeSetStats changeSet)
             implements EnvironmentConnectorResult {
         public GitObservePublish {
             Objects.requireNonNull(defaultBranch, "defaultBranch is required");
             Objects.requireNonNull(defaultSha, "defaultSha is required");
-            Objects.requireNonNull(executionBaseSha, "executionBaseSha is required");
             Objects.requireNonNull(defaultIsAncestorOfHead, "defaultIsAncestorOfHead is required");
             Objects.requireNonNull(hasUncommittedChanges, "hasUncommittedChanges is required");
+            Objects.requireNonNull(hasUnpushedChanges, "hasUnpushedChanges is required");
             Objects.requireNonNull(changeSet, "changeSet is required");
         }
     }
