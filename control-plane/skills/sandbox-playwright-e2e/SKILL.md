@@ -6,7 +6,7 @@ description: Run validation of UI edits with Playwright and a real-browser. Use 
 # Run Playwright E2E in the sandbox
 
 The sandbox has no display. Run Chromium headless. The user cannot watch a live browser, so the
-value is the evidence you publish: screenshots to the activity log and traces into the workspace.
+value is the evidence you share: screenshots to the activity log and traces into the workspace.
 Chromium works. WebKit and Firefox do not without extra system libraries.
 
 ## 1. Install Playwright
@@ -54,25 +54,27 @@ npx playwright test --output .kratis/test-results > .kratis/test-results/pw.log 
 
 - Exit 0 means pass. Exit 1 means a test failed. Read the tail for the failing test name.
 
-## 5. Publish evidence to the user
+## 5. Share evidence with the user
 
 Never commit test output to the diff. `.kratis/` is git-excluded, so artifacts written there stay
 out of the change set. Report the outcome through the normal channels instead:
 
 - **Test summary** — report pass/fail counts and the failing test names as a normal agent message
   (stdout). This is the primary result; no file is needed.
-- **Full transcript** — if the user needs the log, pass it to the control plane as a markdown
-  attachment (see `sandbox-publish-to-user`) instead of committing it.
-- **Screenshot thumbnail in the activity log** — copy the screenshot into the publish spool as an
-  image attachment so the user sees it without opening the diff:
+- **Full transcript** — if the user needs the log, share it as a markdown attachment with
+  `kratis-share attachment` (see `sandbox-share-with-user`) instead of committing it.
+- **Screenshot thumbnail in the activity log** — share the screenshot directly from
+  `.kratis/test-results/` so the user sees it without opening the diff:
 
 ```
-mkdir -p .kratis/publish
-cp .kratis/test-results/home.png .kratis/publish/attachment-shot-1.png
-cat > .kratis/publish/attachment-shot-1.png.meta.json <<'EOF'
-{"attachmentId": "shot-1", "kind": "image", "title": "Home page", "contentType": "image/png"}
-EOF
+kratis-share attachment \
+  --file .kratis/test-results/home.png \
+  --title "Home page"
 ```
+
+  Confirm the command exits `0` and prints `/attachments/...` before claiming it was shared. If
+  sharing multiple screenshots (for example collapsed and expanded states), verify they capture
+  distinct states (`sha256sum`) before sharing both.
 
 - **Trace and raw artifacts** — keep them under `.kratis/test-results/` (git-ignored). Open a trace
   with `npx playwright show-trace .kratis/test-results/.../trace.zip`. Do not `git add` them.

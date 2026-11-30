@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -86,7 +87,23 @@ func ParseConfig(args []string) (*AgentConfig, error) {
 	return cfg, nil
 }
 
+// shouldRunShareCLI reports whether os.Args invokes the kratis-share CLI alias or subcommand,
+// returning the CLI argument slice when true.
+func shouldRunShareCLI(args []string) ([]string, bool) {
+	if len(args) > 0 && filepath.Base(args[0]) == "kratis-share" {
+		return args[1:], true
+	}
+	if len(args) > 1 && args[1] == "share" {
+		return args[2:], true
+	}
+	return nil, false
+}
+
 func main() {
+	if shareArgs, ok := shouldRunShareCLI(os.Args); ok {
+		os.Exit(rpc.RunShareCLI(shareArgs, os.Stdout, os.Stderr))
+	}
+
 	cfg, err := ParseConfig(os.Args[1:])
 	if err != nil {
 		log.Fatalf("Error: %v", err)

@@ -42,6 +42,7 @@ type TerminalManager struct {
 	mu         sync.RWMutex
 	nextID     int
 	workspace  string
+	env        []string
 	outputSink func(line, stream string)
 }
 
@@ -50,6 +51,13 @@ func NewTerminalManager(workspace string) *TerminalManager {
 		terminals: make(map[string]*Terminal),
 		workspace: workspace,
 	}
+}
+
+// SetEnv sets the process environment inherited by subsequent terminals.
+func (tm *TerminalManager) SetEnv(env []string) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	tm.env = append([]string(nil), env...)
 }
 
 func (tm *TerminalManager) SetOutputSink(sink func(line, stream string)) {
@@ -68,6 +76,7 @@ func (tm *TerminalManager) CreateTerminal(command string, cwd string) (*Terminal
 	tm.mu.Lock()
 	tm.nextID++
 	id := fmt.Sprintf("term_%d", tm.nextID)
+	env := append([]string(nil), tm.env...)
 	tm.mu.Unlock()
 
 	if cwd == "" {
@@ -76,6 +85,9 @@ func (tm *TerminalManager) CreateTerminal(command string, cwd string) (*Terminal
 
 	cmd := exec.Command("sh", "-c", command) //nolint:gosec // G204: agent-run terminal command executes arbitrary shell
 	cmd.Dir = cwd
+	if len(env) > 0 {
+		cmd.Env = env
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	stdin := &bytes.Buffer{}

@@ -5,8 +5,8 @@ Where a service runs and what can reach it.
 ## The rule
 
 The runner has **no published port**. The user cannot reach a sandbox service from a browser
-directly. To give the user a live URL, publish a preview through the control plane (see the
-`sandbox-publish-to-user` skill): the control plane proxies a control-plane-origin URL to the
+directly. To give the user a live URL, share a preview through the control plane (see the
+`sandbox-share-with-user` skill): the control plane proxies a control-plane-origin URL to the
 sandbox-local port.
 
 ## Matrix
@@ -35,9 +35,8 @@ sandbox-local port.
 
 ## Evidence for the user
 
-- **Live preview** — publish a preview manifest to `.kratis/publish` (see
-  `sandbox-publish-to-user`). The control plane records the URL in the activity log and proxies
-  it.
+- **Live preview** — run `kratis-share preview` (see `sandbox-share-with-user`). The control plane
+  records the URL in the activity log and proxies it.
 - **Transient artifacts** — write logs, HAR, and coverage under `.kratis/` (for example
   `.kratis/evidence/`). It is git-excluded, so they survive the suspend snapshot but never enter
   the diff. Only intent-add an artifact (`git add -N <path>`) when the user wants it as a
