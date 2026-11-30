@@ -955,13 +955,13 @@ describe('Execution Activity Log - Expanded/Collapsed States', () => {
     expect(summary.className).toContain('truncate')
   })
 
-  it('renders user steering guidance as formatted activity content', async () => {
-    const { user } = renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+  it('renders user steering guidance as a right-aligned formatted bubble', async () => {
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
 
     seedActivities([
       {
         actionId: 'msg-user-1',
-        collapsed: true,
+        collapsed: false,
         detail: { messageId: 'msg-user-1', role: 'user' },
         executionId: EXECUTION_ID,
         id: 'msg-user-1',
@@ -973,9 +973,8 @@ describe('Execution Activity Log - Expanded/Collapsed States', () => {
       },
     ])
 
-    await user.click(await screen.findByText('User'))
-
-    expect(await screen.findByRole('heading', { name: 'Code Review Feedback' })).toBeInTheDocument()
+    const heading = await screen.findByRole('heading', { name: 'Code Review Feedback' })
+    expect(heading.closest('.justify-end')).not.toBeNull()
     expect(screen.getByText('branch').tagName).toBe('STRONG')
   })
 

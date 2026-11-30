@@ -157,6 +157,7 @@ class SandboxExecutionServiceTest {
     private static final UUID ENVIRONMENT_ID = UUID.fromString("22222222-3333-4444-5555-666666666666");
     private static final UUID EXECUTION_ID = UUID.fromString("abcdef12-3456-7890-abcd-ef1234567890");
     private static final UUID USER_ID = UUID.fromString("88888888-8888-8888-8888-888888888888");
+    private static final String PROMPT_ID = "prompt-abc";
 
     @BeforeAll
     static void loadHarnessCatalog() {
@@ -190,6 +191,9 @@ class SandboxExecutionServiceTest {
                 activityRepository, sandboxExecutionRepository, objectMapper, eventPublisher);
 
         lenient().when(activityRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        lenient()
+                .when(activityRepository.findByExecutionIdAndActionId(any(), any()))
+                .thenReturn(Optional.empty());
         sandboxExecutionService = newSandboxExecutionService(Runnable::run);
         // launchAgent reloads the linked canvas by id; serve every registered canvas.
         lenient()
@@ -1255,7 +1259,7 @@ class SandboxExecutionServiceTest {
                 .thenReturn(new EnvironmentConnectorResult.AcpPrompt(
                         PromptStatus.FAILED, null, "cannot transition to Prompting from state Prompting"));
 
-        sandboxExecutionService.dispatchSteeringPrompt(execution, "steering guidance");
+        sandboxExecutionService.dispatchSteeringPrompt(execution, "steering guidance", PROMPT_ID);
 
         await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> verify(environmentRpcClient)
                 .request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.AcpPrompt.class)));
@@ -1270,7 +1274,7 @@ class SandboxExecutionServiceTest {
                 .thenReturn(
                         new EnvironmentConnectorResult.AcpPrompt(PromptStatus.COMPLETED, StopReason.END_TURN, null));
 
-        sandboxExecutionService.dispatchSteeringPrompt(execution, "steering guidance");
+        sandboxExecutionService.dispatchSteeringPrompt(execution, "steering guidance", PROMPT_ID);
 
         await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
             ArgumentCaptor<EnvironmentRpcPayload.AcpPrompt> captor =
@@ -1278,6 +1282,15 @@ class SandboxExecutionServiceTest {
             verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
             assertThat(captor.getValue().isSteering()).isEqualTo(Boolean.TRUE);
         });
+    }
+
+    @Test
+    void dispatchSteeringPrompt_nullPromptId_failsFast() {
+        SandboxExecution execution = createTestExecution();
+
+        assertThatThrownBy(() -> sandboxExecutionService.dispatchSteeringPrompt(execution, "steering guidance", null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("promptId");
     }
 
     @Test
@@ -2195,8 +2208,12 @@ class SandboxExecutionServiceTest {
         verify(executionEnvironmentService).touchActiveEnvironment(ENVIRONMENT_ID);
 
         ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
-        verify(eventPublisher).publishEvent(eventCaptor.capture());
-        ExecutionStatusChangedEvent statusEvent = (ExecutionStatusChangedEvent) eventCaptor.getValue();
+        verify(eventPublisher, atLeastOnce()).publishEvent(eventCaptor.capture());
+        ExecutionStatusChangedEvent statusEvent = eventCaptor.getAllValues().stream()
+                .filter(ExecutionStatusChangedEvent.class::isInstance)
+                .map(ExecutionStatusChangedEvent.class::cast)
+                .findFirst()
+                .orElseThrow();
         assertThat(statusEvent.teamId()).isEqualTo(TEAM_ID);
         assertThat(statusEvent.chatId()).isEqualTo(CHAT_ID);
         assertThat(statusEvent.executionId()).isEqualTo(execution.getId());
@@ -2258,6 +2275,34 @@ class SandboxExecutionServiceTest {
             EnvironmentRpcPayload.AcpPrompt prompt = captor.getValue();
             assertThat(prompt.isSteering()).isEqualTo(Boolean.TRUE);
             assertThat(prompt.taskPrompt()).isEqualTo("Also fix lint");
+        });
+    }
+
+    @Test
+    void steerExecution_recordsUserMessageAndSharesPromptIdWithDispatch() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.RUNNING);
+        when(chatRepository.findById(CHAT_ID)).thenReturn(Optional.of(execution.getChat()));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.AcpPrompt.class)))
+                .thenReturn(
+                        new EnvironmentConnectorResult.AcpPrompt(PromptStatus.COMPLETED, StopReason.END_TURN, null));
+        ExecutionActivityPersistenceService activity = spy(activityPersistenceService);
+        SandboxExecutionService service =
+                newSandboxExecutionService(Runnable::run, sandboxProvisioningService, activity);
+
+        service.steerExecution(
+                USER_ID, CHAT_ID, execution.getId(), new SteerExecutionRequest("Also fix lint", List.of()));
+
+        ArgumentCaptor<String> promptIdCaptor = ArgumentCaptor.forClass(String.class);
+        verify(activity)
+                .recordSteeringUserMessage(eq(execution.getId()), eq("Also fix lint"), promptIdCaptor.capture());
+        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
+            ArgumentCaptor<EnvironmentRpcPayload.AcpPrompt> captor =
+                    ArgumentCaptor.forClass(EnvironmentRpcPayload.AcpPrompt.class);
+            verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
+            assertThat(captor.getValue().promptId()).isEqualTo(promptIdCaptor.getValue());
         });
     }
 
@@ -2325,8 +2370,12 @@ class SandboxExecutionServiceTest {
         verify(sandboxExecutionRepository).save(execution);
 
         ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
-        verify(eventPublisher).publishEvent(eventCaptor.capture());
-        ExecutionStatusChangedEvent statusEvent = (ExecutionStatusChangedEvent) eventCaptor.getValue();
+        verify(eventPublisher, atLeastOnce()).publishEvent(eventCaptor.capture());
+        ExecutionStatusChangedEvent statusEvent = eventCaptor.getAllValues().stream()
+                .filter(ExecutionStatusChangedEvent.class::isInstance)
+                .map(ExecutionStatusChangedEvent.class::cast)
+                .findFirst()
+                .orElseThrow();
         assertThat(statusEvent.teamId()).isEqualTo(TEAM_ID);
         assertThat(statusEvent.chatId()).isEqualTo(CHAT_ID);
         assertThat(statusEvent.executionId()).isEqualTo(execution.getId());
@@ -2337,6 +2386,32 @@ class SandboxExecutionServiceTest {
             verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
             assertThat(captor.getValue().taskPrompt()).isEqualTo("no response was received");
             assertThat(captor.getValue().isSteering()).isEqualTo(Boolean.TRUE);
+        });
+    }
+
+    @Test
+    void dispatchSystemSteering_recordsUserMessageAndSharesPromptIdWithDispatch() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.AcpPrompt.class)))
+                .thenReturn(
+                        new EnvironmentConnectorResult.AcpPrompt(PromptStatus.COMPLETED, StopReason.END_TURN, null));
+        ExecutionActivityPersistenceService activity = spy(activityPersistenceService);
+        SandboxExecutionService service =
+                newSandboxExecutionService(Runnable::run, sandboxProvisioningService, activity);
+
+        service.dispatchSystemSteering(execution.getId(), "no response was received");
+
+        ArgumentCaptor<String> promptIdCaptor = ArgumentCaptor.forClass(String.class);
+        verify(activity)
+                .recordSteeringUserMessage(
+                        eq(execution.getId()), eq("no response was received"), promptIdCaptor.capture());
+        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
+            ArgumentCaptor<EnvironmentRpcPayload.AcpPrompt> captor =
+                    ArgumentCaptor.forClass(EnvironmentRpcPayload.AcpPrompt.class);
+            verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
+            assertThat(captor.getValue().promptId()).isEqualTo(promptIdCaptor.getValue());
         });
     }
 

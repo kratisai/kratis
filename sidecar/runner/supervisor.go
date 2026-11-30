@@ -1089,20 +1089,17 @@ func (s *AgentSupervisor) runPromptTurn(
 	}
 
 	if isSteering && s.eventSink != nil {
-		desc := taskPrompt
-		const maxLen = 120
-		if len(desc) > maxLen {
-			desc = desc[:maxLen] + "..."
+		actionID := fmt.Sprintf("steering-ack-%s", promptID)
+		if promptID == "" {
+			actionID = fmt.Sprintf("steering-ack-%d", time.Now().UnixNano())
 		}
-		desc = "User provided steering guidance: " + desc
-		actionID := fmt.Sprintf("steering-%d", time.Now().UnixNano())
 		s.eventSink.SendActivity(acp.Activity{
 			ActivityType: acp.ActivityTypeMessage,
-			Description:  desc,
+			Description:  "Received updated guidance.  Working on it",
 			ActionID:     actionID,
 			Status:       acp.ActivityCompleted,
 			Detail: acp.ActivityDetail{
-				Role:      "user",
+				Role:      "assistant",
 				MessageID: actionID,
 			},
 		})

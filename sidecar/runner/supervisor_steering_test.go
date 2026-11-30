@@ -123,15 +123,17 @@ sleep 30
 	var foundSteeringActivity bool
 	for _, a := range acts {
 		if a.ActivityType == acp.ActivityTypeMessage &&
-			strings.HasPrefix(a.Description, "User provided steering guidance: ") &&
-			strings.Contains(a.Description, "steering guidance") &&
-			a.Detail.Role == "user" && a.Status == acp.ActivityCompleted {
+			strings.HasPrefix(a.Description, "User provided steering guidance: ") {
+			t.Errorf("sidecar must not replay the steering prompt, got: %+v", a)
+		}
+		if a.ActivityType == acp.ActivityTypeMessage &&
+			a.Description == "Received updated guidance.  Working on it" &&
+			a.Detail.Role == "assistant" && a.Status == acp.ActivityCompleted {
 			foundSteeringActivity = true
-			break
 		}
 	}
 	if !foundSteeringActivity {
-		t.Errorf("expected steering activity to be emitted to eventSink, got activities: %+v", acts)
+		t.Errorf("expected steering acknowledgement activity to be emitted to eventSink, got activities: %+v", acts)
 	}
 
 	_, _ = sup.Terminate()

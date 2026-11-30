@@ -39,6 +39,49 @@ function captureScrollCalls() {
   }
 }
 
+/** jsdom has no layout; shadow the clamped bubble metrics so overflow is detectable. */
+function stubBubbleOverflowMetrics() {
+  const originalResizeObserver = globalThis.ResizeObserver
+  let clientHeight = 60
+  let scrollHeight: null | number = null
+  let resizeCallback: (() => void) | null = null
+
+  globalThis.ResizeObserver = class {
+    constructor(callback: ResizeObserverCallback) {
+      resizeCallback = () => callback([], this)
+    }
+    disconnect() {}
+    observe() {}
+    unobserve() {}
+  }
+
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.dataset.testid === 'user-message-content' ? clientHeight : 0
+    },
+  })
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      if (this.dataset.testid !== 'user-message-content') return 0
+      return scrollHeight ?? Math.min(600, this.textContent.length * 4)
+    },
+  })
+  return {
+    resize(next: { clientHeight?: number; scrollHeight?: number }) {
+      clientHeight = next.clientHeight ?? clientHeight
+      scrollHeight = next.scrollHeight ?? scrollHeight
+      act(() => resizeCallback?.())
+    },
+    restore() {
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
+      globalThis.ResizeObserver = originalResizeObserver
+    },
+  }
+}
+
 /** jsdom has no layout, so metrics must be shadowed to simulate a scrolled-up document. */
 function stubDocumentScrollMetrics(metrics: {
   clientHeight: number
@@ -997,6 +1040,113 @@ describe('Execution Activity Log', () => {
       type: 'execution_activity',
     })
     expect(preview.activityType).toBe('PREVIEW')
+  })
+
+  it('renders a user steering message as a right-aligned bubble with a show more toggle', async () => {
+    const metrics = stubBubbleOverflowMetrics()
+    try {
+      const ws = setupConnected()
+      const longText =
+        'Please use pnpm instead of npm for every command. '.repeat(6).trim()
+      triggerMockExecutionActivity(ws, EXECUTION_ID, 'MESSAGE', longText, 'completed', 'steer:p1', {
+        messageId: 'steer:p1',
+        role: 'user',
+      })
+
+      const { user } = renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+      const content = await screen.findByTestId('user-message-content')
+      expect(content.closest('.justify-end')).not.toBeNull()
+      expect(content).toHaveClass('line-clamp-3')
+      expect(content).toHaveTextContent(longText)
+
+      const showMore = await screen.findByRole('button', { name: /show more/i })
+      expect(showMore).toHaveAttribute('aria-expanded', 'false')
+
+      await user.click(showMore)
+
+      expect(content).not.toHaveClass('line-clamp-3')
+      expect(content).toHaveTextContent(longText)
+      expect(screen.getByRole('button', { name: /show less/i })).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      )
+    } finally {
+      metrics.restore()
+    }
+  })
+
+  it('hides the toggle for a short user message', async () => {
+    const metrics = stubBubbleOverflowMetrics()
+    try {
+      const ws = setupConnected()
+      triggerMockExecutionActivity(ws, EXECUTION_ID, 'MESSAGE', 'Looks good', 'completed', 'steer:p2', {
+        messageId: 'steer:p2',
+        role: 'user',
+      })
+
+      renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+      const content = await screen.findByTestId('user-message-content')
+      expect(content).toHaveClass('line-clamp-3')
+      expect(screen.queryByRole('button', { name: /show more/i })).not.toBeInTheDocument()
+    } finally {
+      metrics.restore()
+    }
+  })
+
+  it('clears the show more toggle when the bubble no longer overflows', async () => {
+    const metrics = stubBubbleOverflowMetrics()
+    try {
+      const ws = setupConnected()
+      const longText =
+        'Please use pnpm instead of npm for every command. '.repeat(6).trim()
+      triggerMockExecutionActivity(ws, EXECUTION_ID, 'MESSAGE', longText, 'completed', 'steer:p3', {
+        messageId: 'steer:p3',
+        role: 'user',
+      })
+
+      renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+      expect(await screen.findByRole('button', { name: /show more/i })).toBeInTheDocument()
+
+      metrics.resize({ clientHeight: 900, scrollHeight: 300 })
+
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: /show more/i })).not.toBeInTheDocument(),
+      )
+    } finally {
+      metrics.restore()
+    }
+  })
+
+  it('collapses and expands a user steering message with the shared row toggle', async () => {
+    const ws = setupConnected()
+    triggerMockExecutionActivity(ws, EXECUTION_ID, 'MESSAGE', 'Looks good', 'completed', 'steer:p4', {
+      messageId: 'steer:p4',
+      role: 'user',
+    })
+
+    const { user } = renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+    expect(await screen.findByTestId('user-message-content')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /collapse all activities/i }))
+
+    const log = screen.getByTestId('execution-activity-log')
+    const row = within(log).getByRole('button', { name: /user/i })
+    expect(row).toHaveAttribute('tabindex', '0')
+    expect(screen.queryByTestId('user-message-content')).not.toBeInTheDocument()
+
+    fireEvent.keyDown(row, { key: 'Enter' })
+    expect(await screen.findByTestId('user-message-content')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /collapse all activities/i }))
+    expect(await screen.findByRole('button', { name: /user/i })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /expand all activities/i }))
+    const restoredBubble = await screen.findByTestId('user-message-content')
+    expect(restoredBubble).toBeInTheDocument()
+    expect(restoredBubble).toHaveClass('line-clamp-3')
   })
 })
 

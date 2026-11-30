@@ -523,15 +523,21 @@ sleep 30
 		t.Errorf("expected env.acp_prompt_complete stopReason end_turn, got %q", stop)
 	}
 
-	// Verify ordering: in-flight activity from turn 1 must appear BEFORE steering activity
+	// Verify ordering: in-flight activity from turn 1 must appear BEFORE the steering ack
 	inFlightIdx := -1
 	steeringIdx := -1
 	for i, a := range acts {
 		if a.ActivityType == acp.ActivityTypeMessage && a.Description == "in-flight update before cancel" {
 			inFlightIdx = i
 		}
-		if a.ActivityType == acp.ActivityTypeMessage && strings.HasPrefix(a.Description, "User provided steering guidance: ") && a.Detail.Role == "user" && a.Status == acp.ActivityCompleted {
+		if a.ActivityType == acp.ActivityTypeMessage &&
+			a.Description == "Received updated guidance.  Working on it" &&
+			a.Detail.Role == "assistant" && a.Status == acp.ActivityCompleted {
 			steeringIdx = i
+		}
+		if a.ActivityType == acp.ActivityTypeMessage &&
+			(strings.HasPrefix(a.Description, "User provided steering guidance: ") || a.Detail.Role == "user") {
+			t.Errorf("sidecar must not replay the steering prompt, got: %+v", a)
 		}
 	}
 	if inFlightIdx == -1 {
@@ -3639,19 +3645,18 @@ sleep 10
 	var foundSteeringActivity bool
 	for _, a := range acts {
 		if a.ActivityType == acp.ActivityTypeMessage &&
-			strings.HasPrefix(a.Description, "User provided steering guidance: ") &&
-			a.Detail.Role == "user" &&
+			a.Description == "Received updated guidance.  Working on it" &&
+			a.Detail.Role == "assistant" &&
 			a.Status == acp.ActivityCompleted &&
 			a.ExecutionID == "exec-steering-test-1" {
 			foundSteeringActivity = true
-			if !strings.HasPrefix(a.ActionID, "steering-") {
-				t.Errorf("expected actionID prefix 'steering-', got %q", a.ActionID)
+			if !strings.HasPrefix(a.ActionID, "steering-ack-") {
+				t.Errorf("expected actionID prefix 'steering-ack-', got %q", a.ActionID)
 			}
-			break
 		}
 	}
 	if !foundSteeringActivity {
-		t.Fatalf("expected steering activity with role 'user' and description prefix 'User provided steering guidance:', got activities: %+v", acts)
+		t.Fatalf("expected steering acknowledgement activity with role 'assistant', got activities: %+v", acts)
 	}
 
 	c.Close()

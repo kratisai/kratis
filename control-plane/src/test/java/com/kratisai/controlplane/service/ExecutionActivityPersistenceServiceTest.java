@@ -23,6 +23,7 @@ import com.kratisai.controlplane.api.wsdto.HitlResolver;
 import com.kratisai.controlplane.api.wsdto.HitlResolverKind;
 import com.kratisai.controlplane.api.wsdto.HitlResponse;
 import com.kratisai.controlplane.api.wsdto.HitlState;
+import com.kratisai.controlplane.api.wsdto.MessageRole;
 import com.kratisai.controlplane.api.wsdto.PermissionOption;
 import com.kratisai.controlplane.api.wsdto.PlanEntry;
 import com.kratisai.controlplane.api.wsdto.PlanEntryPriority;
@@ -1268,6 +1269,80 @@ class ExecutionActivityPersistenceServiceTest {
 
     private static ActivityDetail emptyActivityDetail() {
         return ActivityDetail.empty();
+    }
+
+    @Test
+    void recordSteeringUserMessage_insertsFullUserMessageAndPublishesEvent() {
+        UUID executionId = UUID.randomUUID();
+        UUID teamId = UUID.randomUUID();
+        Team team = new Team();
+        team.setId(teamId);
+        ChatEntity chat = new ChatEntity();
+        chat.setId(UUID.randomUUID());
+        chat.setTeam(team);
+        SandboxExecution execution = new SandboxExecution();
+        execution.setId(executionId);
+        execution.setChat(chat);
+        when(executionRepository.findById(executionId)).thenReturn(Optional.of(execution));
+        when(repository.findByExecutionIdAndActionId(executionId, "steer:p1")).thenReturn(Optional.empty());
+        when(repository.nextSequence(executionId)).thenReturn(1L);
+
+        String text = "### Additional Guidance\n\nUse pnpm.\n\n```sh\npnpm test\n```";
+        service.recordSteeringUserMessage(executionId, text, "p1");
+
+        SandboxExecutionActivity saved = capturedSave();
+        assertInsertedRow(saved, executionId, 1, "steer:p1", ActivityType.MESSAGE, ActivityStatus.COMPLETED, text);
+        ActivityDetail detail = service.detailOf(saved);
+        assertThat(detail.messageId()).isEqualTo("steer:p1");
+        assertThat(detail.role()).isEqualTo(MessageRole.USER.getValue());
+
+        ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        SandboxExecutionActivityEvent event = (SandboxExecutionActivityEvent) eventCaptor.getValue();
+        assertThat(event.teamId()).isEqualTo(teamId);
+        assertThat(event.description()).isEqualTo(text);
+        assertThat(event.actionId()).isEqualTo("steer:p1");
+    }
+
+    @Test
+    void recordSteeringUserMessage_mergesByActionId() {
+        UUID executionId = UUID.randomUUID();
+        UUID teamId = UUID.randomUUID();
+        Team team = new Team();
+        team.setId(teamId);
+        ChatEntity chat = new ChatEntity();
+        chat.setId(UUID.randomUUID());
+        chat.setTeam(team);
+        SandboxExecution execution = new SandboxExecution();
+        execution.setId(executionId);
+        execution.setChat(chat);
+        SandboxExecutionActivity existing =
+                row(executionId, 1, "steer:p1", ActivityType.MESSAGE, ActivityStatus.IN_PROGRESS, "stale");
+        when(executionRepository.findById(executionId)).thenReturn(Optional.of(execution));
+        when(repository.findByExecutionIdAndActionId(executionId, "steer:p1"))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(existing));
+        when(repository.nextSequence(executionId)).thenReturn(1L);
+        doAnswer(invocation -> invocation.getArgument(0)).when(repository).save(any());
+
+        service.recordSteeringUserMessage(executionId, "first", "p1");
+        service.recordSteeringUserMessage(executionId, "second", "p1");
+
+        verify(repository, times(1)).nextSequence(executionId);
+        verify(repository, times(2)).save(any());
+        verify(repository).save(existing);
+        assertThat(existing.getDescription()).isEqualTo("second");
+        assertThat(existing.getStatus()).isEqualTo(ActivityStatus.COMPLETED);
+    }
+
+    @Test
+    void recordSteeringUserMessage_blankTextIsSkipped() {
+        UUID executionId = UUID.randomUUID();
+
+        service.recordSteeringUserMessage(executionId, "   ", "p1");
+
+        verify(repository, never()).save(any());
+        verify(eventPublisher, never()).publishEvent(any());
     }
 
     @Test

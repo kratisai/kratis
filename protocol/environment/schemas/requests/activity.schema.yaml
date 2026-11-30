@@ -84,6 +84,9 @@ properties:
         type: string
       role:
         type: string
+        description: >-
+          Message role. Control-plane steering user messages carry "user";
+          sidecar steering acknowledgements carry "assistant".
       plan:
         type: array
         description: ACP execution plan entries (replace-all per update).

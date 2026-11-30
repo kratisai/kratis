@@ -430,18 +430,19 @@ public class SandboxExecutionService {
         }
         String taskPrompt =
                 ActiveTaskPrompt.buildTaskPrompt(canvas.getContent(), sandboxProperties.getActiveTaskFile());
-        dispatchAcpPrompt(execution, taskPrompt, true, false);
+        dispatchAcpPrompt(execution, taskPrompt, true, false, UUID.randomUUID().toString());
     }
 
-    public void dispatchSteeringPrompt(SandboxExecution execution, String promptText) {
-        dispatchAcpPrompt(execution, promptText, false, true);
+    public void dispatchSteeringPrompt(SandboxExecution execution, String promptText, String promptId) {
+        Objects.requireNonNull(promptId, "promptId");
+        dispatchAcpPrompt(execution, promptText, false, true, promptId);
     }
 
     private void dispatchAcpPrompt(
-            SandboxExecution execution, String promptText, boolean failOnError, boolean isSteering) {
+            SandboxExecution execution, String promptText, boolean failOnError, boolean isSteering, String promptId) {
+        Objects.requireNonNull(promptId, "promptId");
         UUID executionId = execution.getId();
         UUID environmentId = execution.getEnvironment().getId();
-        String promptId = UUID.randomUUID().toString();
         Runnable task = () -> {
             try {
                 EnvironmentConnectorResult.AcpPrompt result = environmentRpcClient.request(
@@ -557,7 +558,9 @@ public class SandboxExecutionService {
                 new ExecutionStatusChangedEvent(chat.getTeam().getId(), chatId, executionId));
 
         String compiledPrompt = compileSteeringPrompt(request);
-        dispatchAcpPrompt(execution, compiledPrompt, !wasRunning, wasRunning);
+        String promptId = UUID.randomUUID().toString();
+        activityPersistenceService.recordSteeringUserMessage(executionId, compiledPrompt, promptId);
+        dispatchAcpPrompt(execution, compiledPrompt, !wasRunning, wasRunning, promptId);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -580,7 +583,9 @@ public class SandboxExecutionService {
         eventPublisher.publishEvent(new ExecutionStatusChangedEvent(
                 execution.getChat().getTeam().getId(), execution.getChat().getId(), executionId));
 
-        dispatchSteeringPrompt(execution, promptText);
+        String promptId = UUID.randomUUID().toString();
+        activityPersistenceService.recordSteeringUserMessage(executionId, promptText, promptId);
+        dispatchSteeringPrompt(execution, promptText, promptId);
     }
 
     public static String compileSteeringPrompt(SteerExecutionRequest request) {
