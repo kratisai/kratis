@@ -1179,7 +1179,7 @@ describe('Execution Activity Log', () => {
     }
   })
 
-  it('collapses and expands a user steering message with the shared row toggle', async () => {
+  it('keeps the user steering bubble visible when all activities are collapsed', async () => {
     const ws = setupConnected()
     triggerMockExecutionActivity(
       ws,
@@ -1199,21 +1199,9 @@ describe('Execution Activity Log', () => {
 
     await user.click(screen.getByRole('button', { name: /collapse all activities/i }))
 
-    const log = screen.getByTestId('execution-activity-log')
-    const row = within(log).getByRole('button', { name: /user/i })
-    expect(row).toHaveAttribute('tabindex', '0')
-    expect(screen.queryByTestId('user-message-content')).not.toBeInTheDocument()
-
-    fireEvent.keyDown(row, { key: 'Enter' })
-    expect(await screen.findByTestId('user-message-content')).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: /collapse all activities/i }))
-    expect(await screen.findByRole('button', { name: /user/i })).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: /expand all activities/i }))
-    const restoredBubble = await screen.findByTestId('user-message-content')
-    expect(restoredBubble).toBeInTheDocument()
-    expect(restoredBubble).toHaveClass('line-clamp-3')
+    const content = screen.getByTestId('user-message-content')
+    expect(content).toBeInTheDocument()
+    expect(content).toHaveClass('line-clamp-3')
   })
 })
 

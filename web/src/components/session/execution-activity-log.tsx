@@ -752,12 +752,10 @@ function ErrorActivityItem({
 function ExpandedUserMessageBubble({
   activity,
   expanded,
-  onCollapse,
   onToggleExpanded,
 }: {
   activity: MessageActivity
   expanded: boolean
-  onCollapse: () => void
   onToggleExpanded: () => void
 }) {
   const [overflowing, setOverflowing] = useState(false)
@@ -808,7 +806,7 @@ function ExpandedUserMessageBubble({
             onClick={(event) => {
               if (expanded || isTextSelected()) return
               if (isInteractiveDescendant(event.target, event.currentTarget)) return
-              onCollapse()
+              onToggleExpanded()
             }}
             onKeyDown={(event) => {
               if (event.key === 'Escape' && expanded) {
@@ -819,7 +817,7 @@ function ExpandedUserMessageBubble({
               if (isInteractiveDescendant(event.target, event.currentTarget)) return
               if (event.key !== 'Enter' && event.key !== ' ') return
               event.preventDefault()
-              if (!expanded) onCollapse()
+              if (!expanded) onToggleExpanded()
             }}
             ref={contentRef}
             role="button"
@@ -883,7 +881,7 @@ function MessageActivityItem({
     )
   }
 
-  return <UserMessageBubble activity={activity} executionId={executionId} />
+  return <UserMessageBubble activity={activity} />
 }
 
 function PlanActivityItem({
@@ -1185,51 +1183,17 @@ function ToolExecutionActivityItem({
 }
 
 /**
- * A user steering message rendered as a right-aligned bubble. Collapsed rows
- * keep the shared activity shell so "Collapse all"/"Expand all" and keyboard
- * toggling work like every other activity.
+ * A user steering message rendered as a right-aligned bubble. The bubble is
+ * always visible, clamped to three lines until the user expands it.
  */
-function UserMessageBubble({
-  activity,
-  executionId,
-}: {
-  activity: MessageActivity
-  executionId: string
-}) {
-  const toggleCollapsed = useActivityStore((state) => state.toggleCollapsed)
+function UserMessageBubble({ activity }: { activity: MessageActivity }) {
   const [expanded, setExpanded] = useState(false)
 
-  useEffect(() => {
-    if (activity.collapsed) setExpanded(false)
-  }, [activity.collapsed])
-
-  if (activity.collapsed) {
-    return (
-      <ActivityItemShell
-        activity={activity}
-        executionId={executionId}
-        icon={
-          <span className="text-muted-foreground shrink-0 text-xs font-medium uppercase">•</span>
-        }
-        title={activityTitle(activity)}
-      />
-    )
-  }
-
   return (
-    <ActivityItemShell
+    <ExpandedUserMessageBubble
       activity={activity}
-      content={
-        <ExpandedUserMessageBubble
-          activity={activity}
-          expanded={expanded}
-          onCollapse={() => toggleCollapsed(executionId, activity.id)}
-          onToggleExpanded={() => setExpanded((value) => !value)}
-        />
-      }
-      executionId={executionId}
-      icon={<span className="text-muted-foreground shrink-0 text-xs font-medium uppercase">•</span>}
-      title={activityTitle(activity)}
+      expanded={expanded}
+      onToggleExpanded={() => setExpanded((value) => !value)}
     />
   )
 }
