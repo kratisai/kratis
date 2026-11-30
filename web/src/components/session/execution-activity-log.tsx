@@ -762,7 +762,6 @@ function ExpandedUserMessageBubble({
 }) {
   const [overflowing, setOverflowing] = useState(false)
   const contentRef = useRef<HTMLDivElement>(null)
-  const clampHeightRef = useRef(0)
   const measureRef = useRef<() => void>(() => {})
   const expandedRef = useRef(false)
   const showToggle = overflowing || expanded
@@ -783,7 +782,6 @@ function ExpandedUserMessageBubble({
         node.classList.remove(...classes)
         void node.offsetHeight
       }
-      clampHeightRef.current = collapsedHeight
       const overflows = contentHeight > collapsedHeight
       setOverflowing((current) => (current === overflows ? current : overflows))
     }
@@ -807,8 +805,10 @@ function ExpandedUserMessageBubble({
                 : 'line-clamp-3 max-h-[4.5em] cursor-pointer overflow-hidden',
             )}
             data-testid="user-message-content"
-            onClick={() => {
-              if (!expanded && !isTextSelected()) onCollapse()
+            onClick={(event) => {
+              if (expanded || isTextSelected()) return
+              if (isInteractiveDescendant(event.target, event.currentTarget)) return
+              onCollapse()
             }}
             onKeyDown={(event) => {
               if (event.key === 'Escape' && expanded) {
@@ -816,6 +816,7 @@ function ExpandedUserMessageBubble({
                 onToggleExpanded()
                 return
               }
+              if (isInteractiveDescendant(event.target, event.currentTarget)) return
               if (event.key !== 'Enter' && event.key !== ' ') return
               event.preventDefault()
               if (!expanded) onCollapse()
@@ -850,6 +851,14 @@ function hasApprovalResolution(
   activity: CommandExecutionActivity | ToolExecutionActivity,
 ): boolean {
   return approvalResolution(activity) !== undefined
+}
+
+function isInteractiveDescendant(target: EventTarget | null, currentTarget: EventTarget | null) {
+  return (
+    target instanceof Element &&
+    target !== currentTarget &&
+    target.closest('a, button, input, select, textarea, [contenteditable="true"]') !== null
+  )
 }
 
 function MessageActivityItem({

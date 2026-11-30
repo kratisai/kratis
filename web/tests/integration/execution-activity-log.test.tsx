@@ -1120,6 +1120,30 @@ describe('Execution Activity Log', () => {
     }
   })
 
+  it('keeps links inside an expanded steering message keyboard-activatable', async () => {
+    const metrics = stubBubbleOverflowMetrics()
+    try {
+      const ws = setupConnected()
+      const longText = `${'Please use pnpm instead of npm for every command. '.repeat(6).trim()} [Guidance link](https://example.com/guidance)`
+      triggerMockExecutionActivity(ws, EXECUTION_ID, 'MESSAGE', longText, 'completed', 'steer:p5', {
+        messageId: 'steer:p5',
+        role: 'user',
+      })
+
+      const { user } = renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+      await user.click(await screen.findByRole('button', { name: /show more/i }))
+
+      const content = screen.getByTestId('user-message-content')
+      const link = screen.getByRole('link', { name: 'Guidance link' })
+      expect(fireEvent.keyDown(link, { key: 'Enter' })).toBe(true)
+      expect(fireEvent.keyDown(link, { key: ' ' })).toBe(true)
+      expect(content).toHaveClass('overflow-x-auto')
+    } finally {
+      metrics.restore()
+    }
+  })
+
   it('collapses and expands a user steering message with the shared row toggle', async () => {
     const ws = setupConnected()
     triggerMockExecutionActivity(ws, EXECUTION_ID, 'MESSAGE', 'Looks good', 'completed', 'steer:p4', {
