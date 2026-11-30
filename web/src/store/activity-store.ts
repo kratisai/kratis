@@ -125,8 +125,8 @@ function activityStateFrom(
 function appendActivity(existing: Activity[], activity: Activity): Activity[] {
   const next = [...existing]
   const last = next.at(-1)
-  // A superseded terminal activity collapses once the next one arrives. Plan
-  // and preview rows stay open as reference material.
+  // A superseded terminal activity collapses once the next one arrives. Plan,
+  // preview, and attachment rows stay open as reference material.
   if (last && isTerminalState(last.state) && !last.collapsed && !staysExpanded(last)) {
     next[next.length - 1] = { ...last, collapsed: true }
   }
@@ -255,7 +255,7 @@ function nextActivityState(
 }
 
 function staysExpanded(activity: Activity): boolean {
-  return activity.type === 'plan' || activity.type === 'preview'
+  return activity.type === 'attachment' || activity.type === 'plan' || activity.type === 'preview'
 }
 
 function toolRecordFrom(current: ToolRecord): ToolExecutionActivity {
@@ -718,7 +718,7 @@ export const useActivityStore = create<ExecutionActivityState>((set) => ({
         )
         const activity: PreviewActivity = {
           actionId: previewActionId,
-          collapsed: false,
+          collapsed: idx >= 0 ? existing[idx].collapsed : false,
           description,
           detail,
           endedAt: idx >= 0 ? (existing[idx].endedAt ?? result.createdAt) : result.createdAt,
@@ -751,7 +751,7 @@ export const useActivityStore = create<ExecutionActivityState>((set) => ({
         const activity: AttachmentActivity = {
           actionId: attachmentActionId,
           attachment: detail?.attachment,
-          collapsed: false,
+          collapsed: idx >= 0 ? existing[idx].collapsed : false,
           description,
           detail,
           endedAt: idx >= 0 ? (existing[idx].endedAt ?? result.createdAt) : result.createdAt,

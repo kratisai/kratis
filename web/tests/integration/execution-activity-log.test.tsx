@@ -770,7 +770,9 @@ describe('Execution Activity Log', () => {
 
     const thumbnail = await screen.findByAltText('Checkout screenshot')
     expect(thumbnail).toHaveAttribute('src', '/attachments/env-1/shot-1')
-    expect(screen.getByRole('button', { name: 'Open image: Checkout screenshot' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Open image: Checkout screenshot' }),
+    ).toBeInTheDocument()
 
     fireEvent.click(thumbnail)
 
@@ -836,9 +838,9 @@ describe('Execution Activity Log', () => {
   })
 
   it('renders an image attachment with the sky accent', async () => {
-    useActivityStore.getState().handleActivityEvent(
-      attachmentFrame('shot-1', 'image', 'Checkout screenshot'),
-    )
+    useActivityStore
+      .getState()
+      .handleActivityEvent(attachmentFrame('shot-1', 'image', 'Checkout screenshot'))
 
     renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
 
@@ -846,6 +848,31 @@ describe('Execution Activity Log', () => {
       await screen.findByRole('button', { name: 'Open image: Checkout screenshot' }),
     ).toBeInTheDocument()
     expect(document.querySelector('[data-activity-accent="image"]')).not.toBeNull()
+  })
+
+  it('keeps image and markdown attachments open when newer activities arrive', async () => {
+    useActivityStore
+      .getState()
+      .handleActivityEvent(attachmentFrame('shot-1', 'image', 'Checkout screenshot'))
+    useActivityStore
+      .getState()
+      .handleActivityEvent(attachmentFrame('notes-1', 'markdown', 'Release notes'))
+    useActivityStore.getState().handleActivityEvent({
+      actionId: 'tc-after-attachments',
+      activityType: 'RESEARCH',
+      createdAt: '2026-10-20T17:33:12.672Z',
+      description: 'Reading main.go',
+      executionId: EXECUTION_ID,
+      status: 'completed',
+      type: 'execution_activity',
+    })
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByRole('button', { name: 'Open image: Checkout screenshot' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open file: Release notes' })).toBeInTheDocument()
   })
 
   it('renders a markdown attachment with the amber accent and a file glyph', async () => {
@@ -906,7 +933,7 @@ describe('Execution Activity Log', () => {
 
     expect(await screen.findAllByText('Published images')).toHaveLength(2)
     expect(screen.getAllByText('2 images')).toHaveLength(2)
-    expect(screen.getByText('Notes')).toBeInTheDocument()
+    expect(screen.getAllByText('Notes').length).toBeGreaterThan(0)
     expect(document.querySelectorAll('[data-activity-id]')).toHaveLength(3)
   })
 
@@ -1046,8 +1073,7 @@ describe('Execution Activity Log', () => {
     const metrics = stubBubbleOverflowMetrics()
     try {
       const ws = setupConnected()
-      const longText =
-        'Please use pnpm instead of npm for every command. '.repeat(6).trim()
+      const longText = 'Please use pnpm instead of npm for every command. '.repeat(6).trim()
       triggerMockExecutionActivity(ws, EXECUTION_ID, 'MESSAGE', longText, 'completed', 'steer:p1', {
         messageId: 'steer:p1',
         role: 'user',
@@ -1080,10 +1106,18 @@ describe('Execution Activity Log', () => {
     const metrics = stubBubbleOverflowMetrics()
     try {
       const ws = setupConnected()
-      triggerMockExecutionActivity(ws, EXECUTION_ID, 'MESSAGE', 'Looks good', 'completed', 'steer:p2', {
-        messageId: 'steer:p2',
-        role: 'user',
-      })
+      triggerMockExecutionActivity(
+        ws,
+        EXECUTION_ID,
+        'MESSAGE',
+        'Looks good',
+        'completed',
+        'steer:p2',
+        {
+          messageId: 'steer:p2',
+          role: 'user',
+        },
+      )
 
       renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
 
@@ -1099,8 +1133,7 @@ describe('Execution Activity Log', () => {
     const metrics = stubBubbleOverflowMetrics()
     try {
       const ws = setupConnected()
-      const longText =
-        'Please use pnpm instead of npm for every command. '.repeat(6).trim()
+      const longText = 'Please use pnpm instead of npm for every command. '.repeat(6).trim()
       triggerMockExecutionActivity(ws, EXECUTION_ID, 'MESSAGE', longText, 'completed', 'steer:p3', {
         messageId: 'steer:p3',
         role: 'user',
@@ -1146,10 +1179,18 @@ describe('Execution Activity Log', () => {
 
   it('collapses and expands a user steering message with the shared row toggle', async () => {
     const ws = setupConnected()
-    triggerMockExecutionActivity(ws, EXECUTION_ID, 'MESSAGE', 'Looks good', 'completed', 'steer:p4', {
-      messageId: 'steer:p4',
-      role: 'user',
-    })
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'MESSAGE',
+      'Looks good',
+      'completed',
+      'steer:p4',
+      {
+        messageId: 'steer:p4',
+        role: 'user',
+      },
+    )
 
     const { user } = renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
     expect(await screen.findByTestId('user-message-content')).toBeInTheDocument()

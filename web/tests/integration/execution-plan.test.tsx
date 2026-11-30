@@ -19,12 +19,20 @@ describe('Execution Plan Activity', () => {
 
   it('renders each plan update as a fresh, expanded activity in the log', async () => {
     const ws = setupConnected()
-    triggerMockExecutionActivity(ws, EXECUTION_ID, 'PLAN', 'Agent plan updated', 'in_progress', 'plan-1', {
-      plan: [
-        { content: 'Setup repo', priority: 'high', status: 'in_progress' },
-        { content: 'Run tests', priority: 'low', status: 'pending' },
-      ],
-    })
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'PLAN',
+      'Agent plan updated',
+      'in_progress',
+      'plan-1',
+      {
+        plan: [
+          { content: 'Setup repo', priority: 'high', status: 'in_progress' },
+          { content: 'Run tests', priority: 'low', status: 'pending' },
+        ],
+      },
+    )
 
     renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
 
@@ -33,12 +41,22 @@ describe('Execution Plan Activity', () => {
       expect(screen.getByText('Setup repo')).toBeInTheDocument()
     })
     expect(screen.getByText('Run tests')).toBeInTheDocument()
+    expect(document.querySelector('[data-activity-accent="plan"]')).not.toBeNull()
+    expect(screen.getByText('2 Tasks')).toBeInTheDocument()
 
     // A second update creates a NEW plan activity (its own history entry);
     // the first snapshot stays visible as a completed, expanded record.
-    triggerMockExecutionActivity(ws, EXECUTION_ID, 'PLAN', 'Agent plan updated', 'in_progress', 'plan-2', {
-      plan: [{ content: 'Run tests', priority: 'low', status: 'completed' }],
-    })
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'PLAN',
+      'Agent plan updated',
+      'in_progress',
+      'plan-2',
+      {
+        plan: [{ content: 'Run tests', priority: 'low', status: 'completed' }],
+      },
+    )
 
     await waitFor(() => {
       expect(screen.getAllByText('Run tests')).toHaveLength(2)
@@ -49,9 +67,17 @@ describe('Execution Plan Activity', () => {
 
   it('lets the user collapse and re-expand a plan activity', async () => {
     const ws = setupConnected()
-    triggerMockExecutionActivity(ws, EXECUTION_ID, 'PLAN', 'Agent plan updated', 'in_progress', 'plan-1', {
-      plan: [{ content: 'Setup repo', priority: 'high', status: 'in_progress' }],
-    })
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'PLAN',
+      'Agent plan updated',
+      'in_progress',
+      'plan-1',
+      {
+        plan: [{ content: 'Setup repo', priority: 'high', status: 'in_progress' }],
+      },
+    )
 
     renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
 

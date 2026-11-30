@@ -895,6 +895,7 @@ function PlanActivityItem({
 }) {
   return (
     <ActivityItemShell
+      accent="plan"
       activity={activity}
       content={
         <div className="mt-1 pl-5">
@@ -902,13 +903,11 @@ function PlanActivityItem({
         </div>
       }
       executionId={executionId}
-      icon={<ListTodo className="text-muted-foreground h-3 w-3 shrink-0" />}
+      icon={<ListTodo className="h-3 w-3 shrink-0" />}
       title={activityTitle(activity)}
       trailing={
         activity.plan.length > 0 && (
-          <span className="text-muted-foreground shrink-0 text-xs">
-            {planSummaryLabel(activity.plan)}
-          </span>
+          <AccentChip accent="plan">{planSummaryLabel(activity.plan)}</AccentChip>
         )
       }
     />

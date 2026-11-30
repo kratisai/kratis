@@ -2260,6 +2260,84 @@ describe('activity-store', () => {
     })
   })
 
+  describe('reference activities stay open', () => {
+    function attachmentActivity(id: string, kind: 'image' | 'markdown') {
+      return activityResult({
+        actionId: `attachment:${id}`,
+        activityType: 'ATTACHMENT',
+        description: `Published ${kind} ${id}`,
+        detail: {
+          attachment: {
+            contentType: kind === 'image' ? 'image/png' : 'text/markdown',
+            id,
+            kind,
+            title: id,
+            viewUrl: `/attachments/env-1/${id}`,
+          },
+        },
+        status: 'completed',
+      })
+    }
+
+    it('keeps image and markdown attachments open when the next activity appends', () => {
+      const store = useActivityStore.getState()
+      store.handleActivityEvent(attachmentActivity('shot-1', 'image'))
+      store.handleActivityEvent(attachmentActivity('notes-1', 'markdown'))
+      store.handleActivityEvent(
+        activityResult({
+          actionId: 'tc-1',
+          activityType: 'RESEARCH',
+          description: 'Reading main.go',
+        }),
+      )
+
+      const activities = useActivityStore.getState().activitiesByExecution['exec-1']
+      expect(activities).toHaveLength(3)
+      expect(activities[0]).toMatchObject({ collapsed: false, type: 'attachment' })
+      expect(activities[1]).toMatchObject({ collapsed: false, type: 'attachment' })
+      expect(activities[2]).toMatchObject({ actionId: 'tc-1', state: 'active' })
+    })
+
+    it('lets a manual close of an attachment survive a repeated frame', () => {
+      const store = useActivityStore.getState()
+      store.handleActivityEvent(attachmentActivity('shot-1', 'image'))
+      const attachmentId = useActivityStore.getState().activitiesByExecution['exec-1'][0].id
+
+      store.toggleCollapsed('exec-1', attachmentId)
+      expect(useActivityStore.getState().activitiesByExecution['exec-1'][0].collapsed).toBe(true)
+
+      store.handleActivityEvent(attachmentActivity('shot-1', 'image'))
+      const activities = useActivityStore.getState().activitiesByExecution['exec-1']
+      expect(activities).toHaveLength(1)
+      expect(activities[0].id).toBe(attachmentId)
+      expect(activities[0].collapsed).toBe(true)
+    })
+
+    it('keeps a preview open when the next activity appends', () => {
+      const store = useActivityStore.getState()
+      store.handleActivityEvent(
+        activityResult({
+          actionId: 'preview:3000',
+          activityType: 'PREVIEW',
+          description: "Published preview 'Web app' on sandbox port 3000",
+          detail: { previewLabel: 'Web app', previewUrl: '/preview/env-1/3000/' },
+          status: 'completed',
+        }),
+      )
+      store.handleActivityEvent(
+        activityResult({
+          actionId: 'turn:1',
+          activityType: 'END_TURN',
+          description: 'Agent turn complete',
+          status: 'completed',
+        }),
+      )
+
+      const activities = useActivityStore.getState().activitiesByExecution['exec-1']
+      expect(activities[0]).toMatchObject({ collapsed: false, type: 'preview' })
+    })
+  })
+
   describe('PUBLISH activities', () => {
     it('creates a completed PublishActivity and does not fall through to elicitation', () => {
       useActivityStore.getState().handleActivityEvent(

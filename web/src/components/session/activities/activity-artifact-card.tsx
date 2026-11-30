@@ -17,6 +17,11 @@ export const ACTIVITY_ACCENTS = {
     chip: 'border-amber-500/40 bg-amber-500/5 dark:bg-amber-500/10',
     icon: 'text-amber-600 dark:text-amber-400',
   },
+  plan: {
+    bar: 'bg-blue-500/70',
+    chip: 'border-blue-500/40 bg-blue-500/5 dark:bg-blue-500/10',
+    icon: 'text-blue-600 dark:text-blue-400',
+  },
   preview: {
     bar: 'bg-violet-500/70',
     chip: 'border-violet-500/40 bg-violet-500/5 dark:bg-violet-500/10',
