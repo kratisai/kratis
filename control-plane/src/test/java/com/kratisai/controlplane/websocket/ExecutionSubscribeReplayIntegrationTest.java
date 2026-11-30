@@ -223,6 +223,17 @@ class ExecutionSubscribeReplayIntegrationTest {
                                     "options", SidecarWebSocketFixture.defaultPermissionOptions())),
                             100);
                     session.sendMessage(new TextMessage(objectMapper.writeValueAsString(permRequest)));
+
+                    JsonRpcInboundRequest previewRequest = new JsonRpcInboundRequest(
+                            EnvironmentRpcPayload.Preview.METHOD,
+                            objectMapper.valueToTree(Map.of(
+                                    "executionId", executionId.toString(),
+                                    "port", 3000,
+                                    "label", "Web app",
+                                    "path", "/",
+                                    "description", "Published the web app")),
+                            101);
+                    session.sendMessage(new TextMessage(objectMapper.writeValueAsString(previewRequest)));
                 });
 
         WebSocketSession sidecarSession = client.execute(sidecarFixture, "ws://localhost:" + port + "/ws/env")
@@ -238,8 +249,10 @@ class ExecutionSubscribeReplayIntegrationTest {
                 .untilAsserted(() -> {
                     List<SandboxExecutionActivity> rows =
                             activityRepository.findByExecutionIdOrderBySequenceAsc(executionId);
-                    assertThat(rows).hasSize(2);
+                    assertThat(rows).hasSize(3);
                     assertThat(rows.get(1).getDetail()).contains("awaiting_human");
+                    assertThat(rows.get(2).getActivityType()).isEqualTo(ActivityType.PREVIEW);
+                    assertThat(rows.get(2).getDetail()).contains("previewUrl").contains("Web app");
                 });
 
         List<SandboxExecutionActivity> activities = activityRepository.findByExecutionIdOrderBySequenceAsc(executionId);
@@ -249,6 +262,8 @@ class ExecutionSubscribeReplayIntegrationTest {
         assertThat(activities.get(1).getActivityType()).isEqualTo(ActivityType.COMMAND);
         assertThat(activities.get(1).getStatus()).isEqualTo(ActivityStatus.PENDING);
         assertThat(activities.get(1).getActionId()).isEqualTo("tool-call-100");
+        assertThat(activities.get(2).getActivityType()).isEqualTo(ActivityType.PREVIEW);
+        assertThat(activities.get(2).getActionId()).isEqualTo("preview:3000");
 
         // 4. Connect a NEW client (simulating a reconnect) that sends execution.subscribe after auth
         ClientWebSocketFixtureWithExecutionSubscribe lateJoinerFixture =
@@ -268,6 +283,10 @@ class ExecutionSubscribeReplayIntegrationTest {
                         5, TimeUnit.SECONDS, "execution_activity", "awaiting_human", "rm -rf /"))
                 .as("Replayed activity should contain awaiting_human and the command")
                 .isTrue();
+        assertThat(lateJoinerFixture.awaitMessageContaining(
+                        5, TimeUnit.SECONDS, "execution_activity", "PREVIEW", "Web app"))
+                .as("Replayed activity should contain the persisted preview")
+                .isTrue();
 
         // 6. A second fresh client (restart-equivalent: no in-memory state) must receive the same
         //    replay from the database
@@ -285,6 +304,10 @@ class ExecutionSubscribeReplayIntegrationTest {
         assertThat(restartClientFixture.awaitMessageContaining(
                         5, TimeUnit.SECONDS, "execution_activity", "awaiting_human"))
                 .as("Fresh client should receive the replayed pending permission in activity")
+                .isTrue();
+        assertThat(restartClientFixture.awaitMessageContaining(
+                        5, TimeUnit.SECONDS, "execution_activity", "PREVIEW", "Web app"))
+                .as("Fresh client should receive the replayed preview in activity")
                 .isTrue();
 
         // Clean up

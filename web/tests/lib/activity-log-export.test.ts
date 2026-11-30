@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type {
   AttachmentActivity,
   CommandExecutionActivity,
+  PreviewActivity,
   PublishActivity,
   ThinkingActivity,
   ToolExecutionActivity,
@@ -148,21 +149,44 @@ describe('formatActivityLog', () => {
     expect(text).toContain('URL: /attachments/env-1/shot-1')
   })
 
-  it('formats a published preview URL', () => {
-    const previewActivity: PublishActivity = {
+  it('formats a preview activity with its label and URL', () => {
+    const previewActivity: PreviewActivity = {
       collapsed: false,
       description: "Published preview 'Web app' on sandbox port 3000",
       detail: { previewLabel: 'Web app', previewUrl: '/preview/env-1/3000/' },
       executionId: EXECUTION_ID,
+      id: 'preview-1',
+      previewLabel: 'Web app',
+      previewUrl: '/preview/env-1/3000/',
+      startedAt: '2024-06-15T10:30:00.000Z',
+      state: 'completed',
+      type: 'preview',
+    }
+
+    const text = formatActivityLog([previewActivity], EXECUTION_ID)
+
+    expect(text).toContain('[Preview] Preview: Web app')
+    expect(text).toContain('Preview URL: /preview/env-1/3000/')
+  })
+
+  it('formats a publish activity without a preview line', () => {
+    const publishActivity: PublishActivity = {
+      collapsed: false,
+      description: 'Published changes',
+      detail: { title: 'Published changes' },
+      executionId: EXECUTION_ID,
       id: 'pub-1',
+      prNumber: 42,
+      prUrl: 'https://github.com/test/repo/pull/42',
       startedAt: '2024-06-15T10:30:00.000Z',
       state: 'completed',
       type: 'publish',
     }
 
-    const text = formatActivityLog([previewActivity], EXECUTION_ID)
+    const text = formatActivityLog([publishActivity], EXECUTION_ID)
 
-    expect(text).toContain('Preview URL: /preview/env-1/3000/')
+    expect(text).toContain('[Publish] Published changes')
+    expect(text).not.toContain('Preview URL:')
   })
 })
 

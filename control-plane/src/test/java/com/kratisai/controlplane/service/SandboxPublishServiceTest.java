@@ -121,7 +121,7 @@ class SandboxPublishServiceTest {
         SandboxExecution execution = execution();
         when(activityPersistenceService.recordActivity(
                         eq(EXEC_ID),
-                        eq(ActivityType.PUBLISH),
+                        eq(ActivityType.PREVIEW),
                         anyString(),
                         anyString(),
                         eq(ActivityStatus.COMPLETED),
@@ -136,7 +136,7 @@ class SandboxPublishServiceTest {
         verify(activityPersistenceService)
                 .recordActivity(
                         eq(EXEC_ID),
-                        eq(ActivityType.PUBLISH),
+                        eq(ActivityType.PREVIEW),
                         eq("Published preview 'Web app' on sandbox port 3000 — note"),
                         eq("preview:3000"),
                         eq(ActivityStatus.COMPLETED),

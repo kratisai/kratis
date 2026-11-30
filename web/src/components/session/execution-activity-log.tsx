@@ -7,12 +7,16 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   ExternalLink,
+  Files,
+  FileText,
   GitPullRequest,
   HelpCircle,
   Image as ImageIcon,
+  Images,
   ListTodo,
   Loader2,
   Maximize2,
+  MonitorPlay,
   ShieldCheck,
   Terminal,
   XCircle,
@@ -40,6 +44,7 @@ import type {
   HitlResolverKind,
   MessageActivity,
   PlanActivity,
+  PreviewActivity,
   PublishActivity,
   ThinkingActivity,
   ToolExecutionActivity,
@@ -48,17 +53,29 @@ import type {
 
 import { MarkdownMessage } from '@/components/chat/markdown-message'
 import { ActivityApproval } from '@/components/session/activities/activity-approval'
+import {
+  AccentChip,
+  AccentRule,
+  ACTIVITY_ACCENTS,
+  type ActivityAccent,
+} from '@/components/session/activities/activity-artifact-card'
 import { ActivityElicitation } from '@/components/session/activities/activity-elicitation'
+import {
+  AttachmentImageStrip,
+  AttachmentMarkdownList,
+  attachmentTitle,
+} from '@/components/session/activities/attachment-carousel'
+import { AttachmentDialog } from '@/components/session/activities/attachment-dialog'
 import { PlanEntriesList, planSummaryLabel } from '@/components/session/plan-entries'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog'
+  type ActivityRenderItem,
+  attachmentKindOf,
+  deriveAttachmentGroups,
+  isSafeActivityUrl,
+  previewTitle,
+} from '@/lib/activity-groups'
 import { markdownToText } from '@/lib/markdown-to-text'
 import { cn, isSafeHttpUrl } from '@/lib/utils'
 import { activityCommand, activityTitle, useActivityStore } from '@/store/activity-store'
@@ -75,6 +92,7 @@ interface ActivityItemProps {
 }
 
 interface ActivityItemShellProps {
+  accent?: ActivityAccent
   activity: Activity
   content?: ReactNode
   executionId: string
@@ -101,6 +119,7 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
   const logEndRef = useRef<HTMLDivElement>(null)
   const isNearBottomRef = useRef(true)
   const hasActivities = activities.length > 0
+  const renderItems = useMemo(() => deriveAttachmentGroups(activities), [activities])
 
   const hitlActivityId = useMemo(
     () =>
@@ -179,11 +198,17 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
             <span>Collapse all</span>
           </Button>
         </div>
-        {activities.map((activity) => (
-          <div data-activity-id={activity.id} key={activity.id}>
-            <ActivityItem activity={activity} executionId={executionId} />
-          </div>
-        ))}
+        {renderItems.map((item) =>
+          item.kind === 'attachment-group' ? (
+            <div data-activity-id={item.anchor.id} key={`group-${item.anchor.id}`}>
+              <AttachmentGroupItem executionId={executionId} group={item} />
+            </div>
+          ) : (
+            <div data-activity-id={item.activity.id} key={item.activity.id}>
+              <ActivityItem activity={item.activity} executionId={executionId} />
+            </div>
+          ),
+        )}
         <div ref={logEndRef} />
       </div>
     </RelativeNowContext.Provider>
@@ -232,6 +257,8 @@ const ActivityItem = memo(function ActivityItem({ activity, executionId }: Activ
       return <MessageActivityItem activity={activity} executionId={executionId} />
     case 'plan':
       return <PlanActivityItem activity={activity} executionId={executionId} />
+    case 'preview':
+      return <PreviewActivityItem activity={activity} executionId={executionId} />
     case 'publish':
       return <PublishActivityItem activity={activity} executionId={executionId} />
     case 'thinking':
@@ -253,6 +280,7 @@ interface ApprovalResolution {
 }
 
 function ActivityItemShell({
+  accent,
   activity,
   content,
   executionId,
@@ -262,6 +290,15 @@ function ActivityItemShell({
 }: ActivityItemShellProps) {
   const toggleCollapsed = useActivityStore((s) => s.toggleCollapsed)
   const collapsed = activity.collapsed
+
+  const tintedIcon =
+    accent === undefined ? (
+      icon
+    ) : (
+      <span className={cn('flex shrink-0 items-center', ACTIVITY_ACCENTS[accent].icon)}>
+        {icon}
+      </span>
+    )
 
   const chevron = collapsed ? (
     <ChevronRight className="text-muted-foreground h-3 w-3 shrink-0" />
@@ -285,6 +322,7 @@ function ActivityItemShell({
       <div
         aria-expanded={false}
         className="hover:bg-muted/50 flex w-full min-w-0 cursor-pointer items-center gap-2 rounded px-2 py-1 text-left text-sm select-text"
+        data-activity-accent={accent}
         onClick={toggle}
         onKeyDown={onKeyDown}
         role="button"
@@ -292,7 +330,7 @@ function ActivityItemShell({
         title={title}
       >
         {chevron}
-        {icon}
+        {tintedIcon}
         <span className="min-w-0 flex-1 truncate">{title}</span>
         {trailing}
       </div>
@@ -300,7 +338,11 @@ function ActivityItemShell({
   }
 
   return (
-    <div className="border-border/50 min-w-0 rounded border p-2">
+    <div
+      className="border-border/50 relative min-w-0 overflow-hidden rounded border p-2"
+      data-activity-accent={accent}
+    >
+      {accent === undefined ? null : <AccentRule accent={accent} />}
       <div
         aria-expanded
         className="flex w-full min-w-0 cursor-pointer items-center gap-2 text-left text-sm select-text"
@@ -310,7 +352,7 @@ function ActivityItemShell({
         tabIndex={0}
       >
         {chevron}
-        {icon}
+        {tintedIcon}
         <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
         {trailing}
       </div>
@@ -462,11 +504,11 @@ function approvalTitle(activity: CommandExecutionActivity | ToolExecutionActivit
 }
 
 /**
- * A published attachment (image or markdown) from the sandbox.
+ * A published attachment (image or markdown) from the sandbox. Single and grouped
+ * attachments share one card shell and one dialog; only the body differs.
  *
- * Images render as an inline thumbnail that expands to the full image in a dialog. Markdown
- * renders as a file row that expands to the rendered markdown. The view URL is served by the
- * control plane (capability URL), so a plain anchor works without an auth header.
+ * The view URL is served by the control plane (capability URL), so a plain anchor works
+ * without an auth header.
  */
 function AttachmentActivityItem({
   activity,
@@ -478,124 +520,87 @@ function AttachmentActivityItem({
   const attachment = activity.attachment ?? activity.detail?.attachment
   return (
     <ActivityItemShell
+      accent={attachmentKindOf(activity)}
       activity={activity}
       content={
         <div className="mt-1 space-y-1.5 pl-5 text-xs">
           <p className="text-muted-foreground">{activity.description}</p>
-          {attachment ? <AttachmentBody attachment={attachment} /> : null}
+          {attachment ? <SingleAttachmentBody attachment={attachment} /> : null}
         </div>
       }
       executionId={executionId}
-      icon={<ImageIcon className="h-3 w-3 shrink-0 text-blue-500" />}
+      icon={
+        attachment?.kind === 'markdown' ? (
+          <FileText className="h-3 w-3 shrink-0" />
+        ) : (
+          <ImageIcon className="h-3 w-3 shrink-0" />
+        )
+      }
       title={activityTitle(activity)}
       trailing={<ActivityTimestamp timestamp={activity.startedAt} />}
     />
   )
 }
 
-function AttachmentBody({ attachment }: { attachment: ActivityAttachment }) {
+/** Consecutive same-kind attachments: one card whose last member anchors the group. */
+function AttachmentGroupItem({
+  executionId,
+  group,
+}: {
+  executionId: string
+  group: Extract<ActivityRenderItem, { kind: 'attachment-group' }>
+}) {
+  const [index, setIndex] = useState(0)
   const [open, setOpen] = useState(false)
-  const [markdownBody, setMarkdownBody] = useState<null | string>(null)
-  const [isMaximized, setIsMaximized] = useState(false)
-  const isImage = attachment.kind === 'image'
-  const viewUrl = attachment.viewUrl
+  const attachments = group.items.flatMap((activity) => {
+    const attachment = activity.attachment ?? activity.detail?.attachment
+    return attachment ? [attachment] : []
+  })
+  const isImage = group.attachmentKind === 'image'
+  const first = attachments[0]
 
-  useEffect(() => {
-    if (!open || isImage || !viewUrl) return
-    let cancelled = false
-    fetch(viewUrl)
-      .then((response) => (response.ok ? response.text() : null))
-      .then((text) => {
-        if (!cancelled) setMarkdownBody(text)
-      })
-      .catch(() => {
-        if (!cancelled) setMarkdownBody(null)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [open, isImage, viewUrl])
-
-  useEffect(() => {
-    if (!open) setIsMaximized(false)
-  }, [open])
+  const openAt = (next: number) => {
+    setIndex(next)
+    setOpen(true)
+  }
 
   return (
-    <Dialog onOpenChange={setOpen} open={open}>
-      {isImage && viewUrl ? (
-        <DialogTrigger asChild>
-          <button
-            aria-label={`Open image: ${attachment.title}`}
-            className="border-border hover:border-primary/50 group relative block cursor-pointer overflow-hidden rounded border text-left"
-            type="button"
-          >
-            <img
-              alt={attachment.title}
-              className="max-h-40 w-full object-cover"
-              loading="lazy"
-              src={viewUrl}
-            />
-            <span className="bg-background/80 text-muted-foreground absolute top-1 right-1 rounded p-1 opacity-0 shadow-sm transition-opacity group-hover:opacity-100">
-              <Maximize2 className="h-3 w-3" />
-            </span>
-          </button>
-        </DialogTrigger>
-      ) : (
-        <DialogTrigger asChild>
-          <Button size="sm" type="button" variant="outline">
-            {attachment.title}
-          </Button>
-        </DialogTrigger>
-      )}
-      {isImage && viewUrl ? (
-        <DialogContent className="flex h-[95dvh] max-h-[95dvh] w-[95vw] max-w-[95vw] flex-col gap-2 overflow-hidden p-4 sm:max-w-[95vw]">
-          <DialogHeader>
-            <DialogTitle className="truncate pr-8 text-left">{attachment.title}</DialogTitle>
-          </DialogHeader>
-          <div className="flex min-h-0 flex-1 overflow-auto rounded bg-black/40">
-            <button
-              aria-label={isMaximized ? 'Fit image to screen' : 'Maximize image'}
-              className={cn(
-                'm-auto block rounded focus-visible:ring-2 focus-visible:outline-none',
-                isMaximized ? 'cursor-zoom-out' : 'cursor-zoom-in',
-              )}
-              onClick={() => setIsMaximized((value) => !value)}
-              type="button"
-            >
-              <img
-                alt={attachment.title}
-                className={cn(
-                  'rounded object-contain',
-                  isMaximized
-                    ? 'h-[calc(95dvh-10rem)] w-[calc(95vw-3rem)]'
-                    : 'max-h-[calc(95dvh-10rem)] max-w-[calc(95vw-3rem)]',
-                )}
-                data-maximized={isMaximized}
-                src={viewUrl}
-              />
-            </button>
-          </div>
-          <p className="text-muted-foreground text-center text-xs">
-            {isMaximized
-              ? 'Click the image to fit it to the screen'
-              : 'Click the image to maximize it'}
-          </p>
-        </DialogContent>
-      ) : (
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>{attachment.title}</DialogTitle>
-          </DialogHeader>
-          {markdownBody ? (
-            <div className="text-foreground max-h-[70vh] overflow-y-auto text-sm">
-              <MarkdownMessage content={markdownBody} />
-            </div>
+    <ActivityItemShell
+      accent={group.attachmentKind}
+      activity={group.anchor}
+      content={
+        <div className="mt-1 space-y-1.5 pl-5 text-xs">
+          {isImage ? (
+            <AttachmentImageStrip items={attachments} onOpen={openAt} />
           ) : (
-            <p className="text-muted-foreground">Could not load attachment content.</p>
+            <AttachmentMarkdownList items={attachments} onOpen={openAt} />
           )}
-        </DialogContent>
-      )}
-    </Dialog>
+          <AttachmentDialog
+            index={index}
+            items={attachments}
+            onIndexChange={setIndex}
+            onOpenChange={setOpen}
+            open={open}
+          />
+        </div>
+      }
+      executionId={executionId}
+      icon={
+        isImage && first.viewUrl ? (
+          <img alt="" className="h-6 w-6 rounded object-cover" loading="lazy" src={first.viewUrl} />
+        ) : isImage ? (
+          <Images className="h-3 w-3 shrink-0" />
+        ) : (
+          <Files className="h-3 w-3 shrink-0" />
+        )
+      }
+      title={isImage ? 'Published images' : 'Published markdown files'}
+      trailing={
+        <AccentChip accent={group.attachmentKind}>
+          {`${attachments.length} ${isImage ? 'images' : 'files'}`}
+        </AccentChip>
+      }
+    />
   )
 }
 
@@ -815,6 +820,57 @@ function PlanActivityItem({
   )
 }
 
+function PreviewActivityItem({
+  activity,
+  executionId,
+}: {
+  activity: PreviewActivity
+  executionId: string
+}) {
+  const url = activity.previewUrl
+  return (
+    <ActivityItemShell
+      accent="preview"
+      activity={activity}
+      content={
+        <div className="mt-1 space-y-1.5 pl-5 text-xs">
+          <p className="text-muted-foreground">{activity.description}</p>
+          <div className="border-border/60 overflow-hidden rounded border">
+            <div className="bg-muted/60 flex h-16 flex-col">
+              <div className="flex min-w-0 items-center gap-1.5 px-2 py-1.5">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500/40" />
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500/40" />
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500/40" />
+                <span className="bg-background/70 text-muted-foreground ml-1 min-w-0 flex-1 truncate rounded px-1.5 py-0.5 font-mono text-[10px]">
+                  {url ?? 'No preview URL'}
+                </span>
+              </div>
+              <div className="flex-1 bg-gradient-to-br from-violet-500/10 via-transparent to-sky-500/10" />
+            </div>
+          </div>
+          {isSafeActivityUrl(url) && url ? (
+            <div>
+              <a
+                className="inline-flex items-center gap-1 font-medium text-violet-600 hover:underline dark:text-violet-400"
+                href={url}
+                rel="noreferrer"
+                target="_blank"
+              >
+                <span>Open preview</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          ) : null}
+        </div>
+      }
+      executionId={executionId}
+      icon={<MonitorPlay className="h-3 w-3 shrink-0" />}
+      title={previewTitle(activity)}
+      trailing={<ActivityTimestamp timestamp={activity.startedAt} />}
+    />
+  )
+}
+
 function PublishActivityItem({
   activity,
   executionId,
@@ -824,6 +880,7 @@ function PublishActivityItem({
 }) {
   return (
     <ActivityItemShell
+      accent="publish"
       activity={activity}
       content={
         <div className="mt-1 space-y-1.5 pl-5 text-xs">
@@ -878,10 +935,55 @@ function PublishActivityItem({
         </div>
       }
       executionId={executionId}
-      icon={<GitPullRequest className="h-3 w-3 shrink-0 text-green-500" />}
+      icon={<GitPullRequest className="h-3 w-3 shrink-0" />}
       title={activityTitle(activity)}
       trailing={<ActivityTimestamp timestamp={activity.startedAt} />}
     />
+  )
+}
+
+function SingleAttachmentBody({ attachment }: { attachment: ActivityAttachment }) {
+  const [open, setOpen] = useState(false)
+  const title = attachmentTitle(attachment)
+
+  return (
+    <>
+      {attachment.kind === 'image' && attachment.viewUrl ? (
+        <button
+          aria-label={`Open image: ${title}`}
+          className="border-border hover:border-primary/50 group relative block cursor-pointer overflow-hidden rounded border text-left"
+          onClick={() => setOpen(true)}
+          type="button"
+        >
+          <img
+            alt={title}
+            className="max-h-40 w-full object-cover"
+            loading="lazy"
+            src={attachment.viewUrl}
+          />
+          <span className="bg-background/80 text-muted-foreground absolute top-1 right-1 rounded p-1 opacity-0 shadow-sm transition-opacity group-hover:opacity-100">
+            <Maximize2 className="h-3 w-3" />
+          </span>
+        </button>
+      ) : (
+        <Button
+          aria-label={`Open file: ${title}`}
+          onClick={() => setOpen(true)}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {title}
+        </Button>
+      )}
+      <AttachmentDialog
+        index={0}
+        items={[attachment]}
+        onIndexChange={() => {}}
+        onOpenChange={setOpen}
+        open={open}
+      />
+    </>
   )
 }
 

@@ -1,0 +1,13 @@
+{
+  "type": "execution_activity",
+  "executionId": "00000000-0000-0000-0000-000000000006",
+  "activityType": "PREVIEW",
+  "description": "Published preview: Web app",
+  "actionId": "preview:3000",
+  "status": "completed",
+  "createdAt": "2026-10-20T17:32:12.672Z",
+  "detail": {
+    "previewUrl": "/preview/00000000-0000-0000-0000-000000000006/3000/",
+    "previewLabel": "Web app"
+  }
+}

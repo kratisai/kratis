@@ -171,7 +171,7 @@ public sealed interface EnvironmentConnectorResult {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record GitChangeSetFile(
             @JsonProperty("path") String path,
-            @JsonProperty("status") String status,
+            @JsonProperty("status") GitDiffStatus status,
             @JsonProperty("additions") int additions,
             @JsonProperty("deletions") int deletions) {
         public GitChangeSetFile {

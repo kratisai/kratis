@@ -12,6 +12,7 @@ import type {
   ErrorActivity,
   MessageActivity,
   PlanActivity,
+  PreviewActivity,
   PublishActivity,
   ThinkingActivity,
   ToolExecutionActivity,
@@ -24,6 +25,7 @@ import type {
   WireActivityStatus,
 } from '@/types/websocket-types'
 
+import { previewTitle } from '@/lib/activity-groups'
 import { useAuthStore } from '@/store/auth-store'
 
 let activityIdCounter = 0
@@ -84,6 +86,8 @@ export function activityTitle(activity: Activity): string {
       return activity.role === 'user' ? 'User' : 'Agent'
     case 'plan':
       return 'Plan'
+    case 'preview':
+      return previewTitle(activity)
     case 'publish':
       return activity.detail?.title ?? 'Published changes'
     case 'thinking':
@@ -122,8 +126,8 @@ function appendActivity(existing: Activity[], activity: Activity): Activity[] {
   const next = [...existing]
   const last = next.at(-1)
   // A superseded terminal activity collapses once the next one arrives. Plan
-  // activities stay open so the current checklist remains visible.
-  if (last && isTerminalState(last.state) && !last.collapsed && last.type !== 'plan') {
+  // and preview rows stay open as reference material.
+  if (last && isTerminalState(last.state) && !last.collapsed && !staysExpanded(last)) {
     next[next.length - 1] = { ...last, collapsed: true }
   }
   next.push(activity)
@@ -248,6 +252,10 @@ function nextActivityState(
     return 'pending_approval'
   }
   return next
+}
+
+function staysExpanded(activity: Activity): boolean {
+  return activity.type === 'plan' || activity.type === 'preview'
 }
 
 function toolRecordFrom(current: ToolRecord): ToolExecutionActivity {
@@ -689,6 +697,38 @@ export const useActivityStore = create<ExecutionActivityState>((set) => ({
           startedAt: idx >= 0 ? existing[idx].startedAt : result.createdAt,
           state: 'completed',
           type: 'publish',
+        }
+        const updated =
+          idx >= 0
+            ? existing.map((a, i) => (i === idx ? activity : a))
+            : appendActivity(existing, activity)
+        return {
+          activitiesByExecution: {
+            ...state.activitiesByExecution,
+            [executionId]: updated,
+          },
+        }
+      })
+    } else if (activityType === 'PREVIEW') {
+      set((state) => {
+        const existing = state.activitiesByExecution[executionId] ?? []
+        const previewActionId = actionId ?? `preview-${nextActivityId()}`
+        const idx = existing.findIndex(
+          (a) => a.type === 'preview' && a.actionId === previewActionId,
+        )
+        const activity: PreviewActivity = {
+          actionId: previewActionId,
+          collapsed: false,
+          description,
+          detail,
+          endedAt: idx >= 0 ? (existing[idx].endedAt ?? result.createdAt) : result.createdAt,
+          executionId,
+          id: idx >= 0 ? existing[idx].id : nextActivityId(),
+          previewLabel: detail?.previewLabel,
+          previewUrl: detail?.previewUrl,
+          startedAt: idx >= 0 ? existing[idx].startedAt : result.createdAt,
+          state: 'completed',
+          type: 'preview',
         }
         const updated =
           idx >= 0

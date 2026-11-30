@@ -2,7 +2,7 @@ package com.kratisai.controlplane.api.wsdto;
 
 import com.fasterxml.jackson.annotation.JsonValue;
 
-/** Wire values for env.activity activityType. */
+/** Wire values for the client execution_activity activityType. */
 public enum ActivityType {
     THINKING("THINKING"),
     RESEARCH("RESEARCH"),
@@ -15,7 +15,8 @@ public enum ActivityType {
     ERROR("ERROR"),
     WARNING("WARNING"),
     PUBLISH("PUBLISH"),
-    ATTACHMENT("ATTACHMENT");
+    ATTACHMENT("ATTACHMENT"),
+    PREVIEW("PREVIEW");
 
     private final String value;
 

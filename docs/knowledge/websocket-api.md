@@ -17,6 +17,13 @@ TypeScript implementations extract from and conform to it, and any deviation fai
 build (`ProtocolConformanceTest`, `protocol_conformance_test.go`,
 `protocol-conformance.test.ts`). Do not hand-copy a method or payload shape into a doc.
 
+**Closed-set gate.** Every `enum` in every protocol schema must list exactly the members of
+the code closed set that owns that wire position, at any nesting depth — the walkers in all
+three suites compare member sets, not just shapes, and each suite carries a negative
+self-test proving the gate can fail. The environment `activityType` set is deliberately a
+strict subset of the client set: CP-originated types (`END_TURN`, `PUBLISH`, `ATTACHMENT`,
+`PREVIEW`) never travel through `env.activity`, because the control plane mints their URLs.
+
 ## High-level conventions
 
 These are the only invariants a reader needs here; the protocol and code enforce the

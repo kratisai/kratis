@@ -33,27 +33,8 @@ type JsonRpcError struct {
 // ActivityType aliases the acp package's closed set of env.activity activityType values.
 type ActivityType = acp.ActivityType
 
-const (
-	ActivityThinking    ActivityType = "THINKING"
-	ActivityResearch    ActivityType = "RESEARCH"
-	ActivityEdited      ActivityType = "EDITED"
-	ActivityCommand     ActivityType = "COMMAND"
-	ActivityMessage     ActivityType = "MESSAGE"
-	ActivityElicitation ActivityType = "ELICITATION"
-	ActivityPlan        ActivityType = "PLAN"
-	ActivityTypeWarning ActivityType = "WARNING"
-)
-
-// ActivityStatus is the closed set of env.activity status values, mirroring
-// the ACP ToolCallStatus lifecycle (pending → in_progress → completed | failed).
-type ActivityStatus string
-
-const (
-	ActivityPending    ActivityStatus = "pending"
-	ActivityInProgress ActivityStatus = "in_progress"
-	ActivityCompleted  ActivityStatus = "completed"
-	ActivityFailed     ActivityStatus = "failed"
-)
+// ActivityStatus aliases the acp package's closed set of env.activity status values.
+type ActivityStatus = acp.ActivityStatus
 
 // StopReason is the closed set of ACP session/prompt stop reasons.
 type StopReason string
@@ -214,10 +195,20 @@ type ExecResult struct {
 
 // PermissionOption is one selectable option offered to the user for a HITL
 // approval request.
+// ApprovalOptionKind is the closed set of ACP PermissionOptionKind values.
+type ApprovalOptionKind string
+
+const (
+	ApprovalAllowOnce    ApprovalOptionKind = "allow_once"
+	ApprovalAllowAlways  ApprovalOptionKind = "allow_always"
+	ApprovalRejectOnce   ApprovalOptionKind = "reject_once"
+	ApprovalRejectAlways ApprovalOptionKind = "reject_always"
+)
+
 type PermissionOption struct {
-	OptionID string `json:"optionId"`
-	Name     string `json:"name"`
-	Kind     string `json:"kind"`
+	OptionID string             `json:"optionId"`
+	Name     string             `json:"name"`
+	Kind     ApprovalOptionKind `json:"kind"`
 }
 
 // HitlKind discriminates a HITL request: a command/tool approval or a
@@ -632,33 +623,6 @@ type ActivityParams struct {
 	Status       ActivityStatus `json:"status"`
 	Detail       ActivityDetail `json:"detail"`
 }
-
-// ActivityKind is the closed set of ACP ToolKind values.
-type ActivityKind string
-
-const (
-	KindRead       ActivityKind = "read"
-	KindEdit       ActivityKind = "edit"
-	KindWrite      ActivityKind = "write"
-	KindDelete     ActivityKind = "delete"
-	KindMove       ActivityKind = "move"
-	KindSearch     ActivityKind = "search"
-	KindExecute    ActivityKind = "execute"
-	KindThink      ActivityKind = "think"
-	KindFetch      ActivityKind = "fetch"
-	KindSwitchMode ActivityKind = "switch_mode"
-	KindOther      ActivityKind = "other"
-)
-
-// ApprovalOptionKind is the closed set of ACP PermissionOptionKind values.
-type ApprovalOptionKind string
-
-const (
-	ApprovalAllowOnce    ApprovalOptionKind = "allow_once"
-	ApprovalAllowAlways  ApprovalOptionKind = "allow_always"
-	ApprovalRejectOnce   ApprovalOptionKind = "reject_once"
-	ApprovalRejectAlways ApprovalOptionKind = "reject_always"
-)
 
 // ActivityDetail is the structured detail of an activity event, aliasing acp.ActivityDetail.
 type ActivityDetail = acp.ActivityDetail

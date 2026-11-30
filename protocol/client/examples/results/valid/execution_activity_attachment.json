@@ -1,0 +1,18 @@
+{
+  "type": "execution_activity",
+  "executionId": "00000000-0000-0000-0000-000000000006",
+  "activityType": "ATTACHMENT",
+  "description": "Attached image: chart.png",
+  "actionId": "attachment:chart-001",
+  "status": "completed",
+  "createdAt": "2026-10-20T17:32:12.672Z",
+  "detail": {
+    "attachment": {
+      "id": "chart-001",
+      "kind": "image",
+      "title": "chart.png",
+      "contentType": "image/png",
+      "viewUrl": "/api/v1/attachments/chart-001/content"
+    }
+  }
+}

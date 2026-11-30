@@ -36,10 +36,10 @@ properties:
             status:
               type: string
               enum:
-              - added
-              - modified
-              - deleted
-              - renamed
+              - "MODIFIED"
+              - "ADDED"
+              - "DELETED"
+              - "RENAMED"
             additions:
               type: integer
             deletions:

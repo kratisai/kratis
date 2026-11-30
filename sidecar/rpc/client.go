@@ -1533,7 +1533,7 @@ func (c *Client) requestHitl(req HitlActivityParams) (HitlActivityResult, error)
 func convertPermissionOptions(options []acp.PermissionOption) []PermissionOption {
 	out := make([]PermissionOption, 0, len(options))
 	for _, opt := range options {
-		out = append(out, PermissionOption{OptionID: opt.OptionID, Name: opt.Name, Kind: opt.Kind})
+		out = append(out, PermissionOption{OptionID: opt.OptionID, Name: opt.Name, Kind: ApprovalOptionKind(opt.Kind)})
 	}
 	return out
 }

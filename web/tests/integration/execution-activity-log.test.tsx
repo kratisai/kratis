@@ -3,6 +3,7 @@ import { act } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ExecutionActivityLog } from '@/components/session/execution-activity-log'
+import { CLIENT_RESULTS } from '@/protocol/client-results'
 import { useActivityStore } from '@/store/activity-store'
 
 import { addFetchHandler, setupFetchMock } from '../support/test-fetch-mocks'
@@ -743,12 +744,12 @@ describe('Execution Activity Log', () => {
     expect(expanded).toHaveAttribute('data-maximized', 'false')
   })
 
-  it('renders an open preview link for a published preview', async () => {
+  it('renders a PREVIEW activity as a violet preview card, never as a publish', async () => {
     const ws = setupConnected()
     triggerMockExecutionActivity(
       ws,
       EXECUTION_ID,
-      'PUBLISH',
+      'PREVIEW',
       "Published preview 'Web app' on sandbox port 3000",
       'completed',
       'preview:3000',
@@ -757,7 +758,265 @@ describe('Execution Activity Log', () => {
 
     renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
 
-    const link = await screen.findByRole('link', { name: /Open preview/ })
+    expect(await screen.findByText('Preview: Web app')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: /Open preview/ })
     expect(link).toHaveAttribute('href', '/preview/env-1/3000/')
+    expect(document.querySelector('[data-activity-accent="preview"]')).not.toBeNull()
+    expect(screen.queryByText('Published changes')).not.toBeInTheDocument()
+    expect(screen.queryByText(/View Pull Request/)).not.toBeInTheDocument()
+  })
+
+  it('keeps a PR publish green with its pull request link', async () => {
+    const ws = setupConnected()
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'PUBLISH',
+      'Published changes',
+      'completed',
+      'publish:cs:1',
+      {
+        commitSha: 'abcdef1234567890',
+        headBranch: 'feature',
+        prNumber: 42,
+        prUrl: 'https://github.com/test/repo/pull/42',
+      },
+    )
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect((await screen.findAllByText('Published changes')).length).toBeGreaterThan(0)
+    const link = screen.getByRole('link', { name: /View Pull Request #42/ })
+    expect(link).toHaveAttribute('href', 'https://github.com/test/repo/pull/42')
+    expect(document.querySelector('[data-activity-accent="publish"]')).not.toBeNull()
+    expect(screen.queryByText(/Open preview/)).not.toBeInTheDocument()
+  })
+
+  it('renders an image attachment with the sky accent', async () => {
+    useActivityStore.getState().handleActivityEvent(
+      attachmentFrame('shot-1', 'image', 'Checkout screenshot'),
+    )
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByRole('button', { name: 'Open image: Checkout screenshot' }),
+    ).toBeInTheDocument()
+    expect(document.querySelector('[data-activity-accent="image"]')).not.toBeNull()
+  })
+
+  it('renders a markdown attachment with the amber accent and a file glyph', async () => {
+    useActivityStore
+      .getState()
+      .handleActivityEvent(attachmentFrame('notes-1', 'markdown', 'Release notes'))
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByRole('button', { name: 'Open file: Release notes' }),
+    ).toBeInTheDocument()
+    expect(document.querySelector('[data-activity-accent="markdown"]')).not.toBeNull()
+    expect(document.querySelector('[data-activity-accent="image"]')).toBeNull()
+  })
+
+  it('renders eight consecutive images as one carousel card', async () => {
+    const images = Array.from({ length: 8 }, (_, index) =>
+      attachmentFrame(`img-${index + 1}`, 'image', `Shot ${index + 1}`),
+    )
+    images.forEach((frame) => useActivityStore.getState().handleActivityEvent(frame))
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(await screen.findByText('Published images')).toBeInTheDocument()
+    expect(screen.getByText('8 images')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /^Open image \d+: / })).toHaveLength(8)
+    expect(screen.getByRole('button', { name: 'Previous image' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Next image' })).toBeInTheDocument()
+    expect(document.querySelectorAll('[data-activity-id]')).toHaveLength(1)
+    expect(screen.queryByText('Published changes')).not.toBeInTheDocument()
+  })
+
+  it('renders three consecutive markdown files as one file list card', async () => {
+    ;['notes-1', 'notes-2', 'notes-3'].forEach((id, index) =>
+      useActivityStore
+        .getState()
+        .handleActivityEvent(attachmentFrame(id, 'markdown', `Note ${index + 1}`)),
+    )
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(await screen.findByText('Published markdown files')).toBeInTheDocument()
+    expect(screen.getByText('3 files')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /^Open file \d+: / })).toHaveLength(3)
+  })
+
+  it('splits attachment runs at a kind change without merging other activities', async () => {
+    ;[
+      attachmentFrame('i1', 'image', 'Shot 1'),
+      attachmentFrame('i2', 'image', 'Shot 2'),
+      attachmentFrame('m1', 'markdown', 'Notes'),
+      attachmentFrame('i3', 'image', 'Shot 3'),
+      attachmentFrame('i4', 'image', 'Shot 4'),
+    ].forEach((frame) => useActivityStore.getState().handleActivityEvent(frame))
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(await screen.findAllByText('Published images')).toHaveLength(2)
+    expect(screen.getAllByText('2 images')).toHaveLength(2)
+    expect(screen.getByText('Notes')).toBeInTheDocument()
+    expect(document.querySelectorAll('[data-activity-id]')).toHaveLength(3)
+  })
+
+  it('does not wrap a lone attachment in a group card', async () => {
+    useActivityStore
+      .getState()
+      .handleActivityEvent(attachmentFrame('solo', 'image', 'Lone screenshot'))
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByRole('button', { name: 'Open image: Lone screenshot' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/images$/)).not.toBeInTheDocument()
+  })
+
+  it('opens the shared image dialog at the clicked thumbnail index', async () => {
+    Array.from({ length: 8 }, (_, index) =>
+      attachmentFrame(`img-${index + 1}`, 'image', `Shot ${index + 1}`),
+    ).forEach((frame) => useActivityStore.getState().handleActivityEvent(frame))
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    await screen.findByText('Published images')
+    fireEvent.click(screen.getByRole('button', { name: 'Open image 3: Shot 3' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Shot 3')).toBeInTheDocument()
+    expect(within(dialog).getByText('Image 3 of 8')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next image' }))
+    expect(within(dialog).getByText('Image 4 of 8')).toBeInTheDocument()
+  })
+
+  it('keeps a PREVIEW row expanded while a PUBLISH row collapses once followed', async () => {
+    const ws = setupConnected()
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'PREVIEW',
+      "Published preview 'Web app' on sandbox port 3000",
+      'completed',
+      'preview:3000',
+      { previewLabel: 'Web app', previewUrl: '/preview/env-1/3000/' },
+    )
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'END_TURN',
+      'Agent turn complete',
+      'completed',
+      'turn:1',
+    )
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(await screen.findByText('Preview: Web app')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Open preview/ })).toBeInTheDocument()
+
+    act(() => {
+      useActivityStore.getState().handleActivityEvent({
+        actionId: 'publish:2',
+        activityType: 'PUBLISH',
+        createdAt: '2026-10-20T17:33:12.672Z',
+        description: 'Published changes',
+        detail: { prNumber: 7, prUrl: 'https://github.com/test/repo/pull/7' },
+        executionId: EXECUTION_ID,
+        status: 'completed',
+        type: 'execution_activity',
+      })
+      useActivityStore.getState().handleActivityEvent({
+        actionId: 'turn:2',
+        activityType: 'END_TURN',
+        createdAt: '2026-10-20T17:34:12.672Z',
+        description: 'Agent turn complete',
+        executionId: EXECUTION_ID,
+        status: 'completed',
+        type: 'execution_activity',
+      })
+    })
+
+    await waitFor(() => {
+      const publishHeader = screen.getByText('Published changes')
+      expect(publishHeader.closest('[aria-expanded="false"]')).not.toBeNull()
+    })
+    expect(screen.getByRole('link', { name: /Open preview/ })).toBeInTheDocument()
+  })
+
+  it('updates a re-published PREVIEW card in place by actionId', async () => {
+    const ws = setupConnected()
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'PREVIEW',
+      "Published preview 'Web app' on sandbox port 3000",
+      'completed',
+      'preview:3000',
+      { previewLabel: 'Web app', previewUrl: '/preview/env-1/3000/' },
+    )
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'PREVIEW',
+      "Published preview 'Web app v2' on sandbox port 3000",
+      'completed',
+      'preview:3000',
+      { previewLabel: 'Web app v2', previewUrl: '/preview/env-1/3000/' },
+    )
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(await screen.findByText('Preview: Web app v2')).toBeInTheDocument()
+    expect(screen.queryByText('Preview: Web app')).not.toBeInTheDocument()
+    expect(document.querySelectorAll('[data-activity-accent="preview"]')).toHaveLength(1)
+  })
+
+  it('parses attachment and preview frames through the client zod registry', () => {
+    const executionId = '00000000-0000-4000-8000-000000000001'
+    const attachment = CLIENT_RESULTS.execution_activity.parse({
+      ...attachmentFrame('shot-9', 'image', 'Parsed screenshot'),
+      executionId,
+    })
+    expect(attachment.activityType).toBe('ATTACHMENT')
+    const preview = CLIENT_RESULTS.execution_activity.parse({
+      actionId: 'preview:3000',
+      activityType: 'PREVIEW',
+      createdAt: '2026-10-20T17:32:12.672Z',
+      description: "Published preview 'Web app'",
+      detail: { previewLabel: 'Web app', previewUrl: '/preview/env-1/3000/' },
+      executionId,
+      status: 'completed',
+      type: 'execution_activity',
+    })
+    expect(preview.activityType).toBe('PREVIEW')
   })
 })
+
+function attachmentFrame(id: string, kind: 'image' | 'markdown', title: string) {
+  return {
+    actionId: `attachment:${id}`,
+    activityType: 'ATTACHMENT' as const,
+    createdAt: '2026-10-20T17:32:12.672Z',
+    description: `Published attachment ${title}`,
+    detail: {
+      attachment: {
+        contentType: kind === 'image' ? 'image/png' : 'text/markdown',
+        id,
+        kind,
+        title,
+        viewUrl: `/attachments/env-1/${id}`,
+      },
+    },
+    executionId: EXECUTION_ID,
+    status: 'completed' as const,
+    type: 'execution_activity' as const,
+  }
+}

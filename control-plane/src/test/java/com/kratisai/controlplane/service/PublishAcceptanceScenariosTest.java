@@ -15,6 +15,7 @@ import com.kratisai.controlplane.api.restdto.PublishPrRequestDto;
 import com.kratisai.controlplane.api.restdto.PullRequestResultDto;
 import com.kratisai.controlplane.api.wsdto.EnvironmentConnectorResult;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
+import com.kratisai.controlplane.api.wsdto.GitDiffStatus;
 import com.kratisai.controlplane.git.credential.GitAuthMaterial;
 import com.kratisai.controlplane.git.provider.CreatePullRequestCommand;
 import com.kratisai.controlplane.git.provider.ProviderUnavailableException;
@@ -225,7 +226,8 @@ class PublishAcceptanceScenariosTest {
                 new EnvironmentConnectorResult.GitChangeSetStats(
                         25,
                         3,
-                        List.of(new EnvironmentConnectorResult.GitChangeSetFile("src/Main.java", "modified", 25, 3)),
+                        List.of(new EnvironmentConnectorResult.GitChangeSetFile(
+                                "src/Main.java", GitDiffStatus.MODIFIED, 25, 3)),
                         "digest-cs1"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))

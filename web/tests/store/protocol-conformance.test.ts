@@ -14,6 +14,7 @@ const PROTOCOL_DIR = resolve(PROJECT_ROOT, '../protocol')
 
 interface JsonSchema {
   additionalProperties?: boolean
+  const?: unknown
   enum?: unknown[]
   items?: JsonSchema
   properties?: Record<string, JsonSchema>
@@ -47,22 +48,37 @@ function compareToJsonSchema(
     const fieldSchema = zodSchema instanceof z.ZodObject ? zodSchema.shape[field] : zodSchema
     const isOptional = isZodOptional(fieldSchema)
     if (required.has(field)) {
-      expect(isOptional).toBe(false)
+      expect(isOptional, `Method ${methodName}: required field "${field}" must not be optional`).toBe(
+        false,
+      )
     }
   }
 
   for (const [property, propertySchema] of Object.entries(jsonSchema.properties ?? {})) {
-    if (propertySchema.enum && propertySchema.enum.length > 0) {
-      const fieldSchema =
-        zodSchema instanceof z.ZodObject
-          ? (zodSchema.shape as Record<string, z.ZodType<unknown>>)[property]
-          : zodSchema
+    const fieldSchema =
+      zodSchema instanceof z.ZodObject
+        ? (zodSchema.shape as Record<string, z.ZodType<unknown>>)[property]
+        : zodSchema
+
+    const isConstPin = propertySchema.const !== undefined
+    if (propertySchema.enum && propertySchema.enum.length > 0 && !isConstPin) {
       // A schema enum must be backed by z.enum([...]) — not z.string() — so that
       // the closed set is enforced at the type level, not just as a documentation hint.
       expect(
         zodSchemaType(fieldSchema),
         `Method ${methodName}: schema enum field "${property}" must use z.enum(), not z.string()`,
       ).toBe('enum')
+      const schemaMembers = propertySchema.enum.map(String).sort()
+      const codeMembers = zodEnumOptions(fieldSchema).sort()
+      expect(
+        codeMembers,
+        `Method ${methodName}: schema enum field "${property}" must list exactly the z.enum() members`,
+      ).toEqual(schemaMembers)
+    }
+
+    const nested = nestedZodObject(fieldSchema, propertySchema)
+    if (nested) {
+      compareToJsonSchema(`${methodName}.${property}`, nested.schema, nested.jsonSchema)
     }
   }
 }
@@ -82,6 +98,28 @@ function loadSchemaFromRef($ref: string, baseDir: string): JsonSchema {
   }
   const path = resolve(baseDir, $ref)
   return readYaml<JsonSchema>(path)
+}
+
+// Recurses into object properties and arrays of objects so nested closed sets
+// are checked too, not just top-level field names.
+function nestedZodObject(
+  fieldSchema: z.ZodType<unknown>,
+  propertySchema: JsonSchema,
+): undefined | { jsonSchema: JsonSchema; schema: z.ZodType<unknown> } {
+  let schema = unwrapZodOptional(fieldSchema)
+  let jsonSchema = propertySchema
+  if (jsonSchema.type === 'array' && jsonSchema.items) {
+    const element = zodArrayElement(schema)
+    if (!element) {
+      return undefined
+    }
+    schema = unwrapZodOptional(element)
+    jsonSchema = jsonSchema.items
+  }
+  if (!jsonSchema.properties || zodSchemaType(schema) !== 'object') {
+    return undefined
+  }
+  return { jsonSchema, schema }
 }
 
 function readJson<T>(path: string): T {
@@ -108,6 +146,25 @@ function resolveProtocolDir(protocolName: 'client' | 'environment'): string {
 function unwrapZodOptional(schema: z.ZodType<unknown>): z.ZodType<unknown> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return isZodOptional(schema) ? (schema as any).unwrap() : schema
+}
+
+function zodArrayElement(schema: z.ZodType<unknown>): undefined | z.ZodType<unknown> {
+  const def = getZodDef(schema)
+  if (def.typeName !== 'ZodArray') {
+    return undefined
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return (def as any).type as undefined | z.ZodType<unknown>
+}
+
+function zodEnumOptions(schema: z.ZodType<unknown>): string[] {
+  const def = getZodDef(unwrapZodOptional(schema))
+  if (def.typeName !== 'ZodEnum') {
+    return []
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const values = (def as any).values ?? (def as any).options
+  return Array.isArray(values) ? values.map(String) : Object.keys(values ?? {})
 }
 
 function zodFieldNames(schema: z.ZodType<unknown>): string[] {
@@ -254,6 +311,13 @@ describe('Client Result Protocol Conformance', () => {
     expect(Object.keys(CLIENT_RESULTS).sort()).toEqual(schemaTypes)
   })
 
+  it('every result schema matches the closed result registry', () => {
+    for (const type of Object.keys(CLIENT_RESULTS)) {
+      const schema = readYaml<JsonSchema>(join(resultsDir, `${type}.schema.yaml`))
+      compareToJsonSchema(type, (CLIENT_RESULTS as Record<string, z.ZodType<unknown>>)[type], schema)
+    }
+  })
+
   it('valid result fixtures parse through the closed result registry', () => {
     const validDir = join(protocolDir, 'examples', 'results', 'valid')
     const files = readdirSync(validDir).filter((name) => name.endsWith('.json'))
@@ -273,6 +337,36 @@ describe('Client Result Protocol Conformance', () => {
     }
 
     expect([...coveredTypes].sort()).toEqual(Object.keys(CLIENT_RESULTS).sort())
+  })
+
+  it('rejects a drifted enum before accepting a matching one', () => {
+    const zodSchema = z.object({ activityType: z.enum(['ATTACHMENT', 'PUBLISH']) })
+    const schema: JsonSchema = {
+      properties: {
+        activityType: { enum: ['ATTACHMENT', 'PUBLISH'], type: 'string' },
+      },
+      required: ['activityType'],
+      type: 'object',
+    }
+
+    expect(() => compareToJsonSchema('synthetic', zodSchema, schema)).not.toThrow()
+
+    const drifted = structuredClone(schema)
+    drifted.properties?.activityType.enum?.pop()
+    expect(() => compareToJsonSchema('synthetic', zodSchema, drifted)).toThrow(/activityType/)
+  })
+
+  it('rejects a nested property with no zod field', () => {
+    const zodSchema = z.object({ detail: z.object({ kind: z.string() }) })
+    const schema: JsonSchema = {
+      properties: {
+        detail: { properties: { whateverNotInZod: { type: 'string' } }, type: 'object' },
+      },
+      required: ['detail'],
+      type: 'object',
+    }
+
+    expect(() => compareToJsonSchema('synthetic', zodSchema, schema)).toThrow(/detail/)
   })
 
   it('invalid result fixtures are rejected by the closed result registry', () => {

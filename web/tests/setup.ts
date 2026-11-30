@@ -65,6 +65,18 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
   }
 }
 
+// embla-carousel (shadcn Carousel) observes its root; jsdom has no IntersectionObserver
+if (typeof globalThis.IntersectionObserver === 'undefined') {
+  globalThis.IntersectionObserver = class IntersectionObserver {
+    disconnect() {}
+    observe() {}
+    takeRecords() {
+      return []
+    }
+    unobserve() {}
+  } as unknown as typeof globalThis.IntersectionObserver
+}
+
 // Polyfill HTMLCanvasElement.prototype.getContext for libraries measuring text (e.g. @git-diff-view/react)
 const originalGetContext = HTMLCanvasElement.prototype.getContext
 HTMLCanvasElement.prototype.getContext = function (

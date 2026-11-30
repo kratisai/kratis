@@ -37,7 +37,7 @@ public record ActivityDetail(
     /** A published sandbox artifact (image or markdown) shown as an expandable thumbnail. */
     public record ActivityAttachment(
             @JsonProperty("id") String id,
-            @JsonProperty("kind") String kind,
+            @JsonProperty("kind") AttachmentKind kind,
             @JsonProperty("title") String title,
             @JsonProperty("contentType") String contentType,
             @JsonProperty("viewUrl") String viewUrl) {}

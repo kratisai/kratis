@@ -220,7 +220,7 @@ class SandboxExecutionPublishControllerTest {
                                 ArrayNode files = cs.putArray("files");
                                 ObjectNode file = files.addObject();
                                 file.put("path", "src/App.java");
-                                file.put("status", "modified");
+                                file.put("status", "MODIFIED");
                                 file.put("additions", 10);
                                 file.put("deletions", 2);
                                 environmentRpcClient.completeResponse(response);

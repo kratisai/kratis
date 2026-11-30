@@ -40,6 +40,7 @@ export type Activity =
   | ErrorActivity
   | MessageActivity
   | PlanActivity
+  | PreviewActivity
   | PublishActivity
   | ThinkingActivity
   | ToolExecutionActivity
@@ -55,6 +56,7 @@ export type ActivityType =
   | 'error'
   | 'message'
   | 'plan'
+  | 'preview'
   | 'publish'
   | 'thinking'
   | 'tool_execution'
@@ -129,6 +131,14 @@ export interface PlanActivity extends BaseActivity {
   detail?: ActivityDetail
   plan: PlanEntry[]
   type: 'plan'
+}
+
+export interface PreviewActivity extends BaseActivity {
+  description: string
+  detail?: ActivityDetail
+  previewLabel?: string
+  previewUrl?: string
+  type: 'preview'
 }
 
 export interface PublishActivity extends BaseActivity {
