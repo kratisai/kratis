@@ -2336,6 +2336,58 @@ describe('activity-store', () => {
       const activities = useActivityStore.getState().activitiesByExecution['exec-1']
       expect(activities[0]).toMatchObject({ collapsed: false, type: 'preview' })
     })
+
+    it('keeps a publish open when the next activity appends', () => {
+      const store = useActivityStore.getState()
+      store.handleActivityEvent(
+        activityResult({
+          actionId: 'publish:1',
+          activityType: 'PUBLISH',
+          description: 'Published changes',
+          detail: { prNumber: 7, prUrl: 'https://github.com/test/repo/pull/7' },
+          status: 'completed',
+        }),
+      )
+      store.handleActivityEvent(
+        activityResult({
+          actionId: 'turn:1',
+          activityType: 'END_TURN',
+          description: 'Agent turn complete',
+          status: 'completed',
+        }),
+      )
+
+      const activities = useActivityStore.getState().activitiesByExecution['exec-1']
+      expect(activities[0]).toMatchObject({ collapsed: false, type: 'publish' })
+    })
+
+    it('lets a manual close of a publish survive a repeated frame', () => {
+      const store = useActivityStore.getState()
+      store.handleActivityEvent(
+        activityResult({
+          actionId: 'publish:1',
+          activityType: 'PUBLISH',
+          description: 'Published changes',
+          status: 'completed',
+        }),
+      )
+      const publishId = useActivityStore.getState().activitiesByExecution['exec-1'][0].id
+
+      store.toggleCollapsed('exec-1', publishId)
+      expect(useActivityStore.getState().activitiesByExecution['exec-1'][0].collapsed).toBe(true)
+      store.handleActivityEvent(
+        activityResult({
+          actionId: 'publish:1',
+          activityType: 'PUBLISH',
+          description: 'Published changes',
+          status: 'completed',
+        }),
+      )
+      const activities = useActivityStore.getState().activitiesByExecution['exec-1']
+      expect(activities).toHaveLength(1)
+      expect(activities[0].id).toBe(publishId)
+      expect(activities[0].collapsed).toBe(true)
+    })
   })
 
   describe('PUBLISH activities', () => {

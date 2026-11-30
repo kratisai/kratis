@@ -967,7 +967,7 @@ describe('Execution Activity Log', () => {
     expect(within(dialog).getByText('Image 4 of 8')).toBeInTheDocument()
   })
 
-  it('keeps a PREVIEW row expanded while a PUBLISH row collapses once followed', async () => {
+  it('keeps PREVIEW and PUBLISH rows expanded once followed', async () => {
     const ws = setupConnected()
     triggerMockExecutionActivity(
       ws,
@@ -1015,9 +1015,11 @@ describe('Execution Activity Log', () => {
     })
 
     await waitFor(() => {
-      const publishHeader = screen.getByText('Published changes')
-      expect(publishHeader.closest('[aria-expanded="false"]')).not.toBeNull()
+      for (const publishText of screen.getAllByText('Published changes')) {
+        expect(publishText.closest('[aria-expanded="false"]')).toBeNull()
+      }
     })
+    expect(screen.getByRole('link', { name: /View Pull Request #7/ })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Open preview/ })).toBeInTheDocument()
   })
 
