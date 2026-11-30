@@ -28,6 +28,7 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -748,6 +749,103 @@ function ErrorActivityItem({
   )
 }
 
+function ExpandedUserMessageBubble({
+  activity,
+  expanded,
+  onCollapse,
+  onToggleExpanded,
+}: {
+  activity: MessageActivity
+  expanded: boolean
+  onCollapse: () => void
+  onToggleExpanded: () => void
+}) {
+  const [overflowing, setOverflowing] = useState(false)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const clampHeightRef = useRef(0)
+  const measureRef = useRef<() => void>(() => {})
+  const expandedRef = useRef(false)
+  const showToggle = overflowing || expanded
+  expandedRef.current = expanded
+
+  useLayoutEffect(() => {
+    const node = contentRef.current
+    if (!node) return
+    measureRef.current = () => {
+      const classes = ['line-clamp-3', 'max-h-[4.5em]', 'overflow-hidden']
+      if (expandedRef.current) {
+        node.classList.add(...classes)
+        void node.offsetHeight
+      }
+      const collapsedHeight = node.clientHeight
+      const contentHeight = node.scrollHeight
+      if (expandedRef.current) {
+        node.classList.remove(...classes)
+        void node.offsetHeight
+      }
+      clampHeightRef.current = collapsedHeight
+      const overflows = contentHeight > collapsedHeight
+      setOverflowing((current) => (current === overflows ? current : overflows))
+    }
+    measureRef.current()
+    const observer = new ResizeObserver(() => measureRef.current())
+    observer.observe(node.parentElement ?? node)
+    return () => observer.disconnect()
+  }, [activity.text])
+
+  return (
+    <div className="flex justify-end">
+      <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1">
+        <div className="border-primary/20 bg-primary/10 rounded-xl border px-3 py-2">
+          <div
+            aria-expanded={expanded}
+            aria-label={expanded ? 'Collapse preview' : 'Show expanded preview'}
+            className={cn(
+              'min-w-0 break-words select-text',
+              expanded
+                ? 'cursor-pointer overflow-x-auto'
+                : 'line-clamp-3 max-h-[4.5em] cursor-pointer overflow-hidden',
+            )}
+            data-testid="user-message-content"
+            onClick={() => {
+              if (!expanded && !isTextSelected()) onCollapse()
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && expanded) {
+                event.preventDefault()
+                onToggleExpanded()
+                return
+              }
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              if (!expanded) onCollapse()
+            }}
+            ref={contentRef}
+            role="button"
+            tabIndex={0}
+            title={activityTitle(activity)}
+          >
+            <MarkdownMessage content={activity.text} variant="activity" />
+          </div>
+        </div>
+        {showToggle && (
+          <Button
+            aria-expanded={expanded}
+            className="text-muted-foreground mt-1 h-auto px-1 py-0 text-xs"
+            onClick={onToggleExpanded}
+            size="sm"
+            variant="ghost"
+          >
+            {expanded ? 'Show less' : 'Show more'}
+            {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          </Button>
+        )}
+        <ActivityTimestamp timestamp={activity.startedAt} />
+      </div>
+    </div>
+  )
+}
+
 function hasApprovalResolution(
   activity: CommandExecutionActivity | ToolExecutionActivity,
 ): boolean {
@@ -776,19 +874,7 @@ function MessageActivityItem({
     )
   }
 
-  return (
-    <ActivityItemShell
-      activity={activity}
-      content={
-        <div className="text-muted-foreground mt-1 pl-5 text-xs">
-          <MarkdownMessage content={activity.text} variant="activity" />
-        </div>
-      }
-      executionId={executionId}
-      icon={<span className="text-muted-foreground shrink-0 text-xs font-medium uppercase">•</span>}
-      title={activityTitle(activity)}
-    />
-  )
+  return <UserMessageBubble activity={activity} executionId={executionId} />
 }
 
 function PlanActivityItem({
@@ -1086,6 +1172,56 @@ function ToolExecutionActivityItem({
       executionId={executionId}
       icon={statusIcon(activity)}
       title={hasApprovalResolution(activity) ? approvalTitle(activity) : activityTitle(activity)}
+    />
+  )
+}
+
+/**
+ * A user steering message rendered as a right-aligned bubble. Collapsed rows
+ * keep the shared activity shell so "Collapse all"/"Expand all" and keyboard
+ * toggling work like every other activity.
+ */
+function UserMessageBubble({
+  activity,
+  executionId,
+}: {
+  activity: MessageActivity
+  executionId: string
+}) {
+  const toggleCollapsed = useActivityStore((state) => state.toggleCollapsed)
+  const [expanded, setExpanded] = useState(false)
+
+  useEffect(() => {
+    if (activity.collapsed) setExpanded(false)
+  }, [activity.collapsed])
+
+  if (activity.collapsed) {
+    return (
+      <ActivityItemShell
+        activity={activity}
+        executionId={executionId}
+        icon={
+          <span className="text-muted-foreground shrink-0 text-xs font-medium uppercase">•</span>
+        }
+        title={activityTitle(activity)}
+      />
+    )
+  }
+
+  return (
+    <ActivityItemShell
+      activity={activity}
+      content={
+        <ExpandedUserMessageBubble
+          activity={activity}
+          expanded={expanded}
+          onCollapse={() => toggleCollapsed(executionId, activity.id)}
+          onToggleExpanded={() => setExpanded((value) => !value)}
+        />
+      }
+      executionId={executionId}
+      icon={<span className="text-muted-foreground shrink-0 text-xs font-medium uppercase">•</span>}
+      title={activityTitle(activity)}
     />
   )
 }

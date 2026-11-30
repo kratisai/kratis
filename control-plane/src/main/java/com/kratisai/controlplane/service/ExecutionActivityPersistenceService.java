@@ -14,6 +14,7 @@ import com.kratisai.controlplane.api.wsdto.HitlResolution;
 import com.kratisai.controlplane.api.wsdto.HitlResolver;
 import com.kratisai.controlplane.api.wsdto.HitlResponse;
 import com.kratisai.controlplane.api.wsdto.HitlState;
+import com.kratisai.controlplane.api.wsdto.MessageRole;
 import com.kratisai.controlplane.api.wsdto.StopReason;
 import com.kratisai.controlplane.model.AgentHarness;
 import com.kratisai.controlplane.model.SandboxExecution;
@@ -364,6 +365,21 @@ public class ExecutionActivityPersistenceService {
     public void onExecutionComplete(SandboxExecutionCompleteEvent event) {
         settleOpenActivities(event.executionId(), event.exitCode(), event.unexpectedProcessExit());
         cancelPendingActivities(event.executionId(), "Execution completed", HitlResolver.system());
+    }
+
+    @Transactional
+    public void recordSteeringUserMessage(UUID executionId, String text, String promptId) {
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        String actionId = "steer:" + promptId;
+        ActivityDetail detail = ActivityDetail.forMessage(actionId, MessageRole.USER.getValue());
+        SandboxExecutionActivity row =
+                recordActivity(executionId, ActivityType.MESSAGE, text, actionId, ActivityStatus.COMPLETED, detail);
+        executionRepository
+                .findById(executionId)
+                .map(execution -> execution.getChat().getTeam().getId())
+                .ifPresent(teamId -> publishActivity(teamId, row));
     }
 
     @Transactional
