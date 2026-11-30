@@ -673,7 +673,6 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
             @JsonProperty("createBranch") Boolean createBranch,
             @JsonProperty("expectedHeadSha") String expectedHeadSha,
             @JsonProperty("defaultBranch") String defaultBranch,
-            @JsonProperty("expectedDefaultSha") String expectedDefaultSha,
             @JsonProperty("expectedChangeSetDigest") String expectedChangeSetDigest,
             @JsonProperty("commitMessage") String commitMessage,
             @JsonProperty("force") Boolean force,
@@ -715,7 +714,8 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
     /** Observe origin and local git state for publish preview. */
     record GitObservePublish(
             @JsonProperty("executionId") String executionId,
-            @JsonProperty("headBranch") String headBranch)
+            @JsonProperty("headBranch") String headBranch,
+            @JsonProperty("targetBranch") String targetBranch)
             implements OutboundRequestPayload<EnvironmentConnectorResult.GitObservePublish> {
         public static final String METHOD = "env.git_observe_publish";
 
@@ -728,8 +728,7 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
     /** Rebase workspace history onto repository default branch. */
     record GitRebase(
             @JsonProperty("executionId") String executionId,
-            @JsonProperty("defaultBranch") String defaultBranch,
-            @JsonProperty("expectedDefaultSha") String expectedDefaultSha)
+            @JsonProperty("defaultBranch") String defaultBranch)
             implements OutboundRequestPayload<EnvironmentConnectorResult.GitRebase> {
         public static final String METHOD = "env.git_rebase";
 
@@ -740,7 +739,6 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
 
         public GitRebase {
             Objects.requireNonNull(defaultBranch, "defaultBranch is required");
-            Objects.requireNonNull(expectedDefaultSha, "expectedDefaultSha is required");
         }
     }
 }

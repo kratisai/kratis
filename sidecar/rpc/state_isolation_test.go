@@ -17,13 +17,12 @@ func TestStatePathsLiveUnderStateDir(t *testing.T) {
 	root := client.stateRoot()
 
 	paths := map[string]string{
-		"env file":           client.envFilePath(),
-		"acp session id":     client.acpSessionIDPath(),
-		"diff base branch":   client.diffBaseBranchPath(),
-		"execution base sha": client.executionBaseShaPath(),
-		"credential helper":  client.credentialHelperScript(),
-		"git config":         client.statePath("gitconfig"),
-		"terminal log":       client.terminalLogPath(),
+		"env file":          client.envFilePath(),
+		"acp session id":    client.acpSessionIDPath(),
+		"diff base branch":  client.diffBaseBranchPath(),
+		"credential helper": client.credentialHelperScript(),
+		"git config":        client.statePath("gitconfig"),
+		"terminal log":      client.terminalLogPath(),
 	}
 
 	for name, path := range paths {

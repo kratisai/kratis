@@ -334,8 +334,6 @@ func (c *Client) ExecuteCheckout(params CheckoutParams, _ interface{}) {
 	commitHash := strings.TrimSpace(string(commitHashBytes))
 	if err != nil {
 		commitHash = "unknown"
-	} else if commitHash != "" {
-		c.persistExecutionBaseSha(commitHash)
 	}
 
 	// Success!
@@ -1428,8 +1426,8 @@ func (c *Client) hasStagedChanges(workspace string, cmdEnv []string) bool {
 }
 
 // commitWithMessage commits the staged changes, ignoring the git "nothing to
-// commit" no-op. Errors are sent to the caller.
-func (c *Client) commitWithMessage(workspace string, cmdEnv []string, commitMessage string, reqID interface{}) {
+// commit" noise when the staging area matches HEAD.
+func (c *Client) commitWithMessage(workspace string, cmdEnv []string, commitMessage string, reqID interface{}) bool {
 	commitCmd := exec.Command("git", "commit", "-m", commitMessage) //nolint:gosec
 	commitCmd.Dir = workspace
 	commitCmd.Env = cmdEnv
@@ -1439,8 +1437,10 @@ func (c *Client) commitWithMessage(workspace string, cmdEnv []string, commitMess
 			if reqID != nil {
 				c.sendErrorResponse(reqID, -32000, "Failed to commit changes", string(out))
 			}
+			return false
 		}
 	}
+	return true
 }
 
 // rebaseOnto replays the current branch onto ref, skipping when ref is already

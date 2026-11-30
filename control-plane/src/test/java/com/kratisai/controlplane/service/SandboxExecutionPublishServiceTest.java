@@ -233,12 +233,11 @@ class SandboxExecutionPublishServiceTest {
                 .thenReturn(new EnvironmentConnectorResult.GitObservePublish(
                         "main",
                         "sha-main",
-                        "sha-main",
                         true,
                         0,
                         0,
                         false,
-                        "sha-head",
+                        false,
                         new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-empty")));
     }
 
@@ -248,12 +247,11 @@ class SandboxExecutionPublishServiceTest {
                 .thenReturn(new EnvironmentConnectorResult.GitObservePublish(
                         "main",
                         "sha-main",
-                        "sha-main",
                         true,
                         0,
                         1,
                         false,
-                        null,
+                        true,
                         new EnvironmentConnectorResult.GitChangeSetStats(
                                 15,
                                 3,
@@ -312,6 +310,20 @@ class SandboxExecutionPublishServiceTest {
     }
 
     @Test
+    void getPublishCapabilities_passesExecutionTargetBranchToObserve() throws Exception {
+        execution.setTargetBranch("release");
+        stubExecutionLookup();
+        stubWorkspaceObserve();
+
+        service.getPublishCapabilities(userId, chatId, executionId);
+
+        ArgumentCaptor<EnvironmentRpcPayload.GitObservePublish> observeCaptor =
+                ArgumentCaptor.forClass(EnvironmentRpcPayload.GitObservePublish.class);
+        verify(environmentRpcClient).request(eq(envId), observeCaptor.capture(), anyLong(), eq(TimeUnit.SECONDS));
+        assertThat(observeCaptor.getValue().targetBranch()).isEqualTo("release");
+    }
+
+    @Test
     void getPublishCapabilities_zeroChanges_returnsNoChangesSummary() throws Exception {
         stubExecutionLookup();
         RepoProvider repoProvider = mock(RepoProvider.class);
@@ -321,12 +333,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish emptyObs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 0,
                 false,
-                null,
+                false,
                 new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-empty"));
 
         when(environmentRpcClient.request(
@@ -352,12 +363,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 1,
                 false,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(15, 3, List.of(), "digest-single"));
 
         when(environmentRpcClient.request(
@@ -397,12 +407,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 2,
                 true,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(
                         20,
                         5,
@@ -447,12 +456,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 0,
                 true,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(
                         45,
                         12,
@@ -492,12 +500,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 0,
                 true,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(
                         45,
                         12,
@@ -530,12 +537,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 2,
                 false,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(
                         10,
                         2,
@@ -570,12 +576,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 1,
                 false,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(
                         10,
                         2,
@@ -604,12 +609,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs1 = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 0,
                 true,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(10, 5, List.of(), "d1"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -622,12 +626,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs2 = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 3,
                 true,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(12, 4, List.of(), "d2"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -673,12 +676,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 1,
                 false,
-                "sha-head",
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(5, 1, List.of(), "d"));
 
         when(environmentRpcClient.request(
@@ -745,12 +747,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 0,
                 false,
-                "sha-head",
+                false,
                 new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-empty"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -785,12 +786,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 0,
                 false,
-                "sha-head",
+                false,
                 new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-empty"));
 
         when(environmentRpcClient.request(
@@ -806,6 +806,37 @@ class SandboxExecutionPublishServiceTest {
     }
 
     @Test
+    void getPublishCapabilities_alreadyPushedWholeFeatureDiff_disablesPublishWhileShowingFiles() throws Exception {
+        stubExecutionLookup();
+        RepoProvider repoProvider = mock(RepoProvider.class);
+        when(repoProvider.supportsPullRequests()).thenReturn(true);
+        when(providerRegistry.getProvider(repository)).thenReturn(repoProvider);
+
+        EnvironmentConnectorResult.GitChangeSetFile featureFile =
+                new EnvironmentConnectorResult.GitChangeSetFile("src/Feature.java", GitDiffStatus.MODIFIED, 12, 3);
+        EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
+                "main",
+                "sha-main",
+                true,
+                0,
+                0,
+                false,
+                false,
+                new EnvironmentConnectorResult.GitChangeSetStats(12, 3, List.of(featureFile), "digest-feature"));
+
+        when(environmentRpcClient.request(
+                        eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
+                .thenReturn(obs);
+
+        PublishCapabilitiesDto result = service.getPublishCapabilities(userId, chatId, executionId);
+
+        assertThat(result.stats().hasChanges()).isFalse();
+        assertThat(result.stats().formattedSummary()).isEqualTo("There are no changes to publish");
+        assertThat(result.changeSet().files()).hasSize(1);
+        assertThat(result.changeSet().files().getFirst().path()).isEqualTo("src/Feature.java");
+    }
+
+    @Test
     void getPublishCapabilities_firstPublish_usesTargetBranchAsDiffBase() throws Exception {
         stubExecutionLookup();
         RepoProvider repoProvider = mock(RepoProvider.class);
@@ -815,12 +846,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 1,
                 false,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(5, 1, List.of(), "d"));
 
         when(environmentRpcClient.request(
@@ -1718,12 +1748,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 1,
                 false,
-                "sha777",
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest-republish"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -1867,12 +1896,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 1,
                 false,
-                "sha777",
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -2177,12 +2205,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 1,
                 false,
-                "sha777",
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest-merged-2"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -2256,12 +2283,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 1,
                 false,
-                "sha777",
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest-merged"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -2318,12 +2344,11 @@ class SandboxExecutionPublishServiceTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 1,
                 false,
-                "head-sha",
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(1, 0, List.of(), "digest-open"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))

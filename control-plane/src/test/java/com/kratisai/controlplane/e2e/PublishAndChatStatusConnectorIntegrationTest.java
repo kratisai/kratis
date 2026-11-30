@@ -3,6 +3,7 @@ package com.kratisai.controlplane.e2e;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.kratisai.controlplane.api.restdto.ChatDto;
+import com.kratisai.controlplane.api.restdto.PublishCapabilitiesDto;
 import com.kratisai.controlplane.api.restdto.PublishPrRequestDto;
 import com.kratisai.controlplane.api.restdto.PullRequestResultDto;
 import com.kratisai.controlplane.api.restdto.TopicStatus;
@@ -55,7 +56,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
@@ -79,7 +79,7 @@ class PublishAndChatStatusConnectorIntegrationTest {
     private static final String UPSTREAM_INIT_SCRIPT =
             "set -e; rm -rf /tmp/seed /tmp/up.git; git init -q -b main /tmp/seed;"
                     + " cd /tmp/seed; git config user.email a@b.c; git config user.name Seed;"
-                    + " echo base > README.md; git add .; git commit -qm base;"
+                    + " echo base > README.md; echo old > obsolete.md; git add .; git commit -qm base;"
                     + " git clone -q --bare /tmp/seed /tmp/up.git";
 
     @LocalServerPort
@@ -223,23 +223,9 @@ class PublishAndChatStatusConnectorIntegrationTest {
         TestTimingRegistry.instance().recordSubPhase("provisionAndConnect", System.nanoTime() - provStart);
 
         runOnConnector(UPSTREAM_INIT_SCRIPT, UUID.randomUUID().toString());
-        environmentRpcClient.send(
-                envId,
-                new EnvironmentRpcPayload.Checkout(
-                        "file:///tmp/up.git",
-                        "main",
-                        Map.of(),
-                        UUID.randomUUID().toString()));
-        Awaitility.await("checkout completes")
-                .atMost(Duration.ofSeconds(60))
-                .pollDelay(Duration.ZERO)
-                .until(() -> processExecutor
-                                .execute(
-                                        List.of("docker", "exec", runner, "test", "-f", "/kratis/diff_base_branch"),
-                                        null,
-                                        null)
-                                .exitCode()
-                        == 0);
+        runOnConnector(
+                "git clone -q file:///tmp/up.git /kratis/workspace && printf 'main\\n' > /kratis/diff_base_branch",
+                UUID.randomUUID().toString());
 
         // Create the execution after checkout settles so checkout_complete does not auto-launch
         // OpenCode against the dummy repository URL; the next env.exec sets currentExecutionID.
@@ -306,13 +292,51 @@ class PublishAndChatStatusConnectorIntegrationTest {
                 });
         assertThat(singleChat(teamId, userId).status()).isEqualTo(TopicStatus.MR_PUSHED);
 
+        // 3b. Upstream main advances (deleting obsolete.md); agent rebases locally onto origin/main.
+        //     getPublishCapabilities must report UP_TO_DATE with only the feature files (never
+        //     obsolete.md), and publishPullRequest must update PR #42 without un-rebasing.
+        runOnConnector(
+                "set -e; rm -rf /tmp/up-advance; git clone -q /tmp/up.git /tmp/up-advance;"
+                        + " cd /tmp/up-advance; git config user.email up@kratis.ai; git config user.name Upstream;"
+                        + " git rm -q obsolete.md; git commit -qm 'chore: remove obsolete.md';"
+                        + " git push -q origin main",
+                execId.toString());
+        runOnConnector("cd /kratis/workspace && git fetch origin && git rebase -q origin/main", execId.toString());
+        String advancedMainSha = dockerExec(runner, "git", "-C", "/kratis/workspace", "rev-parse", "origin/main");
+
+        PublishCapabilitiesDto rebasedCaps = publishService.getPublishCapabilities(userId, chat.getId(), execId);
+        assertThat(rebasedCaps.status()).isEqualTo(PublishCapabilitiesDto.PublishStatus.UP_TO_DATE);
+        assertThat(rebasedCaps.incomingCommits()).isZero();
+        assertThat(rebasedCaps.stats().hasChanges()).isTrue();
+        assertThat(rebasedCaps.changeSet().files())
+                .extracting(PublishCapabilitiesDto.ChangeSetFileDto::path)
+                .containsExactlyInAnyOrder("feature.txt", "followup.txt");
+
+        publishService.publishPullRequest(
+                userId,
+                chat.getId(),
+                execId,
+                new PublishPrRequestDto("feat/e2e-flow", "main", "Feature flow", "Body", false, true));
+        String publishedAfterRebase =
+                dockerExec(runner, "git", "--git-dir=/tmp/up.git", "rev-parse", "refs/heads/feat/e2e-flow");
+        assertThat(dockerExec(
+                        runner,
+                        "git",
+                        "-C",
+                        "/kratis/workspace",
+                        "merge-base",
+                        "--is-ancestor",
+                        advancedMainSha,
+                        publishedAfterRebase))
+                .isEmpty();
+
         // 4. Upstream rebase-merges PR #42 onto main (creating new SHAs so merge-base stays behind)
         //    and deletes the PR branch; PrStatusPoller records MERGED, sandbox fetches origin.
         runOnConnector(
                 "set -e; rm -rf /tmp/up-merge; git clone -q /tmp/up.git /tmp/up-merge;"
                         + " cd /tmp/up-merge; git config user.email merger@kratis.ai; git config user.name Merger;"
                         + " printf 'unrelated\\n' > unrelated.txt; git add unrelated.txt; git commit -qm 'chore: unrelated';"
-                        + " git cherry-pick origin/feat/e2e-flow~1 origin/feat/e2e-flow;"
+                        + " git cherry-pick origin/feat/e2e-flow;"
                         + " git push -q origin main;"
                         + " git push -q origin :feat/e2e-flow",
                 execId.toString());
@@ -325,7 +349,7 @@ class PublishAndChatStatusConnectorIntegrationTest {
         prStatusPoller.pollOpenPullRequests();
         assertThat(changeSetRepository
                         .findByExecutionIdOrderBySeqAsc(execId)
-                        .getFirst()
+                        .getLast()
                         .getPrStatus())
                 .isEqualTo(PublishedPrStatus.MERGED);
 

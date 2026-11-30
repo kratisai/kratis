@@ -217,12 +217,11 @@ class PublishAcceptanceScenariosTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 0,
                 true,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(
                         25,
                         3,
@@ -301,12 +300,11 @@ class PublishAcceptanceScenariosTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 1,
                 false,
-                "commit-1",
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest-cs2"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -355,12 +353,11 @@ class PublishAcceptanceScenariosTest {
         EnvironmentConnectorResult.GitObservePublish obsBehind = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main-v2",
-                "sha-main-v1",
                 false,
                 1,
                 1,
                 false,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(10, 0, List.of(), "digest-behind"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -387,12 +384,11 @@ class PublishAcceptanceScenariosTest {
         EnvironmentConnectorResult.GitObservePublish obsRebased = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main-v2",
-                "sha-main-v2",
                 true,
                 0,
                 1,
                 false,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(10, 0, List.of(), "digest-rebased"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -442,12 +438,11 @@ class PublishAcceptanceScenariosTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main-v2",
-                "sha-main-v2",
                 true,
                 0,
                 1,
                 false,
-                "commit-1",
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(8, 2, List.of(), "digest-merged-pr"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -486,12 +481,11 @@ class PublishAcceptanceScenariosTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main-v1",
-                "sha-main-v1",
                 true,
                 0,
                 1,
                 false,
-                "commit-1",
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(8, 2, List.of(), "digest-closed-pr"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -508,12 +502,11 @@ class PublishAcceptanceScenariosTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 3,
                 false,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(30, 5, List.of(), "digest-multi-commits"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -564,12 +557,11 @@ class PublishAcceptanceScenariosTest {
         EnvironmentConnectorResult.GitObservePublish obsInitial = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main-v1",
-                "sha-main-v1",
                 true,
                 0,
                 1,
                 false,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(10, 0, List.of(), "digest-v1"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -581,12 +573,11 @@ class PublishAcceptanceScenariosTest {
         EnvironmentConnectorResult.GitObservePublish obsMoved = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main-v2",
-                "sha-main-v1",
                 false,
                 1,
                 1,
                 false,
-                null,
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(10, 0, List.of(), "digest-v1"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -620,12 +611,11 @@ class PublishAcceptanceScenariosTest {
         EnvironmentConnectorResult.GitObservePublish obs = new EnvironmentConnectorResult.GitObservePublish(
                 "main",
                 "sha-main",
-                "sha-main",
                 true,
                 0,
                 1,
                 false,
-                "commit-1",
+                true,
                 new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest"));
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
