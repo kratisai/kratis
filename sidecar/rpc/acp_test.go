@@ -527,10 +527,10 @@ sleep 30
 	inFlightIdx := -1
 	steeringIdx := -1
 	for i, a := range acts {
-		if a.ActivityType == ActivityMessage && a.Description == "in-flight update before cancel" {
+		if a.ActivityType == acp.ActivityTypeMessage && a.Description == "in-flight update before cancel" {
 			inFlightIdx = i
 		}
-		if a.ActivityType == ActivityMessage && strings.HasPrefix(a.Description, "User provided steering guidance: ") && a.Detail.Role == "user" && a.Status == ActivityCompleted {
+		if a.ActivityType == acp.ActivityTypeMessage && strings.HasPrefix(a.Description, "User provided steering guidance: ") && a.Detail.Role == "user" && a.Status == acp.ActivityCompleted {
 			steeringIdx = i
 		}
 	}
@@ -1940,10 +1940,10 @@ sleep 30
 				mu.Lock()
 				activities = append(activities, p)
 				mu.Unlock()
-				if p.ActivityType == ActivityMessage {
+				if p.ActivityType == acp.ActivityTypeMessage {
 					gotActivityMessage.Store(true)
 				}
-				if p.ActivityType == ActivityResearch {
+				if p.ActivityType == acp.ActivityTypeResearch {
 					gotActivityResearch.Store(true)
 				}
 
@@ -3638,10 +3638,10 @@ sleep 10
 
 	var foundSteeringActivity bool
 	for _, a := range acts {
-		if a.ActivityType == ActivityMessage &&
+		if a.ActivityType == acp.ActivityTypeMessage &&
 			strings.HasPrefix(a.Description, "User provided steering guidance: ") &&
 			a.Detail.Role == "user" &&
-			a.Status == ActivityCompleted &&
+			a.Status == acp.ActivityCompleted &&
 			a.ExecutionID == "exec-steering-test-1" {
 			foundSteeringActivity = true
 			if !strings.HasPrefix(a.ActionID, "steering-") {

@@ -52,6 +52,8 @@ class WsDtoEnumTest {
         assertThat(ActivityType.fromString("end_turn")).isEqualTo(ActivityType.END_TURN);
         assertThat(ActivityType.PUBLISH.getValue()).isEqualTo("PUBLISH");
         assertThat(ActivityType.fromString("publish")).isEqualTo(ActivityType.PUBLISH);
+        assertThat(ActivityType.PREVIEW.getValue()).isEqualTo("PREVIEW");
+        assertThat(ActivityType.fromString("preview")).isEqualTo(ActivityType.PREVIEW);
         assertThatThrownBy(() -> ActivityType.fromString("unknown"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Unknown activity type");

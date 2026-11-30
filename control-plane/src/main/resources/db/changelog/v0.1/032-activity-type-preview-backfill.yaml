@@ -1,0 +1,28 @@
+databaseChangeLog:
+  - changeSet:
+      id: 032-01-activity-type-preview-backfill
+      author: kratis
+      comment: >-
+        Previews were persisted as PUBLISH rows carrying detail.previewUrl. Retype them so the
+        activity log labels them correctly and the client store routes them to the preview card.
+      preConditions:
+        - onFail: MARK_RAN
+        - onError: MARK_RAN
+        - tableExists:
+            tableName: sandbox_execution_activities
+      changes:
+        # The three JSON-null guards keep a PR publish that also carries a deploy preview as
+        # PUBLISH. `->` (not `->>`) makes an explicit JSON null behave like an absent key.
+        - sql:
+            dbms: postgresql
+            splitStatements: false
+            stripComments: true
+            sql: >
+              UPDATE sandbox_execution_activities
+              SET activity_type = 'PREVIEW'
+              WHERE activity_type = 'PUBLISH'
+                AND jsonb_typeof(detail) = 'object'
+                AND COALESCE(detail ->> 'previewUrl', '') <> ''
+                AND detail -> 'prUrl' IS NULL
+                AND detail -> 'prNumber' IS NULL
+                AND detail -> 'commitSha' IS NULL;

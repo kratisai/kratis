@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { Activity } from '@/types/execution-activity-types'
+import type { Activity, AttachmentActivity } from '@/types/execution-activity-types'
 
 import { ExecutionActivityLog } from '@/components/session/execution-activity-log'
 import { useActivityStore } from '@/store/activity-store'
@@ -978,4 +978,85 @@ describe('Execution Activity Log - Expanded/Collapsed States', () => {
     expect(await screen.findByRole('heading', { name: 'Code Review Feedback' })).toBeInTheDocument()
     expect(screen.getByText('branch').tagName).toBe('STRONG')
   })
+
+  it('keeps the attachment group expanded when a thumbnail is clicked', async () => {
+    const { user } = renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    seedActivities([
+      attachmentActivity('img-1', 'image', 'Shot 1'),
+      attachmentActivity('img-2', 'image', 'Shot 2'),
+    ])
+
+    const thumb = await screen.findByRole('button', { name: 'Open image 1: Shot 1' })
+    await user.click(thumb)
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toBeInTheDocument()
+    expect(screen.getByText('Published images').closest('[aria-expanded]')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+  })
+
+  it('folds and re-expands an attachment group through its header', async () => {
+    const { user } = renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    seedActivities([
+      attachmentActivity('img-1', 'image', 'Shot 1'),
+      attachmentActivity('img-2', 'image', 'Shot 2'),
+    ])
+
+    expect(await screen.findByRole('button', { name: 'Open image 2: Shot 2' })).toBeInTheDocument()
+
+    await user.click(screen.getByText('Published images'))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Open image 2: Shot 2' })).not.toBeInTheDocument()
+    })
+
+    await user.click(screen.getByText('Published images'))
+
+    expect(await screen.findByRole('button', { name: 'Open image 2: Shot 2' })).toBeInTheDocument()
+  })
+
+  it('folds attachment groups with "Collapse all" and restores them with "Expand all"', async () => {
+    const { user } = renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    seedActivities([
+      attachmentActivity('md-1', 'markdown', 'Notes 1'),
+      attachmentActivity('md-2', 'markdown', 'Notes 2'),
+    ])
+
+    expect(await screen.findByRole('button', { name: 'Open file 1: Notes 1' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Collapse all activities/i }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Open file 1: Notes 1' })).not.toBeInTheDocument()
+    })
+    expect(document.querySelector('[data-slot="card"]')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Expand all activities/i }))
+
+    expect(await screen.findByRole('button', { name: 'Open file 1: Notes 1' })).toBeInTheDocument()
+    expect(document.querySelector('[data-slot="card"]')).not.toBeInTheDocument()
+  })
 })
+
+function attachmentActivity(
+  id: string,
+  kind: 'image' | 'markdown',
+  title: string,
+): AttachmentActivity {
+  return {
+    actionId: `attachment:${id}`,
+    attachment: { id, kind, title, viewUrl: `/attachments/${id}` },
+    collapsed: false,
+    description: `Published ${title}`,
+    executionId: EXECUTION_ID,
+    id,
+    startedAt: '2024-06-15T10:30:00.000Z',
+    state: 'completed',
+    type: 'attachment',
+  }
+}

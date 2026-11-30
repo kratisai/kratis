@@ -15,6 +15,7 @@ import com.kratisai.controlplane.api.wsdto.ActivityStatus;
 import com.kratisai.controlplane.api.wsdto.ActivityType;
 import com.kratisai.controlplane.api.wsdto.EnvironmentConnectorResult;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
+import com.kratisai.controlplane.api.wsdto.GitDiffStatus;
 import com.kratisai.controlplane.git.credential.GitAuthMaterial;
 import com.kratisai.controlplane.git.provider.CreatePullRequestCommand;
 import com.kratisai.controlplane.git.provider.CreateRepositoryCommand;
@@ -284,8 +285,8 @@ public class SandboxExecutionPublishService {
                 : PublishCapabilitiesDto.PublishStatus.UP_TO_DATE;
 
         List<PublishCapabilitiesDto.ChangeSetFileDto> files = obsResult.changeSet().files().stream()
-                .map(f ->
-                        new PublishCapabilitiesDto.ChangeSetFileDto(f.path(), f.status(), f.additions(), f.deletions()))
+                .map(f -> new PublishCapabilitiesDto.ChangeSetFileDto(
+                        f.path(), f.status().getValue(), f.additions(), f.deletions()))
                 .toList();
         PublishCapabilitiesDto.ChangeSetSummaryDto csSummary = new PublishCapabilitiesDto.ChangeSetSummaryDto(
                 obsResult.changeSet().additions(),
@@ -301,10 +302,10 @@ public class SandboxExecutionPublishService {
         int additions = obsResult.changeSet().additions();
         int deletions = obsResult.changeSet().deletions();
         int modifiedCount = (int) obsResult.changeSet().files().stream()
-                .filter(f -> !"added".equalsIgnoreCase(f.status()) && !"deleted".equalsIgnoreCase(f.status()))
+                .filter(f -> f.status() != GitDiffStatus.ADDED && f.status() != GitDiffStatus.DELETED)
                 .count();
         int stagedFiles = (int) obsResult.changeSet().files().stream()
-                .filter(f -> "added".equalsIgnoreCase(f.status()))
+                .filter(f -> f.status() == GitDiffStatus.ADDED)
                 .count();
 
         String formattedSummary =
@@ -885,7 +886,7 @@ public class SandboxExecutionPublishService {
                 for (EnvironmentConnectorResult.GitChangeSetFile f : files) {
                     promptBuilder
                             .append("- ")
-                            .append(f.status())
+                            .append(f.status().getValue())
                             .append(" ")
                             .append(f.path())
                             .append(" (+")

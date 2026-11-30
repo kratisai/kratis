@@ -25,6 +25,7 @@ import com.kratisai.controlplane.api.wsdto.ActivityStatus;
 import com.kratisai.controlplane.api.wsdto.ActivityType;
 import com.kratisai.controlplane.api.wsdto.EnvironmentConnectorResult;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
+import com.kratisai.controlplane.api.wsdto.GitDiffStatus;
 import com.kratisai.controlplane.git.credential.GitAuthMaterial;
 import com.kratisai.controlplane.git.provider.CreatePullRequestCommand;
 import com.kratisai.controlplane.git.provider.CreateRepositoryCommand;
@@ -257,7 +258,7 @@ class SandboxExecutionPublishServiceTest {
                                 15,
                                 3,
                                 List.of(new EnvironmentConnectorResult.GitChangeSetFile(
-                                        "src/App.tsx", "modified", 10, 2)),
+                                        "src/App.tsx", GitDiffStatus.MODIFIED, 10, 2)),
                                 "digest-changes")));
     }
 
@@ -405,7 +406,8 @@ class SandboxExecutionPublishServiceTest {
                 new EnvironmentConnectorResult.GitChangeSetStats(
                         20,
                         5,
-                        List.of(new EnvironmentConnectorResult.GitChangeSetFile("README.md", "modified", 20, 5)),
+                        List.of(new EnvironmentConnectorResult.GitChangeSetFile(
+                                "README.md", GitDiffStatus.MODIFIED, 20, 5)),
                         "digest-multi"));
 
         when(environmentRpcClient.request(
@@ -455,8 +457,10 @@ class SandboxExecutionPublishServiceTest {
                         45,
                         12,
                         List.of(
-                                new EnvironmentConnectorResult.GitChangeSetFile("src/App.tsx", "added", 30, 10),
-                                new EnvironmentConnectorResult.GitChangeSetFile("src/New.tsx", "added", 15, 2)),
+                                new EnvironmentConnectorResult.GitChangeSetFile(
+                                        "src/App.tsx", GitDiffStatus.ADDED, 30, 10),
+                                new EnvironmentConnectorResult.GitChangeSetFile(
+                                        "src/New.tsx", GitDiffStatus.ADDED, 15, 2)),
                         "digest-files"));
 
         when(environmentRpcClient.request(
@@ -497,7 +501,8 @@ class SandboxExecutionPublishServiceTest {
                 new EnvironmentConnectorResult.GitChangeSetStats(
                         45,
                         12,
-                        List.of(new EnvironmentConnectorResult.GitChangeSetFile("src/App.tsx", "modified", 30, 10)),
+                        List.of(new EnvironmentConnectorResult.GitChangeSetFile(
+                                "src/App.tsx", GitDiffStatus.MODIFIED, 30, 10)),
                         "digest-multi"));
 
         when(environmentRpcClient.request(
@@ -534,7 +539,8 @@ class SandboxExecutionPublishServiceTest {
                 new EnvironmentConnectorResult.GitChangeSetStats(
                         10,
                         2,
-                        List.of(new EnvironmentConnectorResult.GitChangeSetFile("README.md", "modified", 10, 2)),
+                        List.of(new EnvironmentConnectorResult.GitChangeSetFile(
+                                "README.md", GitDiffStatus.MODIFIED, 10, 2)),
                         "digest-ai-fail"));
 
         when(environmentRpcClient.request(
@@ -573,7 +579,8 @@ class SandboxExecutionPublishServiceTest {
                 new EnvironmentConnectorResult.GitChangeSetStats(
                         10,
                         2,
-                        List.of(new EnvironmentConnectorResult.GitChangeSetFile("src/App.tsx", "modified", 10, 2)),
+                        List.of(new EnvironmentConnectorResult.GitChangeSetFile(
+                                "src/App.tsx", GitDiffStatus.MODIFIED, 10, 2)),
                         "digest-no-model"));
 
         when(environmentRpcClient.request(

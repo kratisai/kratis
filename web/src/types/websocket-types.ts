@@ -1,11 +1,13 @@
 // JSON-RPC 2.0 WebSocket message types for Kratis API
 
 import type { ActivityKind } from './activity-kind'
+import type { WireActivityType } from './activity-type'
 import type { IngestionStatus } from './auth-types'
 import type { CanvasEvent } from './canvas-types'
 import type { HitlRuleType } from './hitl-rule-types'
 
 export type { ActivityKind } from './activity-kind'
+export type { WireActivityType } from './activity-type'
 
 export const JsonRpcErrorCodes = {
   INVALID_TOKEN: -32001,
@@ -416,19 +418,5 @@ export interface UserEntityChangedResult {
 export type UserEntityType = 'PROFILE' | 'TEAMS'
 
 export type WireActivityStatus = 'completed' | 'failed' | 'in_progress' | 'pending'
-
-export type WireActivityType =
-  | 'ATTACHMENT'
-  | 'COMMAND'
-  | 'EDITED'
-  | 'ELICITATION'
-  | 'END_TURN'
-  | 'ERROR'
-  | 'MESSAGE'
-  | 'PLAN'
-  | 'PUBLISH'
-  | 'RESEARCH'
-  | 'THINKING'
-  | 'WARNING'
 
 export type WireOutputStream = 'agent' | 'stderr' | 'stdout'

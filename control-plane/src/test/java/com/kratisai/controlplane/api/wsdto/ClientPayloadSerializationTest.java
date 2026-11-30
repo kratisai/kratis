@@ -108,6 +108,24 @@ class ClientPayloadSerializationTest {
     }
 
     @Test
+    void executionActivityResult_serializesPreviewDetail() {
+        ActivityDetail previewDetail = ActivityDetail.forPreview("/preview/env-1/3000/", "Web app");
+        JsonNode json = objectMapper.valueToTree(new ExecutionActivityResult(
+                UUID.randomUUID(),
+                ActivityType.PREVIEW,
+                "Published preview: Web app",
+                "preview:3000",
+                ActivityStatus.COMPLETED,
+                previewDetail,
+                CREATED_AT.toString()));
+
+        assertThat(json.get("activityType").asText()).isEqualTo("PREVIEW");
+        assertThat(json.get("status").asText()).isEqualTo("completed");
+        assertThat(json.path("detail").path("previewUrl").asText()).isEqualTo("/preview/env-1/3000/");
+        assertThat(json.path("detail").path("previewLabel").asText()).isEqualTo("Web app");
+    }
+
+    @Test
     void executionDiffChangedResult_serializesExpectedFields() {
         UUID execId = UUID.randomUUID();
         UUID chatId = UUID.randomUUID();

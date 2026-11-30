@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -16,6 +17,9 @@ import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import com.kratisai.controlplane.api.wsdto.ActivityKind;
+import com.kratisai.controlplane.api.wsdto.ActivityStatus;
+import com.kratisai.controlplane.api.wsdto.ActivityType;
 import com.kratisai.controlplane.api.wsdto.ClientPayload;
 import com.kratisai.controlplane.api.wsdto.ClientPayloadType;
 import com.kratisai.controlplane.api.wsdto.ClientRpcPayload;
@@ -29,11 +33,15 @@ import com.kratisai.controlplane.api.wsdto.JsonRpcRequest;
 import com.kratisai.controlplane.api.wsdto.JsonRpcResponse;
 import com.kratisai.controlplane.api.wsprotocol.Direction;
 import com.kratisai.controlplane.api.wsprotocol.MessageKind;
+import com.kratisai.controlplane.model.CredentialType;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.RecordComponent;
+import java.lang.reflect.Type;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -41,12 +49,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 class ProtocolConformanceTest {
@@ -57,6 +67,38 @@ class ProtocolConformanceTest {
 
     /** Canonical schemas and OpenRPC documents live under protocol/ as YAML. */
     private static final ObjectMapper YAML_MAPPER = new YAMLMapper();
+
+    /**
+     * Schema enum positions whose Java owner is not reachable by record traversal, or whose owner
+     * is deliberately narrower than the Java ingestion model.
+     */
+    private static final Map<String, Class<?>> SCHEMA_ENUM_OWNERS = Map.of(
+            "client/schemas/results/execution_activity.schema.yaml#/properties/activityType",
+            ActivityType.class,
+            "client/schemas/results/execution_activity.schema.yaml#/properties/detail/properties/kind",
+            ActivityKind.class,
+            "client/schemas/results/execution_activity.schema.yaml#/properties/status",
+            ActivityStatus.class,
+            "environment/schemas/requests/activity.schema.yaml#/properties/activityType",
+            ConnectorActivityType.class,
+            "environment/schemas/requests/register_git_auth.schema.yaml#/properties/credentialType",
+            CredentialType.class);
+
+    /**
+     * The activity types the connector may emit. Mirrors {@code sidecar/acp.ActivityTypes}; the
+     * control-plane-originated types (END_TURN, PUBLISH, ATTACHMENT, PREVIEW) are intentionally
+     * absent.
+     */
+    enum ConnectorActivityType {
+        THINKING,
+        RESEARCH,
+        EDITED,
+        COMMAND,
+        MESSAGE,
+        ELICITATION,
+        PLAN,
+        WARNING
+    }
 
     private static Path protocolDir() {
         Path relative = Paths.get("../protocol");
@@ -139,7 +181,7 @@ class ProtocolConformanceTest {
                     .as("Result schema of %s has no matching Java record", entry.getKey())
                     .isNotNull();
             JsonNode schema = resolveResultSchema(result, protocolDir().resolve("environment"));
-            verifyRecordAgainstSchema(record, entry.getKey() + " result", schema);
+            verifyRecordAgainstSchema(record, entry.getKey() + " result", schema, false);
             referencedRefs.add(normalizeRef(result.path("schema").path("$ref").asText()));
             covered.add(record);
         }
@@ -197,6 +239,55 @@ class ProtocolConformanceTest {
                 .as("Every client result schema must be referenced by openrpc.yaml "
                         + "(method result or x-kratis-notifications)")
                 .isEqualTo(listSchemaFiles("client/schemas/results"));
+    }
+
+    /**
+     * Every schema enum must equal the code closed set that owns that wire position. Without this,
+     * the shape checks pass while the member lists silently drift.
+     */
+    @Test
+    void everySchemaEnumMatchesItsClosedCodeSet() throws Exception {
+        Map<String, Class<?>> owners = schemaOwnerTypes();
+        List<Path> schemas = allProtocolSchemas();
+        assertThat(schemas).isNotEmpty();
+        for (Path schema : schemas) {
+            String rel = protocolRelative(schema);
+            assertSchemaEnumsMatch(schema, YAML_MAPPER.readTree(schema.toFile()), owners.get(rel));
+        }
+    }
+
+    /** Proves the enum gate fails when a schema drops a member the code still emits. */
+    @Test
+    void conformanceCheckerDetectsEnumMemberDrift() throws Exception {
+        Path schemaFile = protocolDir().resolve("client/schemas/results/execution_activity.schema.yaml");
+        ObjectNode drifted = (ObjectNode) YAML_MAPPER.readTree(schemaFile.toFile());
+        var activityTypes = (com.fasterxml.jackson.databind.node.ArrayNode)
+                drifted.path("properties").path("activityType").path("enum");
+        for (int i = 0; i < activityTypes.size(); i++) {
+            if ("PUBLISH".equals(activityTypes.get(i).asText())) {
+                activityTypes.remove(i);
+                break;
+            }
+        }
+        assertThatThrownBy(() -> assertSchemaEnumsMatch(schemaFile, drifted, ActivityType.class))
+                .as("The enum gate must fail when the schema drops a member")
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("ActivityType");
+    }
+
+    /** Proves the nested shape gate fails when a detail property has no Java component. */
+    @Test
+    void conformanceCheckerDetectsNestedPropertyDrift() throws Exception {
+        Path schemaFile = protocolDir().resolve("client/schemas/results/execution_activity.schema.yaml");
+        ObjectNode drifted = (ObjectNode) YAML_MAPPER.readTree(schemaFile.toFile());
+        ((ObjectNode) drifted.path("properties").path("detail").path("properties"))
+                .putObject("whateverNotInJava")
+                .put("type", "string");
+        assertThatThrownBy(() -> verifyRecordAgainstSchema(
+                        ClientPayload.ExecutionActivityResult.class, "execution_activity", drifted))
+                .as("The nested shape gate must fail when a detail property has no Java component")
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("detail");
     }
 
     @Test
@@ -377,7 +468,7 @@ class ProtocolConformanceTest {
                         .isEmpty();
                 continue;
             }
-            verifyRecordAgainstSchema(payload, method, resolveParamsSchema(params, protocolDir));
+            verifyRecordAgainstSchema(payload, method, resolveParamsSchema(params, protocolDir), false);
         }
     }
 
@@ -428,10 +519,27 @@ class ProtocolConformanceTest {
     }
 
     /**
-     * Required-field enforcement works through the records' compact constructors: Jackson nulls
-     * missing components, so {@code requireNonNull} is what rejects them.
+     * Required-field and closed-shape enforcement works through the records' compact
+     * constructors: Jackson nulls missing components, so {@code requireNonNull} is what rejects
+     * them. Those checks only run at the root: the nested walk proves name and enum parity, while
+     * collection components such as {@code List} legitimately default to empty instead of throwing.
      */
     private static void verifyRecordAgainstSchema(Class<?> payload, String label, JsonNode schema) {
+        verifyRecordAgainstSchema(payload, label, schema, true);
+    }
+
+    private static void verifyRecordAgainstSchema(
+            Class<?> payload, String label, JsonNode schema, boolean recurseNested) {
+        verifyRecordAgainstSchema(payload, label, schema, new HashSet<>(), recurseNested, true);
+    }
+
+    private static void verifyRecordAgainstSchema(
+            Class<?> payload,
+            String label,
+            JsonNode schema,
+            Set<String> visitedNested,
+            boolean recurseNested,
+            boolean root) {
         assertThat(payload.isRecord())
                 .as("Payload of %s must be a Java record", label)
                 .isTrue();
@@ -442,23 +550,23 @@ class ProtocolConformanceTest {
                 .as("Record components of %s must exactly match its JSON Schema properties", label)
                 .isEqualTo(schemaProperties);
 
-        List<String> required = requiredNames(schema);
-
         ObjectNode sample = buildSample(schema);
         assertThatCode(() -> MAPPER.treeToValue(sample, payload))
                 .as("A payload object containing every property of %s must deserialize", label)
                 .doesNotThrowAnyException();
 
-        for (String property : required) {
-            RecordComponent component = componentNamed(payload, property);
-            if (component == null || component.getType().isPrimitive()) {
-                continue;
+        if (root) {
+            for (String property : requiredNames(schema)) {
+                RecordComponent component = componentNamed(payload, property);
+                if (component == null || component.getType().isPrimitive()) {
+                    continue;
+                }
+                ObjectNode missing = sample.deepCopy();
+                missing.remove(property);
+                assertThatThrownBy(() -> MAPPER.treeToValue(missing, payload))
+                        .as("Required property %s of %s must be enforced", property, label)
+                        .isInstanceOf(Exception.class);
             }
-            ObjectNode missing = sample.deepCopy();
-            missing.remove(property);
-            assertThatThrownBy(() -> MAPPER.treeToValue(missing, payload))
-                    .as("Required property %s of %s must be enforced", property, label)
-                    .isInstanceOf(Exception.class);
         }
 
         schema.path("properties").properties().forEach(entry -> {
@@ -472,13 +580,38 @@ class ProtocolConformanceTest {
             }
         });
 
-        if (!schema.path("additionalProperties").asBoolean(true)) {
+        if (root && !schema.path("additionalProperties").asBoolean(true)) {
             ObjectNode extra = sample.deepCopy();
             extra.put("unexpectedExtraProperty", "boom");
             assertThatThrownBy(() -> MAPPER.treeToValue(extra, payload))
                     .as("Unknown properties for %s must be rejected", label)
                     .isInstanceOf(Exception.class);
         }
+
+        if (!recurseNested || !visitedNested.add(payload.getName() + "#" + System.identityHashCode(schema))) {
+            return;
+        }
+        schema.path("properties").properties().forEach(entry -> {
+            JsonNode subSchema = entry.getValue();
+            if (!subSchema.path("properties").isObject()
+                    || subSchema.path("properties").isEmpty()) {
+                return;
+            }
+            Class<?> nested = rawClass(elementOrComponent(componentType(payload, entry.getKey()), subSchema));
+            if (nested == null || !nested.isRecord()) {
+                return;
+            }
+            verifyRecordAgainstSchema(
+                    nested, label + "." + entry.getKey(), subSchema, visitedNested, recurseNested, false);
+        });
+    }
+
+    /** Resolve the element type of `items` schemas when the component itself is a collection. */
+    private static Type elementOrComponent(Type component, JsonNode subSchema) {
+        if ("array".equals(subSchema.path("type").asText())) {
+            return elementType(component);
+        }
+        return component;
     }
 
     private static void verifyEventPayloadRecord(Class<?> record, String wireType, JsonNode schema) {
@@ -906,6 +1039,297 @@ class ProtocolConformanceTest {
             case EXECUTION_LOGS -> ClientPayload.ExecutionLogsResult.class;
             case PLANNING_STATUS -> ClientPayload.PlanningStatusResult.class;
         };
+    }
+
+    private interface EnumVisitor {
+        void visit(String pointer, List<String> members, Type resolvedType);
+    }
+
+    private static List<Path> allProtocolSchemas() throws IOException {
+        try (Stream<Path> stream = Files.walk(protocolDir())) {
+            return stream.filter(ProtocolConformanceTest::isSchemaYaml).sorted().toList();
+        }
+    }
+
+    private static boolean isSchemaYaml(Path path) {
+        Path fileName = path.getFileName();
+        return Files.isRegularFile(path)
+                && fileName != null
+                && fileName.toString().endsWith(".schema.yaml");
+    }
+
+    private static String protocolRelative(Path path) {
+        return protocolDir().relativize(path).toString().replace('\\', '/');
+    }
+
+    /** Map each schema file to the payload record that owns its root shape. */
+    private static Map<String, Class<?>> schemaOwnerTypes() throws IOException {
+        Map<String, Class<?>> owners = new HashMap<>();
+        for (File file : listSchemaFilesIn(protocolDir().resolve("client/schemas/results"))) {
+            String wire = schemaTypeName(file);
+            owners.put(protocolRelative(file.toPath()), clientResultRecord(ClientPayloadType.fromWire(wire)));
+        }
+        collectSchemaOwners(
+                protocolDir().resolve("client/openrpc.yaml"), methodsByName(clientMethods()), owners, false);
+        collectSchemaOwners(
+                protocolDir().resolve("environment/openrpc.yaml"), methodsByName(environmentMethods()), owners, true);
+        return owners;
+    }
+
+    private static void collectSchemaOwners(
+            Path openrpc, Map<String, Class<?>> payloadsByMethod, Map<String, Class<?>> owners, boolean environment)
+            throws IOException {
+        Path base = openrpc.getParent();
+        JsonNode root = YAML_MAPPER.readTree(openrpc.toFile());
+        for (JsonNode method : root.path("methods")) {
+            String name = method.path("name").asText();
+            Class<?> payload = payloadsByMethod.get(name);
+            JsonNode params = method.path("params");
+            if (payload != null && params.isArray() && !params.isEmpty()) {
+                String ref = params.get(0).path("schema").path("$ref").asText("");
+                if (!ref.isEmpty()) {
+                    owners.put(protocolRelative(base.resolve(ref).normalize()), payload);
+                }
+            }
+            if (!environment) {
+                continue;
+            }
+            String resultRef = method.path("result").path("schema").path("$ref").asText("");
+            if (!resultRef.isEmpty()) {
+                owners.put(protocolRelative(base.resolve(resultRef).normalize()), environmentResultRecord(name));
+            }
+        }
+        JsonNode notifications = root.path("x-kratis-notifications");
+        if (notifications.isArray()) {
+            for (JsonNode notification : notifications) {
+                String ref = notification.path("schema").path("$ref").asText("");
+                if (ref.endsWith(".schema.yaml")) {
+                    String wire = ref.substring(ref.lastIndexOf('/') + 1, ref.length() - ".schema.yaml".length());
+                    owners.put(
+                            protocolRelative(base.resolve(ref).normalize()),
+                            clientResultRecord(ClientPayloadType.fromWire(wire)));
+                }
+            }
+        }
+    }
+
+    private static void assertSchemaEnumsMatch(Path schemaFile, JsonNode root, Class<?> owner) {
+        String schema = protocolRelative(schemaFile);
+        walkSchema(schemaFile, root, root, "", owner, new HashSet<>(), (pointer, members, resolvedType) -> {
+            List<String> actual =
+                    members.stream().filter(member -> member != null).toList();
+            // A one-member enum pins a literal discriminator; the shared payload-type enum owns it.
+            if (actual.size() <= 1) {
+                return;
+            }
+            Class<?> enumType = SCHEMA_ENUM_OWNERS.get(schema + "#" + pointer);
+            if (enumType == null) {
+                Class<?> resolved = rawClass(resolvedType);
+                if (resolved != null && resolved.isEnum()) {
+                    enumType = resolved;
+                }
+            }
+            assertThat(enumType)
+                    .as("Schema %s at %s declares a closed set with no owning code enum", schema, pointer)
+                    .isNotNull();
+            assertThat(actual)
+                    .as("Schema %s at %s must list exactly the %s values", schema, pointer, enumType.getSimpleName())
+                    .containsExactlyInAnyOrder(wireValuesOf(enumType));
+        });
+    }
+
+    private static void walkSchema(
+            Path schemaFile,
+            JsonNode root,
+            JsonNode node,
+            String pointer,
+            Type type,
+            Set<String> seenRefs,
+            EnumVisitor visitor) {
+        if (node == null || !node.isObject()) {
+            return;
+        }
+        String ref = node.path("$ref").asText("");
+        if (!ref.isEmpty()) {
+            if (ref.startsWith("#/$defs/")) {
+                String defName = ref.substring("#/$defs/".length());
+                String visitKey = pointer + "->" + defName;
+                if (!seenRefs.add(visitKey)) {
+                    return;
+                }
+                JsonNode resolved = root.path("$defs").path(defName);
+                if (resolved.isMissingNode()) {
+                    throw new IllegalStateException("Schema $ref " + ref + " must resolve");
+                }
+                walkSchema(schemaFile, root, resolved, pointer, defType(type, defName), seenRefs, visitor);
+                return;
+            }
+            String visitKey = pointer + "->" + ref;
+            if (!seenRefs.add(visitKey)) {
+                return;
+            }
+            Path parent = schemaFile.getParent();
+            if (parent == null) {
+                throw new IllegalStateException("Schema " + schemaFile + " has no parent directory for $ref " + ref);
+            }
+            Path referenced = parent.resolve(ref).normalize();
+            try {
+                JsonNode resolved = YAML_MAPPER.readTree(referenced.toFile());
+                walkSchema(referenced, resolved, resolved, pointer, type, seenRefs, visitor);
+            } catch (IOException e) {
+                throw new IllegalStateException("Schema $ref " + ref + " in " + schemaFile + " must resolve", e);
+            }
+            return;
+        }
+
+        List<String> members = new ArrayList<>();
+        node.path("enum").forEach(member -> members.add(member.isNull() ? null : member.asText()));
+        if (!members.isEmpty()) {
+            visitor.visit(pointer, members, type);
+        }
+
+        Iterator<Map.Entry<String, JsonNode>> properties =
+                node.path("properties").fields();
+        while (properties.hasNext()) {
+            Map.Entry<String, JsonNode> entry = properties.next();
+            walkSchema(
+                    schemaFile,
+                    root,
+                    entry.getValue(),
+                    pointer + "/properties/" + entry.getKey(),
+                    componentType(type, entry.getKey()),
+                    seenRefs,
+                    visitor);
+        }
+
+        JsonNode items = node.path("items");
+        if (items.isObject()) {
+            walkSchema(schemaFile, root, items, pointer + "/items", elementType(type), seenRefs, visitor);
+        }
+        JsonNode additional = node.path("additionalProperties");
+        if (additional.isObject()) {
+            walkSchema(
+                    schemaFile,
+                    root,
+                    additional,
+                    pointer + "/additionalProperties",
+                    mapValueType(type),
+                    seenRefs,
+                    visitor);
+        }
+        for (String keyword : List.of("anyOf", "oneOf", "allOf")) {
+            JsonNode branches = node.path(keyword);
+            if (!branches.isArray()) {
+                continue;
+            }
+            for (int i = 0; i < branches.size(); i++) {
+                walkSchema(
+                        schemaFile, root, branches.get(i), pointer + "/" + keyword + "/" + i, type, seenRefs, visitor);
+            }
+        }
+        for (String keyword : List.of("if", "then", "else")) {
+            JsonNode branch = node.path(keyword);
+            if (branch.isObject()) {
+                walkSchema(schemaFile, root, branch, pointer + "/" + keyword, type, seenRefs, visitor);
+            }
+        }
+    }
+
+    private static Type componentType(Type type, String jsonName) {
+        Class<?> raw = rawClass(type);
+        if (raw == null || !raw.isRecord()) {
+            return null;
+        }
+        for (RecordComponent component : raw.getRecordComponents()) {
+            if (recordJsonName(component).equals(jsonName)) {
+                return component.getGenericType();
+            }
+        }
+        return null;
+    }
+
+    private static String recordJsonName(RecordComponent component) {
+        JsonProperty property = component.getAnnotation(JsonProperty.class);
+        return property != null ? property.value() : component.getName();
+    }
+
+    private static Type elementType(Type type) {
+        if (type instanceof ParameterizedType parameterized && parameterized.getRawType() == List.class) {
+            return parameterized.getActualTypeArguments()[0];
+        }
+        Class<?> raw = rawClass(type);
+        if (raw != null && raw.isArray()) {
+            return raw.getComponentType();
+        }
+        return null;
+    }
+
+    private static Type mapValueType(Type type) {
+        if (type instanceof ParameterizedType parameterized && parameterized.getRawType() == Map.class) {
+            return parameterized.getActualTypeArguments()[1];
+        }
+        return null;
+    }
+
+    private static Class<?> rawClass(Type type) {
+        if (type instanceof Class<?> clazz) {
+            return clazz;
+        }
+        if (type instanceof ParameterizedType parameterized && parameterized.getRawType() instanceof Class<?> clazz) {
+            return clazz;
+        }
+        return null;
+    }
+
+    /** Match an anyOf/oneOf {@code $defs} branch to a sealed variant. */
+    private static Type defType(Type type, String defName) {
+        Class<?> raw = rawClass(type);
+        if (raw == null || !raw.isInterface()) {
+            return null;
+        }
+        Class<?>[] permitted = raw.getPermittedSubclasses();
+        if (permitted == null) {
+            return null;
+        }
+        for (Class<?> variant : permitted) {
+            if (variant.getSimpleName().equals(defName)) {
+                return variant;
+            }
+        }
+        return permitted.length == 1 ? permitted[0] : null;
+    }
+
+    private static String[] wireValuesOf(Class<?> enumType) {
+        return Arrays.stream(enumType.getEnumConstants())
+                .map(ProtocolConformanceTest::wireValueOf)
+                .toArray(String[]::new);
+    }
+
+    private static String wireValueOf(Object constant) {
+        Class<?> type = constant.getClass();
+        for (Method method : type.getDeclaredMethods()) {
+            if (method.isAnnotationPresent(JsonValue.class) && method.getParameterCount() == 0) {
+                try {
+                    method.setAccessible(true);
+                    return String.valueOf(method.invoke(constant));
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException("Cannot read @JsonValue of " + type.getName(), e);
+                }
+            }
+        }
+        if (constant instanceof Enum<?> enumConstant) {
+            try {
+                Field field = type.getDeclaredField(enumConstant.name());
+                JsonProperty property = field.getAnnotation(JsonProperty.class);
+                if (property != null && !property.value().isEmpty()) {
+                    return property.value();
+                }
+            } catch (NoSuchFieldException ignored) {
+                // Fall through to the constant name.
+            }
+            return enumConstant.name();
+        }
+        return String.valueOf(constant);
     }
 
     private static boolean jsonDeepEquals(JsonNode left, JsonNode right) {

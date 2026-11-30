@@ -31,6 +31,8 @@ properties:
     - "ERROR"
     - "WARNING"
     - "PUBLISH"
+    - "ATTACHMENT"
+    - "PREVIEW"
   description:
     type: string
   actionId:
@@ -241,5 +243,29 @@ properties:
         type: boolean
       providerType:
         type: string
+      previewUrl:
+        type: string
+        description: "Relative sandbox preview URL; rendered by the preview activity card."
+      previewLabel:
+        type: string
+        description: "Human label for the preview, e.g. the app name."
+      attachment:
+        type: object
+        description: "Uploaded artifact referenced by an attachment activity."
+        properties:
+          id:
+            type: string
+          kind:
+            type: string
+            enum:
+            - "image"
+            - "markdown"
+          title:
+            type: string
+          contentType:
+            type: string
+          viewUrl:
+            type: string
+        additionalProperties: false
     additionalProperties: true
 additionalProperties: true

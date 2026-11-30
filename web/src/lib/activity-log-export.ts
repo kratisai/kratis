@@ -6,11 +6,14 @@ import type {
   ErrorActivity,
   MessageActivity,
   PlanActivity,
+  PreviewActivity,
   PublishActivity,
   ThinkingActivity,
   ToolExecutionActivity,
   WarningActivity,
 } from '@/types/execution-activity-types'
+
+import { previewTitle } from '@/lib/activity-groups'
 
 export function downloadActivityLog(activities: Activity[], executionId: string): void {
   const blob = new Blob([formatActivityLog(activities, executionId)], {
@@ -55,6 +58,8 @@ function formatActivity(activity: Activity): string[] {
       return formatMessage(activity)
     case 'plan':
       return formatPlan(activity)
+    case 'preview':
+      return formatPreview(activity)
     case 'publish':
       return formatPublish(activity)
     case 'thinking':
@@ -144,6 +149,15 @@ function formatPlan(activity: PlanActivity): string[] {
   return lines
 }
 
+function formatPreview(activity: PreviewActivity): string[] {
+  const lines = [`[Preview] ${previewTitle(activity)}`]
+  formatCommon(lines, activity)
+  if (activity.previewUrl) {
+    lines.push(`Preview URL: ${activity.previewUrl}`)
+  }
+  return lines
+}
+
 function formatPublish(activity: PublishActivity): string[] {
   const lines = [`[Publish] ${activity.description}`]
   formatCommon(lines, activity)
@@ -158,9 +172,6 @@ function formatPublish(activity: PublishActivity): string[] {
   }
   if (activity.prUrl) {
     lines.push(`PR URL: ${activity.prUrl}`)
-  }
-  if (activity.detail?.previewUrl) {
-    lines.push(`Preview URL: ${activity.detail.previewUrl}`)
   }
   return lines
 }

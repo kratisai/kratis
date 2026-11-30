@@ -118,7 +118,7 @@ class EnvironmentPreviewRpcHandlerTest {
         verify(activityPersistenceService)
                 .recordActivity(
                         eq(EXECUTION_ID),
-                        eq(ActivityType.PUBLISH),
+                        eq(ActivityType.PREVIEW),
                         eq("Published preview 'Web app' on sandbox port 3000 — note"),
                         eq("preview:3000"),
                         eq(ActivityStatus.COMPLETED),

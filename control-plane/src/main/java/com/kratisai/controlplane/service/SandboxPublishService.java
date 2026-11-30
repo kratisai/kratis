@@ -128,7 +128,7 @@ public class SandboxPublishService {
 
         SandboxExecutionActivity row = activityPersistenceService.recordActivity(
                 execution.getId(),
-                ActivityType.PUBLISH,
+                ActivityType.PREVIEW,
                 describePreview(params),
                 "preview:" + params.port(),
                 ActivityStatus.COMPLETED,
@@ -167,7 +167,7 @@ public class SandboxPublishService {
         String viewUrl = attachmentViewUrl(environmentId, params.attachmentId());
 
         ActivityAttachment attachment = new ActivityAttachment(
-                params.attachmentId(), params.kind().getValue(), params.title(), params.contentType(), viewUrl);
+                params.attachmentId(), params.kind(), params.title(), params.contentType(), viewUrl);
         ActivityDetail detail = ActivityDetail.forAttachment(attachment);
 
         SandboxExecutionActivity row = activityPersistenceService.recordActivity(

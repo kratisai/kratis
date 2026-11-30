@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"kratis-connector/acp"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -171,6 +173,56 @@ func schemaTypeValues(schema jsonSchema) []string {
 	return nil
 }
 
+// TestEnvironmentActivityClosedSetsMatchSchema pins the three activity enums the
+// connector can emit to the acp closed sets declared as data.
+func TestEnvironmentActivityClosedSetsMatchSchema(t *testing.T) {
+	schema := loadSchema(t, filepath.Join("schemas", "requests", "activity.schema.yaml"), resolveEnvironmentBaseDir(t))
+	assertEnumMembersMatch(t, "activity.activityType", schemaEnumMembers(schema.Properties["activityType"].Enum), reflect.TypeOf(acp.ActivityType("")))
+	assertEnumMembersMatch(t, "activity.status", schemaEnumMembers(schema.Properties["status"].Enum), reflect.TypeOf(acp.ActivityStatus("")))
+	assertEnumMembersMatch(t, "activity.detail.kind", schemaEnumMembers(schema.Properties["detail"].Properties["kind"].Enum), reflect.TypeOf(acp.ActivityKind("")))
+}
+
+// TestEnvironmentActivityClosedSetsMatchSchemaDetectsDrift proves the shared
+// comparator reports a dropped member; without this the gate could silently
+// check nothing.
+func TestEnvironmentActivityClosedSetsMatchSchemaDetectsDrift(t *testing.T) {
+	schema := loadSchema(t, filepath.Join("schemas", "requests", "activity.schema.yaml"), resolveEnvironmentBaseDir(t))
+	members := schemaEnumMembers(schema.Properties["activityType"].Enum)
+	codeMembers := stringsOf(acp.ActivityTypes)
+
+	if msg := compareEnumMembers("activity.activityType", members, codeMembers); msg != "" {
+		t.Fatalf("matching sets must not report drift: %s", msg)
+	}
+	drifted := members[:len(members)-1]
+	msg := compareEnumMembers("activity.activityType", drifted, codeMembers)
+	if msg == "" {
+		t.Fatal("dropping a schema member must report drift")
+	}
+	if !strings.Contains(msg, codeMembers[len(codeMembers)-1]) {
+		t.Fatalf("drift message %q must name the missing member %q", msg, codeMembers[len(codeMembers)-1])
+	}
+}
+
+// TestEnvironmentProtocolNestedPropertyDriftDetected proves recursion reaches
+// detail sub-properties: an unknown nested field must be reported.
+func TestEnvironmentProtocolNestedPropertyDriftDetected(t *testing.T) {
+	schema := loadSchema(t, filepath.Join("schemas", "requests", "activity.schema.yaml"), resolveEnvironmentBaseDir(t))
+	detail := schema.Properties["detail"]
+	detail.Properties["whateverNotInGo"] = jsonSchema{Type: "string"}
+	nested := reflect.New(reflect.TypeOf(acp.ActivityDetail{})).Interface()
+
+	mismatches := propertyNameMismatches("activity.detail", detail.Properties, structFieldTags(nested))
+	found := false
+	for _, msg := range mismatches {
+		if strings.Contains(msg, "whateverNotInGo") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("nested drift must be reported, got %v", mismatches)
+	}
+}
+
 func TestEnvironmentProtocolCompleteness(t *testing.T) {
 	methods := loadOpenRpc(t)
 	protocolNames := make(map[string]openRpcMethod)
@@ -291,6 +343,115 @@ func TestEnvironmentProtocolResultsMatchSchemas(t *testing.T) {
 	}
 }
 
+// enumClosedSets pins every named Go string type used at an env.* wire enum
+// position to the members the compiler can actually produce. Go constants are
+// not enumerable by reflection, so the closed set is declared as data.
+var enumClosedSets = map[string][]string{
+	"kratis-connector/acp.ActivityType":           stringsOf(acp.ActivityTypes),
+	"kratis-connector/acp.ActivityStatus":         stringsOf(acp.ActivityStatuses),
+	"kratis-connector/acp.ActivityKind":           stringsOf(acp.ActivityKinds),
+	"kratis-connector/acp.AttachmentKind":         stringsOf(acp.AttachmentKinds),
+	"kratis-connector/acp.PlanEntryPriority":      {"high", "medium", "low"},
+	"kratis-connector/acp.PlanEntryStatus":        {"pending", "in_progress", "completed"},
+	"kratis-connector/rpc.OutputStream":           {"stdout", "stderr", "agent"},
+	"kratis-connector/rpc.SidecarErrorKind":       {"connection_closed", "frame_dropped"},
+	"kratis-connector/rpc.AttachmentKind":         {"image", "markdown"},
+	"kratis-connector/rpc.GitDiffStatus":          {"MODIFIED", "ADDED", "DELETED", "RENAMED"},
+	"kratis-connector/rpc.CheckoutStatus":         {"success", "failed"},
+	"kratis-connector/rpc.HitlKind":               {"approval", "question"},
+	"kratis-connector/rpc.HitlResponse":           {"approved", "answered", "declined", "cancelled"},
+	"kratis-connector/rpc.ApprovalOptionKind":     {"allow_once", "allow_always", "reject_once", "reject_always"},
+	"kratis-connector/rpc.CredentialType":         {"GITHUB_APP", "PAT", "SSH_KEY"},
+	"kratis-connector/rpc.StopReason":             {"end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"},
+	"kratis-connector/rpc.ExecStatus":             {"completed", "failed"},
+	"kratis-connector/rpc.LaunchStatus":           {"launched", "failed"},
+	"kratis-connector/rpc.PromptStatus":           {"accepted", "completed", "failed"},
+	"kratis-connector/rpc.CancelAgentStatus":      {"completed", "cancelled"},
+	"kratis-connector/rpc.RegisterResultType":     {"env_register"},
+	"kratis-connector/rpc.RegisterStatus":         {"registered", "reconnected"},
+	"kratis-connector/rpc.HeartbeatResultType":    {"env_heartbeat"},
+	"kratis-connector/rpc.HeartbeatStatus":        {"ok"},
+	"kratis-connector/rpc.GitAuthStatus":          {"success"},
+	"kratis-connector/rpc.DiffManifestResultType": {"env_diff_manifest"},
+	"kratis-connector/rpc.DiffManifestStatus":     {"committed", "incomplete"},
+	"kratis-connector/rpc.DiffSectionsResultType": {"env_diff_sections"},
+	"kratis-connector/rpc.DiffSectionsStatus":     {"stored"},
+	"kratis-connector/rpc.PreviewResultType":      {"env_preview"},
+	"kratis-connector/rpc.PreviewStatus":          {"published"},
+	"kratis-connector/rpc.AttachmentResultType":   {"env_attachment"},
+	"kratis-connector/rpc.AttachmentStatus":       {"published"},
+}
+
+func stringsOf[T ~string](values []T) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = string(v)
+	}
+	return out
+}
+
+func enumClosedSetKey(t reflect.Type) string {
+	return t.PkgPath() + "." + t.Name()
+}
+
+// compareEnumMembers returns a non-empty description when the schema member set
+// and the code closed set disagree.
+func compareEnumMembers(label string, schemaMembers, codeMembers []string) string {
+	if sameMemberSet(schemaMembers, codeMembers) {
+		return ""
+	}
+	return label + ": schema enum " + strings.Join(schemaMembers, ",") +
+		" must equal code closed set " + strings.Join(codeMembers, ",")
+}
+
+func sameMemberSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]int, len(a))
+	for _, v := range a {
+		seen[v]++
+	}
+	for _, v := range b {
+		seen[v]--
+	}
+	for _, count := range seen {
+		if count != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// propertyNameMismatches is shared by the real schema walk and the negative
+// self-test so both exercise one implementation.
+func propertyNameMismatches(label string, schemaProps map[string]jsonSchema, fields map[string]reflect.StructField) []string {
+	var mismatches []string
+	for name := range schemaProps {
+		if _, ok := fields[name]; !ok {
+			mismatches = append(mismatches, label+": schema property "+name+" has no matching Go struct field")
+		}
+	}
+	for name := range fields {
+		if _, ok := schemaProps[name]; !ok {
+			mismatches = append(mismatches, label+": Go struct field "+name+" has no matching JSON Schema property")
+		}
+	}
+	return mismatches
+}
+
+func assertEnumMembersMatch(t *testing.T, label string, schemaMembers []string, goType reflect.Type) {
+	t.Helper()
+	codeMembers, ok := enumClosedSets[enumClosedSetKey(goType)]
+	if !ok {
+		t.Errorf("%s: enum is backed by %s but no closed set is registered in enumClosedSets", label, enumClosedSetKey(goType))
+		return
+	}
+	if msg := compareEnumMembers(label, schemaMembers, codeMembers); msg != "" {
+		t.Error(msg)
+	}
+}
+
 func validateStructAgainstSchema(t *testing.T, label string, params any, schema jsonSchema) {
 	t.Helper()
 
@@ -300,14 +461,11 @@ func validateStructAgainstSchema(t *testing.T, label string, params any, schema 
 		schemaProps[name] = prop
 	}
 
-	for name := range schemaProps {
-		if _, ok := fields[name]; !ok {
-			t.Errorf("%s: schema property %s has no matching Go struct field", label, name)
-		}
+	for _, msg := range propertyNameMismatches(label, schemaProps, fields) {
+		t.Error(msg)
 	}
 	for name, field := range fields {
 		if _, ok := schemaProps[name]; !ok {
-			t.Errorf("%s: Go struct field %s has no matching JSON Schema property", label, name)
 			continue
 		}
 		prop := schemaProps[name]
@@ -327,8 +485,16 @@ func validateStructAgainstSchema(t *testing.T, label string, params any, schema 
 				// PkgPath is empty for predeclared types (string, int, bool, …).
 				// Named types defined in a package always have a non-empty PkgPath.
 				t.Errorf("%s: schema enum field %s must be backed by a named Go type (e.g. type Foo string), not bare %s", label, name, goType.Name())
+				continue
 			}
+			assertEnumMembersMatch(t, label+"."+name, schemaEnumMembers(prop.Enum), goType)
 		}
+
+		nested, nestedSchema, ok := nestedObjectValue(field.Type, prop)
+		if !ok {
+			continue
+		}
+		validateStructAgainstSchema(t, label+"."+name, nested, nestedSchema)
 	}
 
 	for _, required := range schema.Required {
@@ -341,6 +507,38 @@ func validateStructAgainstSchema(t *testing.T, label string, params any, schema 
 			t.Errorf("%s: required property %s should not use omitempty", label, required)
 		}
 	}
+}
+
+func schemaEnumMembers(values []any) []string {
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// nestedObjectValue resolves a struct field to an addressable value for the
+// nested schema walk. Free-form maps and scalar fields are not recursed.
+func nestedObjectValue(fieldType reflect.Type, prop jsonSchema) (any, jsonSchema, bool) {
+	for fieldType.Kind() == reflect.Pointer {
+		fieldType = fieldType.Elem()
+	}
+	if fieldType.Kind() == reflect.Slice || fieldType.Kind() == reflect.Array {
+		if prop.Items == nil {
+			return nil, jsonSchema{}, false
+		}
+		prop = *prop.Items
+		fieldType = fieldType.Elem()
+		for fieldType.Kind() == reflect.Pointer {
+			fieldType = fieldType.Elem()
+		}
+	}
+	if fieldType.Kind() != reflect.Struct || len(prop.Properties) == 0 {
+		return nil, jsonSchema{}, false
+	}
+	return reflect.New(fieldType).Interface(), prop, true
 }
 
 func resolveEnvironmentBaseDir(t *testing.T) string {

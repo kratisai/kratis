@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { ACTIVITY_KINDS } from '@/types/activity-kind'
+import { WIRE_ACTIVITY_TYPES } from '@/types/activity-type'
 
 const uuid = z.string().uuid()
 
@@ -14,6 +15,7 @@ const permissionOption = z
 
 const commandSegment = z
   .object({
+    preApproved: z.boolean().optional(),
     ruleType: z.enum(['EXACT', 'PREFIX_WILD', 'TOOL_KIND']).optional(),
     suggestedRoot: z.string(),
     text: z.string(),
@@ -63,6 +65,7 @@ const hitlSchema = z
     message: z.string(),
     optionId: z.string().optional(),
     options: z.array(permissionOption).optional(),
+    parseWarning: z.string().optional(),
     resolvedBy: hitlResolver,
     response: hitlResponse.optional(),
     state: hitlState.optional(),
@@ -72,8 +75,21 @@ const hitlSchema = z
   .passthrough()
   .optional()
 
+const attachmentKind = z.enum(['image', 'markdown'])
+
+const activityAttachmentSchema = z
+  .object({
+    contentType: z.string().optional(),
+    id: z.string().optional(),
+    kind: attachmentKind,
+    title: z.string().optional(),
+    viewUrl: z.string().optional(),
+  })
+  .strict()
+
 const activityDetailSchema = z
   .object({
+    attachment: activityAttachmentSchema.optional(),
     baseBranch: z.string().optional(),
     commitSha: z.string().optional(),
     diff: z
@@ -97,6 +113,8 @@ const activityDetailSchema = z
     messageId: z.string().optional(),
     output: z.string().optional(),
     plan: z.array(planEntrySchema).optional(),
+    previewLabel: z.string().optional(),
+    previewUrl: z.string().optional(),
     prNumber: z.number().int().optional(),
     providerType: z.string().optional(),
     prUrl: z.string().optional(),
@@ -187,19 +205,7 @@ export const CLIENT_RESULTS = {
   execution_activity: z
     .object({
       actionId: z.string().optional(),
-      activityType: z.enum([
-        'THINKING',
-        'RESEARCH',
-        'EDITED',
-        'END_TURN',
-        'COMMAND',
-        'MESSAGE',
-        'ELICITATION',
-        'PLAN',
-        'ERROR',
-        'WARNING',
-        'PUBLISH',
-      ]),
+      activityType: z.enum(WIRE_ACTIVITY_TYPES),
       createdAt: z.string(),
       description: z.string(),
       detail: activityDetailSchema.optional(),
@@ -229,7 +235,7 @@ export const CLIENT_RESULTS = {
     .object({
       executionId: uuid,
       line: z.string(),
-      stream: z.enum(['stdout', 'stderr']),
+      stream: z.enum(['stdout', 'stderr', 'agent']),
       type: z.literal('execution_output'),
     })
     .strict(),
@@ -312,6 +318,7 @@ export const CLIENT_RESULTS = {
         'PERMISSIONS',
         'USAGE',
         'TEAM_WIKI',
+        'SKILLS',
       ]),
       teamId: uuid,
       type: z.literal('team_entity_changed'),
