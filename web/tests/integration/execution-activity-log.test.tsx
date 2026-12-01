@@ -1139,6 +1139,7 @@ describe('Execution Activity Log', () => {
       const content = await screen.findByTestId('user-message-content')
       expect(content.closest('.justify-end')).not.toBeNull()
       expect(content).toHaveClass('line-clamp-3')
+      expect(content).toHaveClass('text-sm')
       expect(content).toHaveTextContent(longText)
 
       const showMore = await screen.findByRole('button', { name: /show more/i })
