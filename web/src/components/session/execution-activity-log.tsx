@@ -17,7 +17,9 @@ import {
   Loader2,
   Maximize2,
   MonitorPlay,
+  RotateCw,
   ShieldCheck,
+  Square,
   Terminal,
   XCircle,
 } from 'lucide-react'
@@ -79,7 +81,13 @@ import {
 } from '@/lib/activity-groups'
 import { markdownToText } from '@/lib/markdown-to-text'
 import { cn, isSafeHttpUrl } from '@/lib/utils'
-import { activityCommand, activityTitle, useActivityStore } from '@/store/activity-store'
+import {
+  activityCommand,
+  activityTitle,
+  extendPreview,
+  stopPreview,
+  useActivityStore,
+} from '@/store/activity-store'
 
 const EMPTY_ACTIVITIES: Activity[] = []
 
@@ -845,6 +853,15 @@ function ExpandedUserMessageBubble({
   )
 }
 
+function formatRemaining(milliseconds: number): string {
+  const minutes = Math.max(0, Math.ceil(milliseconds / 60_000))
+  const hours = Math.floor(minutes / 60)
+  const remainder = minutes % 60
+  if (hours > 0 && remainder > 0) return `${hours}h ${remainder}m`
+  if (hours > 0) return `${hours}h`
+  return `${remainder}m`
+}
+
 function hasApprovalResolution(
   activity: CommandExecutionActivity | ToolExecutionActivity,
 ): boolean {
@@ -920,6 +937,12 @@ function PreviewActivityItem({
   executionId: string
 }) {
   const url = activity.previewUrl
+  const relativeNow = useContext(RelativeNowContext) ?? Date.now()
+  const activeUntil = activity.detail?.previewActiveUntil ?? activity.previewActiveUntil
+  const deadline = activeUntil ? Date.parse(activeUntil) : Number.NaN
+  const active = Number.isFinite(deadline) && deadline > relativeNow
+  const port = previewPort(activity.actionId, url)
+
   return (
     <ActivityItemShell
       accent="preview"
@@ -953,6 +976,45 @@ function PreviewActivityItem({
               </a>
             </div>
           ) : null}
+          {active ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-muted-foreground">
+                (available for {formatRemaining(deadline - relativeNow)})
+              </span>
+              {port === undefined ? null : (
+                <>
+                  <Button
+                    className="text-primary h-auto gap-1 p-0 text-xs"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      void extendPreview(executionId, port)
+                    }}
+                    size="sm"
+                    type="button"
+                    variant="link"
+                  >
+                    <RotateCw className="h-3 w-3" />
+                    Extend
+                  </Button>
+                  <Button
+                    className="text-muted-foreground hover:text-destructive h-auto gap-1 p-0 text-xs"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      void stopPreview(executionId, port)
+                    }}
+                    size="sm"
+                    type="button"
+                    variant="link"
+                  >
+                    <Square className="h-3 w-3" />
+                    Stop preview
+                  </Button>
+                </>
+              )}
+            </div>
+          ) : activeUntil ? (
+            <span className="text-muted-foreground text-xs">(expired)</span>
+          ) : null}
         </div>
       }
       executionId={executionId}
@@ -961,6 +1023,13 @@ function PreviewActivityItem({
       trailing={<ActivityTimestamp timestamp={activity.startedAt} />}
     />
   )
+}
+
+function previewPort(actionId: string | undefined, url: string | undefined): number | undefined {
+  const actionPort = actionId?.match(/^preview:(\d+)$/)?.[1]
+  const urlPort = url?.match(/\/(\d+)(?:\/|$)/)?.[1]
+  const port = Number(actionPort ?? urlPort)
+  return Number.isInteger(port) && port > 0 ? port : undefined
 }
 
 function PublishActivityItem({

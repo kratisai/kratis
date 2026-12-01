@@ -42,7 +42,7 @@ public class SandboxPreviewReachability {
     /** Package-private so tests can pin the topology; production defaults to /.dockerenv presence. */
     boolean runningInContainer;
 
-    /** Networks this control-plane container has already joined; the join is idempotent but not free. */
+    /** Network generation keys this control-plane container has already joined. */
     private final Set<String> joinedNetworks = ConcurrentHashMap.newKeySet();
 
     public SandboxPreviewReachability(ProcessExecutor processExecutor) {
@@ -64,45 +64,59 @@ public class SandboxPreviewReachability {
         String network = NETWORK_PREFIX + envId;
         String runner = RUNNER_PREFIX + envId;
 
-        String runnerAddress = runnerAddressOnNetwork(network, runner);
+        RunnerInspection inspection = inspectRunner(network, runner);
+        String runnerAddress = inspection.address();
         if (runnerAddress == null) {
             throw new PreviewUnreachableException("Runner container " + runner + " has no address on " + network);
         }
 
-        if (runningInContainer && !ensureJoinedNetwork(network)) {
+        String networkGeneration = network + "@" + inspection.startedAt();
+        if (runningInContainer && !ensureJoinedNetwork(network, networkGeneration)) {
             throw new PreviewUnreachableException("Control plane could not join sandbox network " + network);
         }
         return "http://" + runnerAddress + ":" + port;
     }
 
-    /** Read the runner's IPv4 address on the sandbox network via docker inspect. */
-    private String runnerAddressOnNetwork(String network, String runner) {
+    private record RunnerInspection(String address, String startedAt) {}
+
+    /** Read the runner address and start generation via docker inspect. */
+    private RunnerInspection inspectRunner(String network, String runner) {
         try {
             ProcessResult result = processExecutor.execute(
                     List.of(
                             "docker",
                             "inspect",
                             "--format",
-                            "{{(index .NetworkSettings.Networks \"" + network + "\").IPAddress}}",
+                            "{{(index .NetworkSettings.Networks \"" + network + "\").IPAddress}}|{{.State.StartedAt}}",
                             runner),
                     null,
                     null);
             if (result.exitCode() != 0) {
                 logger.warn("Could not inspect runner {} on {}: exit {}", runner, network, result.exitCode());
-                return null;
+                return new RunnerInspection(null, "unknown");
             }
-            String address = new String(result.output()).trim();
-            return address.isEmpty() ? null : address;
+            String[] values = new String(result.output()).trim().split("\\|", 2);
+            if (values.length < 2) {
+                return new RunnerInspection(null, "unknown");
+            }
+            String address = values[0].trim();
+            String startedAt = values[1].trim();
+            return new RunnerInspection(address.isEmpty() ? null : address, startedAt);
         } catch (IOException | InterruptedException e) {
             Thread.currentThread().interrupt();
             logger.warn("Interrupted resolving runner address for {}", runner, e);
-            return null;
+            return new RunnerInspection(null, "unknown");
         }
     }
 
+    public void release(UUID environmentId) {
+        String networkPrefix = NETWORK_PREFIX + environmentId + "@";
+        joinedNetworks.removeIf(network -> network.startsWith(networkPrefix));
+    }
+
     /** Idempotently attach this control-plane container to the sandbox network. */
-    private boolean ensureJoinedNetwork(String network) {
-        if (joinedNetworks.contains(network)) {
+    private boolean ensureJoinedNetwork(String network, String networkGeneration) {
+        if (joinedNetworks.contains(networkGeneration)) {
             return true;
         }
         String self = selfContainerId();
@@ -113,7 +127,7 @@ public class SandboxPreviewReachability {
             ProcessResult result =
                     processExecutor.execute(List.of("docker", "network", "connect", network, self), null, null);
             if (result.exitCode() == 0) {
-                joinedNetworks.add(network);
+                joinedNetworks.add(networkGeneration);
                 logger.info("Control plane joined sandbox network {}", network);
                 return true;
             }
@@ -121,7 +135,7 @@ public class SandboxPreviewReachability {
             // "already connected" is success; anything else is a real failure.
             boolean already = message.toLowerCase().contains("already") || message.contains("existing");
             if (already) {
-                joinedNetworks.add(network);
+                joinedNetworks.add(networkGeneration);
                 return true;
             }
             logger.warn("docker network connect {} {} failed (exit {}): {}", network, self, result.exitCode(), message);

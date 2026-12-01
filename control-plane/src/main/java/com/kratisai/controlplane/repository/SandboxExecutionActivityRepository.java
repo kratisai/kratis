@@ -19,6 +19,19 @@ public interface SandboxExecutionActivityRepository extends JpaRepository<Sandbo
 
     Optional<SandboxExecutionActivity> findByExecutionIdAndActionId(UUID executionId, String actionId);
 
+    @Query("SELECT a FROM SandboxExecutionActivity a JOIN SandboxExecution e ON a.executionId = e.id"
+            + " WHERE e.environment.id = :environmentId AND a.activityType = :activityType"
+            + " AND a.actionId = :actionId ORDER BY a.sequence DESC")
+    List<SandboxExecutionActivity> findPreviewsByEnvironmentAndActionId(
+            @Param("environmentId") UUID environmentId,
+            @Param("activityType") ActivityType activityType,
+            @Param("actionId") String actionId);
+
+    @Query("SELECT a FROM SandboxExecutionActivity a JOIN SandboxExecution e ON a.executionId = e.id"
+            + " WHERE e.environment.id = :environmentId AND a.activityType = :activityType")
+    List<SandboxExecutionActivity> findPreviewsByEnvironment(
+            @Param("environmentId") UUID environmentId, @Param("activityType") ActivityType activityType);
+
     Optional<SandboxExecutionActivity> findFirstByExecutionIdAndActionIdOrderBySequenceDesc(
             UUID executionId, String actionId);
 

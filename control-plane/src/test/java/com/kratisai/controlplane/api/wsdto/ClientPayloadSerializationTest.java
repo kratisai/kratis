@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.kratisai.controlplane.api.wsdto.ClientPayload.ExecutionActivityResult;
 import java.time.Instant;
 import java.util.List;
@@ -13,7 +14,8 @@ import org.junit.jupiter.api.Test;
 class ClientPayloadSerializationTest {
 
     private static final Instant CREATED_AT = Instant.parse("2026-10-20T17:32:12.672Z");
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper =
+            new ObjectMapper().findAndRegisterModules().disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
 
     @Test
     void executionActivityResult_omitsNullActionId() {
@@ -109,7 +111,7 @@ class ClientPayloadSerializationTest {
 
     @Test
     void executionActivityResult_serializesPreviewDetail() {
-        ActivityDetail previewDetail = ActivityDetail.forPreview("/preview/env-1/3000/", "Web app");
+        ActivityDetail previewDetail = ActivityDetail.forPreview("/preview/env-1/3000/", "Web app", CREATED_AT);
         JsonNode json = objectMapper.valueToTree(new ExecutionActivityResult(
                 UUID.randomUUID(),
                 ActivityType.PREVIEW,
@@ -123,6 +125,7 @@ class ClientPayloadSerializationTest {
         assertThat(json.get("status").asText()).isEqualTo("completed");
         assertThat(json.path("detail").path("previewUrl").asText()).isEqualTo("/preview/env-1/3000/");
         assertThat(json.path("detail").path("previewLabel").asText()).isEqualTo("Web app");
+        assertThat(json.path("detail").path("previewActiveUntil").asText()).isEqualTo(CREATED_AT.toString());
     }
 
     @Test

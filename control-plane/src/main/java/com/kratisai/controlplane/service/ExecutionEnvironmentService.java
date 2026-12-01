@@ -68,6 +68,7 @@ public class ExecutionEnvironmentService {
     private final SandboxExecutionService sandboxExecutionService;
     private final SandboxProvisioningService sandboxProvisioningService;
     private final ExecutionActivityPersistenceService executionActivityPersistenceService;
+    private final SandboxPreviewReachability previewReachability;
     private final String connectUrl;
     private final TransactionTemplate terminationTemplate;
     private final TransactionTemplate resumeIntentTemplate;
@@ -84,6 +85,7 @@ public class ExecutionEnvironmentService {
             SandboxExecutionService sandboxExecutionService,
             SandboxProvisioningService sandboxProvisioningService,
             ExecutionActivityPersistenceService executionActivityPersistenceService,
+            SandboxPreviewReachability previewReachability,
             SandboxProperties sandboxProperties,
             PlatformTransactionManager transactionManager) {
         this.executionEnvironmentRepository = executionEnvironmentRepository;
@@ -97,6 +99,7 @@ public class ExecutionEnvironmentService {
         this.sandboxExecutionService = sandboxExecutionService;
         this.sandboxProvisioningService = sandboxProvisioningService;
         this.executionActivityPersistenceService = executionActivityPersistenceService;
+        this.previewReachability = previewReachability;
         this.connectUrl = sandboxProperties.getConnectUrl();
         this.terminationTemplate = new TransactionTemplate(transactionManager);
         this.terminationTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -276,6 +279,7 @@ public class ExecutionEnvironmentService {
         }
 
         executionEnvironmentRepository.delete(env);
+        previewReachability.release(envId);
         eventPublisher.publishEvent(new TeamEntityChangedEvent(teamId, TeamEntityType.ENVIRONMENTS));
     }
 
@@ -347,6 +351,8 @@ public class ExecutionEnvironmentService {
         // from this SLEEPING entry stamp written by the CAS above.
         env.setStatus(EnvironmentStatus.SLEEPING);
         env.setLastActivityAt(quietSince);
+        env.setPreviewActiveUntil(null);
+        previewReachability.release(envId);
 
         sandboxExecutionRepository
                 .findFirstByEnvironmentIdOrderByStartedAtDesc(envId)
@@ -471,6 +477,7 @@ public class ExecutionEnvironmentService {
         sandboxProvider.destroy(envId);
         transition(env, EnvironmentStatus.TERMINATED);
         executionEnvironmentRepository.save(env);
+        previewReachability.release(envId);
         eventPublisher.publishEvent(new TeamEntityChangedEvent(teamId, TeamEntityType.ENVIRONMENTS));
         terminateActiveExecution(envId, UNAVAILABLE_ENVIRONMENT_REASON);
     }
@@ -482,6 +489,7 @@ public class ExecutionEnvironmentService {
         logger.debug("Reconciling env {} status={} as purged (no runtime, no snapshot)", envId, env.getStatus());
         transition(env, EnvironmentStatus.TERMINATED);
         executionEnvironmentRepository.save(env);
+        previewReachability.release(envId);
         eventPublisher.publishEvent(new TeamEntityChangedEvent(teamId, TeamEntityType.ENVIRONMENTS));
         finishPurgedEnvironment(envId, teamId);
     }
@@ -507,6 +515,7 @@ public class ExecutionEnvironmentService {
                 == 0) {
             return false;
         }
+        previewReachability.release(envId);
         logger.debug("Rolled back stuck resume of env {}; back to SLEEPING", envId);
         eventPublisher.publishEvent(new TeamEntityChangedEvent(teamId, TeamEntityType.ENVIRONMENTS));
         return true;
@@ -533,6 +542,7 @@ public class ExecutionEnvironmentService {
                 == 0) {
             return false;
         }
+        previewReachability.release(envId);
         logger.debug("Reconciling env {} as purged after a stuck connect", envId);
         eventPublisher.publishEvent(new TeamEntityChangedEvent(teamId, TeamEntityType.ENVIRONMENTS));
         finishPurgedEnvironment(envId, teamId);
@@ -560,6 +570,7 @@ public class ExecutionEnvironmentService {
     private static void transition(ExecutionEnvironment env, EnvironmentStatus status) {
         env.setStatus(status);
         env.setLastActivityAt(Instant.now());
+        env.setPreviewActiveUntil(null);
     }
 
     /**

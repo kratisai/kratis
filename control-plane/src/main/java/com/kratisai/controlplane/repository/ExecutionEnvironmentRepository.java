@@ -17,6 +17,32 @@ public interface ExecutionEnvironmentRepository extends JpaRepository<ExecutionE
 
     List<ExecutionEnvironment> findByTeamId(UUID teamId);
 
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ExecutionEnvironment e
+            SET e.lastActivityAt = :now, e.previewActiveUntil = :activeUntil
+            WHERE e.id = :id AND e.status = com.kratisai.controlplane.model.EnvironmentStatus.CONNECTED
+            """)
+    int recordPreviewPublication(
+            @Param("id") UUID id, @Param("now") Instant now, @Param("activeUntil") Instant activeUntil);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ExecutionEnvironment e
+            SET e.lastActivityAt = :now, e.previewActiveUntil = :activeUntil
+            WHERE e.id = :id
+            """)
+    int recordPreviewInteraction(
+            @Param("id") UUID id, @Param("now") Instant now, @Param("activeUntil") Instant activeUntil);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE ExecutionEnvironment e
+            SET e.previewActiveUntil = :activeUntil
+            WHERE e.id = :id
+            """)
+    int updatePreviewActiveUntil(@Param("id") UUID id, @Param("activeUntil") Instant activeUntil);
+
     List<ExecutionEnvironment> findByTypeAndStatus(ExecutionEnvironmentType type, EnvironmentStatus status);
 
     /**
@@ -26,7 +52,7 @@ public interface ExecutionEnvironmentRepository extends JpaRepository<ExecutionE
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
             UPDATE ExecutionEnvironment e
-            SET e.status = :next, e.lastActivityAt = :now
+            SET e.status = :next, e.lastActivityAt = :now, e.previewActiveUntil = null
             WHERE e.id = :id AND e.status = :expected AND e.lastActivityAt = :expectedLastActivityAt
             """)
     int transitionIfUnchanged(
@@ -90,7 +116,7 @@ public interface ExecutionEnvironmentRepository extends JpaRepository<ExecutionE
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
             UPDATE ExecutionEnvironment e
-            SET e.status = :next, e.lastActivityAt = :now
+            SET e.status = :next, e.lastActivityAt = :now, e.previewActiveUntil = null
             WHERE e.id = :id
               AND e.status = :expected
               AND e.lastActivityAt = :expectedLastActivityAt

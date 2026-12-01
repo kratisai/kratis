@@ -62,6 +62,7 @@ import org.junit.jupiter.api.Test;
 class ProtocolConformanceTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper()
+            .findAndRegisterModules()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true)
             .setDefaultPropertyInclusion(JsonInclude.Include.NON_NULL);
 
@@ -706,6 +707,9 @@ class ProtocolConformanceTest {
         }
         if ("uuid".equals(propertySchema.path("format").asText())) {
             return TextNode.valueOf("00000000-0000-0000-0000-000000000000");
+        }
+        if ("date-time".equals(propertySchema.path("format").asText())) {
+            return TextNode.valueOf("2026-01-01T00:00:00Z");
         }
         return switch (propertySchema.path("type").asText()) {
             case "string" -> TextNode.valueOf("sample-value");

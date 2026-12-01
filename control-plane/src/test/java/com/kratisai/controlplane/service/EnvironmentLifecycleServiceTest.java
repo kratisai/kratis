@@ -1,5 +1,6 @@
 package com.kratisai.controlplane.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
@@ -141,6 +142,33 @@ class EnvironmentLifecycleServiceTest {
         lifecycleService.sweep();
 
         verify(executionEnvironmentService).sleepEnvironmentInternal(env);
+    }
+
+    @Test
+    void suspend_skipsEnvironmentWithActivePreview() {
+        ExecutionEnvironment env = sandbox(EnvironmentStatus.CONNECTED);
+        env.setLastActivityAt(Instant.now().minus(Duration.ofHours(2)));
+        env.setPreviewActiveUntil(Instant.now().plus(Duration.ofHours(1)));
+        givenEnvironments(EnvironmentStatus.CONNECTED, env);
+
+        lifecycleService.sweep();
+
+        verify(executionEnvironmentService, never()).sleepEnvironmentInternal(any());
+        assertThat(env.getLastActivityAt()).isBefore(Instant.now().minus(Duration.ofHours(1)));
+    }
+
+    @Test
+    void suspend_proceedsWhenPreviewExpired() {
+        ExecutionEnvironment env = sandbox(EnvironmentStatus.CONNECTED);
+        Instant inactiveSince = Instant.now().minus(Duration.ofHours(2));
+        env.setLastActivityAt(inactiveSince);
+        env.setPreviewActiveUntil(Instant.now().minus(Duration.ofMinutes(1)));
+        givenEnvironments(EnvironmentStatus.CONNECTED, env);
+
+        lifecycleService.sweep();
+
+        verify(executionEnvironmentService).sleepEnvironmentInternal(env);
+        assertThat(env.getLastActivityAt()).isEqualTo(inactiveSince);
     }
 
     @Test

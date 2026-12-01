@@ -9,9 +9,11 @@ import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload.Attachment
 import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload.PreviewResult;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload.Attachment;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload.Preview;
+import com.kratisai.controlplane.config.SandboxProperties;
 import com.kratisai.controlplane.model.SandboxExecution;
 import com.kratisai.controlplane.model.SandboxExecutionActivity;
 import com.kratisai.controlplane.model.event.SandboxExecutionActivityEvent;
+import com.kratisai.controlplane.repository.ExecutionEnvironmentRepository;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -94,16 +96,22 @@ public class SandboxPublishService {
     private final BlobStorageService blobStorageService;
     private final SandboxPreviewReachability reachability;
     private final ApplicationEventPublisher eventPublisher;
+    private final ExecutionEnvironmentRepository environmentRepository;
+    private final Duration previewIdleTimeout;
 
     public SandboxPublishService(
             ExecutionActivityPersistenceService activityPersistenceService,
             BlobStorageService blobStorageService,
             SandboxPreviewReachability reachability,
-            ApplicationEventPublisher eventPublisher) {
+            ApplicationEventPublisher eventPublisher,
+            ExecutionEnvironmentRepository environmentRepository,
+            SandboxProperties sandboxProperties) {
         this.activityPersistenceService = activityPersistenceService;
         this.blobStorageService = blobStorageService;
         this.reachability = reachability;
         this.eventPublisher = eventPublisher;
+        this.environmentRepository = environmentRepository;
+        this.previewIdleTimeout = sandboxProperties.getLifecycle().getPreviewIdleTimeout();
     }
 
     /**
@@ -123,8 +131,13 @@ public class SandboxPublishService {
         // the generation so a detection already in flight cannot re-plant the old mode.
         invalidatePreviewState(environmentId, params.port());
 
+        Instant now = Instant.now();
+        Instant activeUntil = now.plus(previewIdleTimeout);
         String previewUrl = previewUrl(environmentId, params.port(), params.path());
-        ActivityDetail detail = ActivityDetail.forPreview(previewUrl, params.label());
+        ActivityDetail detail = ActivityDetail.forPreview(previewUrl, params.label(), activeUntil);
+        if (environmentRepository.recordPreviewPublication(environmentId, now, activeUntil) == 0) {
+            throw new IllegalStateException("Preview can only be published for a connected environment");
+        }
 
         SandboxExecutionActivity row = activityPersistenceService.recordActivity(
                 execution.getId(),

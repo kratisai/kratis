@@ -136,6 +136,7 @@ export interface PlanActivity extends BaseActivity {
 export interface PreviewActivity extends BaseActivity {
   description: string
   detail?: ActivityDetail
+  previewActiveUntil?: string
   previewLabel?: string
   previewUrl?: string
   type: 'preview'

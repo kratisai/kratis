@@ -249,6 +249,10 @@ properties:
       previewLabel:
         type: string
         description: "Human label for the preview, e.g. the app name."
+      previewActiveUntil:
+        type: string
+        format: date-time
+        description: "Deadline while the published preview keeps its sandbox awake."
       attachment:
         type: object
         description: "Uploaded artifact referenced by an attachment activity."

@@ -1,6 +1,6 @@
 import { fireEvent, within } from '@testing-library/react'
 import { act } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ExecutionActivityLog } from '@/components/session/execution-activity-log'
 import { CLIENT_RESULTS } from '@/protocol/client-results'
@@ -106,6 +106,10 @@ describe('Execution Activity Log', () => {
     // Clear activity store
     useActivityStore.getState().clearActivities('current')
     useActivityStore.getState().clearActivities(EXECUTION_ID)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   it('renders server timestamps for end-turn and publish activities', async () => {
@@ -809,6 +813,55 @@ describe('Execution Activity Log', () => {
     expect(document.querySelector('[data-activity-accent="preview"]')).not.toBeNull()
     expect(screen.queryByText('Published changes')).not.toBeInTheDocument()
     expect(screen.queryByText(/View Pull Request/)).not.toBeInTheDocument()
+  })
+
+  it('shows a live preview countdown with discrete extend and stop controls', async () => {
+    const now = Date.parse('2026-10-20T17:32:12.672Z')
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    const ws = setupConnected()
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'PREVIEW',
+      "Published preview 'Web app' on sandbox port 3000",
+      'completed',
+      'preview:3000',
+      {
+        previewActiveUntil: new Date(now + 3 * 60 * 60_000 + 45 * 60_000).toISOString(),
+        previewLabel: 'Web app',
+        previewUrl: '/preview/env-1/3000/',
+      },
+    )
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(await screen.findByText('(available for 3h 45m)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Extend' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop preview' })).toBeInTheDocument()
+    vi.restoreAllMocks()
+  })
+
+  it('retains an expired preview without lifecycle controls', async () => {
+    const ws = setupConnected()
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'PREVIEW',
+      "Published preview 'Web app' on sandbox port 3000",
+      'completed',
+      'preview:3000',
+      {
+        previewActiveUntil: new Date(Date.now() - 60_000).toISOString(),
+        previewLabel: 'Web app',
+        previewUrl: '/preview/env-1/3000/',
+      },
+    )
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(await screen.findByText('(expired)')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Extend' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Stop preview' })).not.toBeInTheDocument()
   })
 
   it('keeps a PR publish green with its pull request link', async () => {
