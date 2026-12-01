@@ -805,7 +805,7 @@ function ExpandedUserMessageBubble({
             aria-expanded={expanded}
             aria-label={expanded ? 'Collapse preview' : 'Show expanded preview'}
             className={cn(
-              'min-w-0 break-words select-text',
+              'min-w-0 text-sm break-words select-text',
               expanded
                 ? 'cursor-pointer overflow-x-auto'
                 : 'line-clamp-3 max-h-[4.5em] cursor-pointer overflow-hidden',
