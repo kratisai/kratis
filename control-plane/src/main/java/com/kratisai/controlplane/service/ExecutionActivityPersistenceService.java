@@ -105,6 +105,10 @@ public class ExecutionActivityPersistenceService {
                 .orElse(false);
     }
 
+    public String serializeDetail(ActivityDetail detail) {
+        return toJson(detail);
+    }
+
     public ActivityDetail detailOf(SandboxExecutionActivity activity) {
         String detail = activity.getDetail();
         if (detail == null || detail.isBlank()) {

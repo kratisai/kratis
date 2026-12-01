@@ -83,6 +83,9 @@ class ExecutionEnvironmentServiceTest {
     @Mock
     private SandboxExecutionActivityRepository activityRepository;
 
+    @Mock
+    private SandboxPreviewReachability previewReachability;
+
     private ExecutionEnvironmentService executionEnvironmentService;
 
     private static final UUID USER_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
@@ -108,6 +111,7 @@ class ExecutionEnvironmentServiceTest {
                 sandboxExecutionService,
                 sandboxProvisioningService,
                 activityPersistenceService,
+                previewReachability,
                 sandboxProperties,
                 transactionManager);
     }
@@ -573,6 +577,7 @@ class ExecutionEnvironmentServiceTest {
     @Test
     void sleepEnvironmentInternal_stampsStateChangeAndSuspendTime() {
         ExecutionEnvironment env = createSandboxEnvironment();
+        env.setPreviewActiveUntil(Instant.now().plus(Duration.ofHours(1)));
         sleepEdgeClaimSucceeds();
         when(sandboxOrchestratorService.getProvider(ExecutionProviderType.DOCKER))
                 .thenReturn(sandboxProvider);
@@ -582,6 +587,8 @@ class ExecutionEnvironmentServiceTest {
 
         assertThat(env.getStatus()).isEqualTo(EnvironmentStatus.SLEEPING);
         assertThat(env.getLastActivityAt()).isNotNull();
+        assertThat(env.getPreviewActiveUntil()).isNull();
+        verify(previewReachability).release(ENV_ID);
     }
 
     @Test

@@ -39,6 +39,7 @@ export interface ActivityDetail {
   messageId?: string
   output?: string
   plan?: PlanEntry[]
+  previewActiveUntil?: string
   previewLabel?: string
   previewUrl?: string
   prNumber?: number

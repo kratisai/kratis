@@ -28,7 +28,7 @@ class SandboxPreviewReachabilityTest {
     void hostTopologyDialsRunnerAddressWithoutJoiningNetwork() throws Exception {
         SandboxPreviewReachability reachability = new SandboxPreviewReachability(processExecutor);
         reachability.runningInContainer = false;
-        when(processExecutor.execute(anyList(), any(), any())).thenReturn(output("10.210.1.3\n"));
+        when(processExecutor.execute(anyList(), any(), any())).thenReturn(output("10.210.1.3|2026-11-30T12:00:00Z\n"));
 
         String upstream = reachability.resolveUpstream(ENV_ID, 3000);
 
@@ -43,9 +43,9 @@ class SandboxPreviewReachabilityTest {
         reachability.runningInContainer = true;
         // Call 1: inspect (IP) then connect (exit 0). Call 2: inspect only (join cached).
         when(processExecutor.execute(anyList(), any(), any()))
-                .thenReturn(output("10.210.1.3\n"))
+                .thenReturn(output("10.210.1.3|2026-11-30T12:00:00Z\n"))
                 .thenReturn(output("connected"))
-                .thenReturn(output("10.210.1.3\n"));
+                .thenReturn(output("10.210.1.3|2026-11-30T12:00:00Z\n"));
 
         assertThat(reachability.resolveUpstream(ENV_ID, 3000)).isEqualTo("http://10.210.1.3:3000");
         assertThat(reachability.resolveUpstream(ENV_ID, 3001)).isEqualTo("http://10.210.1.3:3001");
@@ -56,10 +56,47 @@ class SandboxPreviewReachabilityTest {
     }
 
     @Test
+    void restartedRunnerGenerationTriggersANewNetworkJoin() throws Exception {
+        SandboxPreviewReachability reachability = new SandboxPreviewReachability(processExecutor);
+        reachability.runningInContainer = true;
+        when(processExecutor.execute(anyList(), any(), any()))
+                .thenReturn(output("10.210.1.3|start-1"))
+                .thenReturn(output("container"))
+                .thenReturn(output("connected"))
+                .thenReturn(output("10.210.1.4|start-2"))
+                .thenReturn(output("container"))
+                .thenReturn(output("connected"));
+
+        reachability.resolveUpstream(ENV_ID, 3000);
+        reachability.resolveUpstream(ENV_ID, 3000);
+
+        verify(processExecutor, times(6)).execute(anyList(), any(), any());
+    }
+
+    @Test
+    void releaseClearsCachedNetworkGenerations() throws Exception {
+        SandboxPreviewReachability reachability = new SandboxPreviewReachability(processExecutor);
+        reachability.runningInContainer = true;
+        when(processExecutor.execute(anyList(), any(), any()))
+                .thenReturn(output("10.210.1.3|start-1"))
+                .thenReturn(output("container"))
+                .thenReturn(output("connected"))
+                .thenReturn(output("10.210.1.3|start-1"))
+                .thenReturn(output("container"))
+                .thenReturn(output("connected"));
+
+        reachability.resolveUpstream(ENV_ID, 3000);
+        reachability.release(ENV_ID);
+        reachability.resolveUpstream(ENV_ID, 3000);
+
+        verify(processExecutor, times(6)).execute(anyList(), any(), any());
+    }
+
+    @Test
     void resolveUpstreamThrowsWhenRunnerAddressMissing() throws Exception {
         SandboxPreviewReachability reachability = new SandboxPreviewReachability(processExecutor);
         reachability.runningInContainer = false;
-        when(processExecutor.execute(anyList(), any(), any())).thenReturn(output("\n"));
+        when(processExecutor.execute(anyList(), any(), any())).thenReturn(output("|2026-11-30T12:00:00Z\n"));
 
         assertThatThrownBy(() -> reachability.resolveUpstream(ENV_ID, 3000))
                 .isInstanceOf(SandboxPreviewReachability.PreviewUnreachableException.class)
@@ -81,7 +118,7 @@ class SandboxPreviewReachabilityTest {
         SandboxPreviewReachability reachability = new SandboxPreviewReachability(processExecutor);
         reachability.runningInContainer = true;
         when(processExecutor.execute(anyList(), any(), any()))
-                .thenReturn(output("10.210.1.3\n")) // inspect
+                .thenReturn(output("10.210.1.3|2026-11-30T12:00:00Z\n")) // inspect
                 .thenReturn(new ProcessResult(1, "in use".getBytes(StandardCharsets.UTF_8))); // connect fails
 
         assertThatThrownBy(() -> reachability.resolveUpstream(ENV_ID, 3000))

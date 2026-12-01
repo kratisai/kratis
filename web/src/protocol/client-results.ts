@@ -113,6 +113,7 @@ const activityDetailSchema = z
     messageId: z.string().optional(),
     output: z.string().optional(),
     plan: z.array(planEntrySchema).optional(),
+    previewActiveUntil: z.string().datetime().optional(),
     previewLabel: z.string().optional(),
     previewUrl: z.string().optional(),
     prNumber: z.number().int().optional(),

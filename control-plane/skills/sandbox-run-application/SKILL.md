@@ -86,6 +86,15 @@ The command prints a URL like `/preview/<environmentId>/4173/` on the control-pl
 hand the user a raw sandbox IP or port — those are not reachable from the user's browser. See
 `sandbox-share-with-user` for the full contract.
 
+## Document preview setup in `.kratis/PREVIEWS.md`
+
+After each successful `kratis-share preview`, write or append an entry to
+`workspace/.kratis/PREVIEWS.md` using `references/previews.md`. Record the port, preview label,
+working directory, launch command, required environment variables, and test or health-check
+command. Update an existing entry when its setup changes. The sandbox stays awake while a preview
+is active, for up to 4 hours; the deadline can be extended or the preview can be stopped from the
+activity log. The application process remains under agent control and is not relaunched automatically.
+
 ## 5. Stop cleanly
 
 Find and kill the process, then confirm the port is released:

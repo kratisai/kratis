@@ -3,6 +3,7 @@ package com.kratisai.controlplane.api.wsdto;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import java.time.Instant;
 import java.util.List;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -32,6 +33,7 @@ public record ActivityDetail(
 
         @JsonProperty("previewUrl") String previewUrl,
         @JsonProperty("previewLabel") String previewLabel,
+        @JsonProperty("previewActiveUntil") Instant previewActiveUntil,
         @JsonProperty("attachment") ActivityAttachment attachment) {
 
     /** A published sandbox artifact (image or markdown) shown as an expandable thumbnail. */
@@ -72,6 +74,7 @@ public record ActivityDetail(
                 .providerType(providerType)
                 .previewUrl(previewUrl)
                 .previewLabel(previewLabel)
+                .previewActiveUntil(previewActiveUntil)
                 .attachment(attachment);
     }
 
@@ -98,8 +101,12 @@ public record ActivityDetail(
                 .build();
     }
 
-    public static ActivityDetail forPreview(String previewUrl, String previewLabel) {
-        return builder().previewUrl(previewUrl).previewLabel(previewLabel).build();
+    public static ActivityDetail forPreview(String previewUrl, String previewLabel, Instant previewActiveUntil) {
+        return builder()
+                .previewUrl(previewUrl)
+                .previewLabel(previewLabel)
+                .previewActiveUntil(previewActiveUntil)
+                .build();
     }
 
     public static ActivityDetail forAttachment(ActivityAttachment attachment) {
@@ -160,6 +167,7 @@ public record ActivityDetail(
         private String providerType;
         private String previewUrl;
         private String previewLabel;
+        private Instant previewActiveUntil;
         private ActivityAttachment attachment;
 
         public Builder kind(ActivityKind kind) {
@@ -262,6 +270,11 @@ public record ActivityDetail(
             return this;
         }
 
+        public Builder previewActiveUntil(Instant previewActiveUntil) {
+            this.previewActiveUntil = previewActiveUntil;
+            return this;
+        }
+
         public Builder attachment(ActivityAttachment attachment) {
             this.attachment = attachment;
             return this;
@@ -289,6 +302,7 @@ public record ActivityDetail(
                     providerType,
                     previewUrl,
                     previewLabel,
+                    previewActiveUntil,
                     attachment);
         }
     }

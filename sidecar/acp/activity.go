@@ -132,19 +132,20 @@ type Activity struct {
 // ActivityDetail is the structured detail of an activity event. Every field is
 // optional and omitted when empty.
 type ActivityDetail struct {
-	Kind         ActivityKind        `json:"kind,omitempty"`
-	Title        string              `json:"title,omitempty"`
-	Locations    []ActivityLocation  `json:"locations,omitempty"`
-	Output       string              `json:"output,omitempty"`
-	Diff         *ActivityDiff       `json:"diff,omitempty"`
-	ExitCode     *int                `json:"exitCode,omitempty"`
-	Truncated    bool                `json:"truncated,omitempty"`
-	MessageID    string              `json:"messageId,omitempty"`
-	Role         string              `json:"role,omitempty"`
-	Plan         []PlanEntry         `json:"plan,omitempty"`
-	PreviewURL   string              `json:"previewUrl,omitempty"`
-	PreviewLabel string              `json:"previewLabel,omitempty"`
-	Attachment   *ActivityAttachment `json:"attachment,omitempty"`
+	Kind               ActivityKind        `json:"kind,omitempty"`
+	Title              string              `json:"title,omitempty"`
+	Locations          []ActivityLocation  `json:"locations,omitempty"`
+	Output             string              `json:"output,omitempty"`
+	Diff               *ActivityDiff       `json:"diff,omitempty"`
+	ExitCode           *int                `json:"exitCode,omitempty"`
+	Truncated          bool                `json:"truncated,omitempty"`
+	MessageID          string              `json:"messageId,omitempty"`
+	Role               string              `json:"role,omitempty"`
+	Plan               []PlanEntry         `json:"plan,omitempty"`
+	PreviewURL         string              `json:"previewUrl,omitempty"`
+	PreviewLabel       string              `json:"previewLabel,omitempty"`
+	PreviewActiveUntil string              `json:"previewActiveUntil,omitempty"`
+	Attachment         *ActivityAttachment `json:"attachment,omitempty"`
 }
 
 // AttachmentKind is the closed set of detail.attachment.kind values.

@@ -115,6 +115,10 @@ properties:
       previewUrl:
         type: string
         description: "Control-plane-origin URL for a published sandbox application preview."
+      previewActiveUntil:
+        type: string
+        format: date-time
+        description: "Deadline while the published preview keeps its sandbox awake."
       previewLabel:
         type: string
         description: "Human-readable label for the published preview."

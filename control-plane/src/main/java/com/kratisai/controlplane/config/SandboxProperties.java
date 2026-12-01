@@ -128,6 +128,8 @@ public class SandboxProperties {
 
         private Duration idleTimeout = Duration.ofMinutes(20);
 
+        private Duration previewIdleTimeout = Duration.ofHours(4);
+
         private Duration connectTimeout = Duration.ofMinutes(5);
 
         private Duration settleWindow = Duration.ofMinutes(2);
@@ -158,6 +160,14 @@ public class SandboxProperties {
 
         public void setIdleTimeout(Duration idleTimeout) {
             this.idleTimeout = idleTimeout;
+        }
+
+        public Duration getPreviewIdleTimeout() {
+            return previewIdleTimeout;
+        }
+
+        public void setPreviewIdleTimeout(Duration previewIdleTimeout) {
+            this.previewIdleTimeout = previewIdleTimeout;
         }
 
         public Duration getConnectTimeout() {

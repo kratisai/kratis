@@ -45,6 +45,10 @@ public class ExecutionEnvironment {
     @Column(name = "last_activity_at", nullable = false)
     private Instant lastActivityAt;
 
+    /** Keep-awake deadline from an active preview; the sandbox is not idle until this passes. */
+    @Column(name = "preview_active_until")
+    private Instant previewActiveUntil;
+
     @Column(name = "auth_token", length = 255)
     private String authToken;
 
@@ -148,5 +152,13 @@ public class ExecutionEnvironment {
 
     public void setLastActivityAt(Instant lastActivityAt) {
         this.lastActivityAt = lastActivityAt;
+    }
+
+    public Instant getPreviewActiveUntil() {
+        return previewActiveUntil;
+    }
+
+    public void setPreviewActiveUntil(Instant previewActiveUntil) {
+        this.previewActiveUntil = previewActiveUntil;
     }
 }

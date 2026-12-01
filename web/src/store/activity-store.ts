@@ -1,3 +1,4 @@
+import { toast } from 'sonner'
 import { create } from 'zustand'
 
 import type {
@@ -104,6 +105,14 @@ export function activityTitle(activity: Activity): string {
     case 'warning':
       return 'Warning'
   }
+}
+
+export async function extendPreview(executionId: string, port: number): Promise<void> {
+  await updatePreviewLifecycle(executionId, port, 'extend')
+}
+
+export async function stopPreview(executionId: string, port: number): Promise<void> {
+  await updatePreviewLifecycle(executionId, port, 'stop')
 }
 
 function activityStateFrom(
@@ -298,6 +307,23 @@ function toolTarget(detail: ActivityDetail | undefined): string | undefined {
     return locationPath
   }
   return undefined
+}
+
+async function updatePreviewLifecycle(
+  executionId: string,
+  port: number,
+  action: 'extend' | 'stop',
+): Promise<void> {
+  try {
+    const response = await fetchWithAuth(
+      `/api/v1/executions/${executionId}/previews/${port}/${action}`,
+      { method: 'POST' },
+    )
+    if (!response.ok) throw new Error(`Request failed: ${response.status}`)
+  } catch (error) {
+    toast.error(action === 'extend' ? 'Failed to extend preview' : 'Failed to stop preview')
+    throw error
+  }
 }
 
 export const useActivityStore = create<ExecutionActivityState>((set) => ({
@@ -729,6 +755,7 @@ export const useActivityStore = create<ExecutionActivityState>((set) => ({
           endedAt: idx >= 0 ? (existing[idx].endedAt ?? result.createdAt) : result.createdAt,
           executionId,
           id: idx >= 0 ? existing[idx].id : nextActivityId(),
+          previewActiveUntil: detail?.previewActiveUntil,
           previewLabel: detail?.previewLabel,
           previewUrl: detail?.previewUrl,
           startedAt: idx >= 0 ? existing[idx].startedAt : result.createdAt,

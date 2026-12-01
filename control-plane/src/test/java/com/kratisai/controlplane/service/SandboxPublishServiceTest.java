@@ -16,12 +16,14 @@ import com.kratisai.controlplane.api.wsdto.AttachmentKind;
 import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload.Attachment;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload.Preview;
+import com.kratisai.controlplane.config.SandboxProperties;
 import com.kratisai.controlplane.model.ChatEntity;
 import com.kratisai.controlplane.model.ExecutionEnvironment;
 import com.kratisai.controlplane.model.SandboxExecution;
 import com.kratisai.controlplane.model.SandboxExecutionActivity;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.event.SandboxExecutionActivityEvent;
+import com.kratisai.controlplane.repository.ExecutionEnvironmentRepository;
 import com.kratisai.controlplane.service.SandboxPublishService.PreviewPathMode;
 import java.time.Duration;
 import java.time.Instant;
@@ -41,6 +43,8 @@ class SandboxPublishServiceTest {
     private BlobStorageService blobStorageService;
     private SandboxPreviewReachability reachability;
     private ApplicationEventPublisher eventPublisher;
+    private ExecutionEnvironmentRepository environmentRepository;
+    private SandboxProperties sandboxProperties;
     private SandboxPublishService service;
 
     @BeforeEach
@@ -49,8 +53,15 @@ class SandboxPublishServiceTest {
         blobStorageService = mock(BlobStorageService.class);
         reachability = mock(SandboxPreviewReachability.class);
         eventPublisher = mock(ApplicationEventPublisher.class);
-        service =
-                new SandboxPublishService(activityPersistenceService, blobStorageService, reachability, eventPublisher);
+        environmentRepository = mock(ExecutionEnvironmentRepository.class);
+        sandboxProperties = new SandboxProperties();
+        service = new SandboxPublishService(
+                activityPersistenceService,
+                blobStorageService,
+                reachability,
+                eventPublisher,
+                environmentRepository,
+                sandboxProperties);
     }
 
     @Test
@@ -119,6 +130,8 @@ class SandboxPublishServiceTest {
     @Test
     void publishPreviewRecordsActivityWithPreviewDetail() {
         SandboxExecution execution = execution();
+        when(environmentRepository.recordPreviewPublication(eq(ENV_ID), any(Instant.class), any(Instant.class)))
+                .thenReturn(1);
         when(activityPersistenceService.recordActivity(
                         eq(EXEC_ID),
                         eq(ActivityType.PREVIEW),
@@ -140,7 +153,9 @@ class SandboxPublishServiceTest {
                         eq("Published preview 'Web app' on sandbox port 3000 — note"),
                         eq("preview:3000"),
                         eq(ActivityStatus.COMPLETED),
-                        any(ActivityDetail.class));
+                        org.mockito.ArgumentMatchers.argThat(detail -> detail.previewActiveUntil() != null
+                                && detail.previewActiveUntil().isAfter(Instant.now())));
+        verify(environmentRepository).recordPreviewPublication(eq(ENV_ID), any(Instant.class), any(Instant.class));
         verify(eventPublisher).publishEvent(any(SandboxExecutionActivityEvent.class));
     }
 

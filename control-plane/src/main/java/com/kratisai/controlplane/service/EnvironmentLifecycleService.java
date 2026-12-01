@@ -170,6 +170,13 @@ public class EnvironmentLifecycleService {
                 logger.trace("Idle check: env {} awaits a human answer; skipping", env.getId());
                 continue;
             }
+            if (hasActivePreview(env, now)) {
+                logger.trace(
+                        "Idle check: env {} has active preview until {}; skipping",
+                        env.getId(),
+                        env.getPreviewActiveUntil());
+                continue;
+            }
             if (!elapsed(env.getLastActivityAt(), now, idleTimeout)) {
                 logger.trace("Idle check: env {} quiet since {}; not yet idle", env.getId(), env.getLastActivityAt());
                 continue;
@@ -383,6 +390,11 @@ public class EnvironmentLifecycleService {
             }
         }
         return null;
+    }
+
+    private static boolean hasActivePreview(ExecutionEnvironment env, Instant now) {
+        Instant activeUntil = env.getPreviewActiveUntil();
+        return activeUntil != null && now.isBefore(activeUntil);
     }
 
     private static boolean elapsed(Instant since, Instant now, Duration limit) {

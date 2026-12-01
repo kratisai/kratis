@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -15,6 +16,7 @@ import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload.Attachment;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload.Preview;
 import com.kratisai.controlplane.api.wsdto.RpcErrorException;
+import com.kratisai.controlplane.config.SandboxProperties;
 import com.kratisai.controlplane.model.ChatEntity;
 import com.kratisai.controlplane.model.ExecutionEnvironment;
 import com.kratisai.controlplane.model.SandboxExecution;
@@ -22,12 +24,14 @@ import com.kratisai.controlplane.model.SandboxExecutionActivity;
 import com.kratisai.controlplane.model.SandboxExecutionStatus;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.event.SandboxExecutionActivityEvent;
+import com.kratisai.controlplane.repository.ExecutionEnvironmentRepository;
 import com.kratisai.controlplane.repository.SandboxExecutionRepository;
 import com.kratisai.controlplane.service.BlobStorageService;
 import com.kratisai.controlplane.service.EnvironmentSessionRegistry;
 import com.kratisai.controlplane.service.ExecutionActivityPersistenceService;
 import com.kratisai.controlplane.service.SandboxPreviewReachability;
 import com.kratisai.controlplane.service.SandboxPublishService;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.Optional;
 import java.util.UUID;
@@ -64,14 +68,25 @@ class EnvironmentPreviewRpcHandlerTest {
     @Mock
     private ApplicationEventPublisher eventPublisher;
 
+    @Mock
+    private ExecutionEnvironmentRepository environmentRepository;
+
     private EnvironmentPreviewRpcHandler previewHandler;
     private EnvironmentAttachmentRpcHandler attachmentHandler;
 
     @BeforeEach
     void setUp() {
         EnvironmentExecutionGuard guard = new EnvironmentExecutionGuard(sessionRegistry, executionRepository);
-        SandboxPublishService publishService =
-                new SandboxPublishService(activityPersistenceService, blobStorageService, reachability, eventPublisher);
+        lenient()
+                .when(environmentRepository.recordPreviewPublication(any(), any(), any()))
+                .thenReturn(1);
+        SandboxPublishService publishService = new SandboxPublishService(
+                activityPersistenceService,
+                blobStorageService,
+                reachability,
+                eventPublisher,
+                environmentRepository,
+                new SandboxProperties());
         previewHandler = new EnvironmentPreviewRpcHandler(guard, publishService);
         attachmentHandler = new EnvironmentAttachmentRpcHandler(guard, publishService);
     }
@@ -115,6 +130,7 @@ class EnvironmentPreviewRpcHandlerTest {
                 })
                 .verifyComplete();
 
+        verify(environmentRepository).recordPreviewPublication(eq(ENV_ID), any(Instant.class), any(Instant.class));
         verify(activityPersistenceService)
                 .recordActivity(
                         eq(EXECUTION_ID),
