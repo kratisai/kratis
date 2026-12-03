@@ -77,6 +77,22 @@ public final class ActiveTaskPrompt {
                  - Execute a strict Definition Of Done as defined by the repository. Validate all \
                 quality gates.
 
+                Finally report to the user.
+                 - Write a short final message: what changed, how you verified it, and any
+                remaining risk.
+                 - Share the evidence the user cannot see from the diff. Use the
+                `sandbox-share-with-user` skill; do not invent flags.
+                   - UI or visual change: share the screenshots you captured during
+                validation as image attachments.
+                   - Running application: share the preview URL with `kratis-share preview`.
+                   - Long log or written summary: write a markdown file under `.kratis/` and
+                share it as an attachment.
+                 - Claim a shared attachment or preview only after `kratis-share` exits 0 and
+                prints a `/attachments/...` or `/preview/...` URL.
+                 - Never commit report artifacts. `.kratis/` is git-excluded.
+                 - Do not end the task without the report. A report with no evidence is
+                correct only when the task produced nothing to show.
+
                 ### User Task follows - use the above structure to fully deliver this task
                 =====================================
                 %s
@@ -105,6 +121,18 @@ public final class ActiveTaskPrompt {
 
                 %s
 
+                ## REPORT (platform, immutable)
+
+                Report once, at the end of the task, after the Definition of Done gates pass.
+
+                - Write a short final message: changes, verification, remaining risk.
+                - Share evidence with the `sandbox-share-with-user` skill.
+                - UI or visual change: image attachments from your validation run.
+                - Running application: `kratis-share preview`.
+                - Long log or written summary: markdown attachment from `.kratis/`.
+                - Claim a share only after `kratis-share` exits 0 and prints a URL.
+                - Never commit report artifacts. `.kratis/` is git-excluded.
+
                 ## Agent scratch (agent owns below this line)
 
                 ### Plan
@@ -116,6 +144,11 @@ public final class ActiveTaskPrompt {
                 - [ ] <check> — evidence:
 
                 ### Evidence log
+
+                ### Report
+
+                - [ ] Summary message — what changed, how verified:
+                - [ ] Evidence shared — command + printed URL:
                 """.formatted(canvas, buildAvailableSkillsSection(skills, skillsDir), DOCKER_GUIDANCE, OUTPUT_GUIDANCE);
     }
 
