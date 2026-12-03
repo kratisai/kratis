@@ -120,8 +120,18 @@ jobs:
 
       - name: Create multi-arch release tags
         run: |
-          docker buildx imagetools create \
-            $(printf -- '-t %s ' ${{ steps.meta.outputs.tags }}) \
+          # steps.meta.outputs.tags is newline-separated; splicing it into $(printf ...) makes the
+          # shell execute every tag after the first as a command. Build the args line-wise instead.
+          declare -A seen=()
+          tags=()
+          while IFS= read -r tag; do
+            if [ -z "${tag}" ] || [ -n "${seen[${tag}]:-}" ]; then continue; fi
+            seen["${tag}"]=1
+            tags+=(--tag "${tag}")
+          done <<'TAGS'
+          ${{ steps.meta.outputs.tags }}
+          TAGS
+          docker buildx imagetools create "${tags[@]}" \
             "ghcr.io/${{ github.repository_owner }}/kratis:smoke-${{ github.run_id }}-amd64" \
             "ghcr.io/${{ github.repository_owner }}/kratis:smoke-${{ github.run_id }}-arm64"
 
