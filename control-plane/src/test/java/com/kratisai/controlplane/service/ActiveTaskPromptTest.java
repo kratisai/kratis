@@ -53,6 +53,17 @@ class ActiveTaskPromptTest {
         assertThat(prompt).contains("Finally verify completeness and quality.");
         assertThat(prompt).contains("Re-read the task copy and ensure that all steps have been completed.");
         assertThat(prompt).contains("Execute a strict Definition Of Done as defined by the repository.");
+        assertThat(prompt).contains("Finally report to the user.");
+        assertThat(prompt).contains("sandbox-share-with-user");
+        assertThat(prompt).contains("kratis-share preview");
+        assertThat(prompt).contains("`.kratis/` is git-excluded");
+        assertThat(prompt)
+                .containsSubsequence(
+                        "First, Prepare the environment.",
+                        "Next execute the task.",
+                        "Finally verify completeness and quality.",
+                        "Finally report to the user.",
+                        "### User Task follows - use the above structure to fully deliver this task");
         assertThat(prompt).contains("### User Task follows - use the above structure to fully deliver this task");
         assertThat(prompt).contains("=====================================");
         assertThat(prompt).contains("# Plan\nDo stuff");
@@ -85,6 +96,9 @@ class ActiveTaskPromptTest {
         assertThat(document).contains("$TESTCONTAINERS_HOST_OVERRIDE");
         assertThat(document).contains("## OUTPUT (platform, immutable)");
         assertThat(document).contains("Keep command output bounded");
+        assertThat(document).contains("## REPORT (platform, immutable)");
+        assertThat(document).contains("### Report");
+        assertThat(document).contains("- [ ] Evidence shared — command + printed URL:");
         assertThat(document).contains("## Agent scratch (agent owns below this line)");
         assertThat(document).contains("### Plan");
         assertThat(document).contains("- [ ] step — exit: <command + expected>");
