@@ -115,13 +115,21 @@ public class TeamWikiSchedulerService {
             if (deactivated > 0) {
                 eventPublisher.publishEvent(new TeamEntityChangedEvent(teamId, TeamEntityType.TEAM_WIKI));
             }
+            logger.debug(
+                    "Team wiki build skipped for team {}: {} ingested repositories, at least {} required",
+                    teamId,
+                    ingestedRepoCount,
+                    MIN_INGESTED_REPOS);
             return null;
         }
 
         if (teamWikiBatchRepository.existsByTeamIdAndStatusIn(teamId, ACTIVE_WORK_STATUSES)) {
+            logger.debug("Team wiki build skipped for team {}: build already queued or processing", teamId);
             return null;
         }
         if (!hasRequiredModels(team)) {
+            logger.debug(
+                    "Team wiki build skipped for team {}: ingestion and embedding models must be configured", teamId);
             return null;
         }
 
@@ -130,6 +138,12 @@ public class TeamWikiSchedulerService {
         SnapshotDiff diff =
                 snapshotService.diff(activeBatch != null ? activeBatch.getSourceSnapshot() : null, currentState);
         if (activeBatch != null && !diff.hasStructuralChange()) {
+            if (!diff.reingestedRepos().isEmpty()) {
+                logger.debug(
+                        "Team wiki build skipped for team {}: no structural changes in {} re-ingested repositories",
+                        teamId,
+                        diff.reingestedRepos().size());
+            }
             return null;
         }
 
@@ -137,15 +151,25 @@ public class TeamWikiSchedulerService {
                 .findFirstByTeamIdOrderByStartedAtDesc(teamId)
                 .orElse(null);
         if (isInFailureBackoff(latestBatch, currentState, now)) {
+            logger.debug(
+                    "Team wiki build deferred for team {}: failure backoff until {}",
+                    teamId,
+                    latestBatch.getCompletedAt().plus(config.getFailureBackoff()));
             return null;
         }
 
         Instant dirtySince = resolveDirtySince(teamId, diff, now);
         if (isDeferredByInFlightRepos(teamId, dirtySince, now)) {
+            logger.debug(
+                    "Team wiki build deferred for team {}: repository ingestion in progress until at most {}",
+                    teamId,
+                    dirtySince.plus(config.getMaxDeferral()));
             return null;
         }
 
-        if (resolveQuotaWaitUntil(teamId, now) != null) {
+        Instant quotaUntil = resolveQuotaWaitUntil(teamId, now);
+        if (quotaUntil != null) {
+            logger.debug("Team wiki build deferred for team {}: automatic build quota until {}", teamId, quotaUntil);
             return null;
         }
 

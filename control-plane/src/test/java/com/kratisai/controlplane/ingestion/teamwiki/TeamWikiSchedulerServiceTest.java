@@ -6,15 +6,24 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.verify;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.kratisai.controlplane.ingestion.teamwiki.TeamWikiSchedulerService.DeferralReason;
 import com.kratisai.controlplane.ingestion.teamwiki.TeamWikiSchedulerService.TeamWikiScheduleStatus;
+import com.kratisai.controlplane.model.Ceiling;
+import com.kratisai.controlplane.model.CtxRepoRelation;
+import com.kratisai.controlplane.model.Direction;
 import com.kratisai.controlplane.model.IngestionBatch;
 import com.kratisai.controlplane.model.IngestionStatus;
+import com.kratisai.controlplane.model.Nature;
 import com.kratisai.controlplane.model.Repository;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.TeamWikiBatch;
 import com.kratisai.controlplane.model.TeamWikiBuildMode;
 import com.kratisai.controlplane.model.TeamWikiTriggerKind;
+import com.kratisai.controlplane.repository.CtxRepoRelationRepository;
 import com.kratisai.controlplane.repository.IngestionBatchRepository;
 import com.kratisai.controlplane.repository.TeamWikiBatchRepository;
 import com.kratisai.controlplane.testsupport.DatabaseCleaner;
@@ -26,6 +35,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -49,6 +59,9 @@ class TeamWikiSchedulerServiceTest {
 
     @Autowired
     private TeamWikiBatchRepository teamWikiBatchRepository;
+
+    @Autowired
+    private CtxRepoRelationRepository relationRepository;
 
     @Autowired
     private TeamWikiWorker teamWikiWorker;
@@ -89,6 +102,28 @@ class TeamWikiSchedulerServiceTest {
         ingestionBatchRepository.saveAndFlush(batch);
     }
 
+    private void assertSkippedWithDebugMessage(String reason) {
+        Logger serviceLogger = (Logger) LoggerFactory.getLogger(TeamWikiSchedulerService.class);
+        Level previousLevel = serviceLogger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        serviceLogger.addAppender(appender);
+        serviceLogger.setLevel(Level.DEBUG);
+        String threadName = Thread.currentThread().getName();
+        try {
+            assertThat(schedulerService.evaluateTeam(team.getId())).isNull();
+            assertThat(appender.list)
+                    .anyMatch(event -> event.getLevel() == Level.DEBUG
+                            && threadName.equals(event.getThreadName())
+                            && event.getFormattedMessage().contains(team.getId().toString())
+                            && event.getFormattedMessage().contains(reason));
+        } finally {
+            serviceLogger.detachAppender(appender);
+            appender.stop();
+            serviceLogger.setLevel(previousLevel);
+        }
+    }
+
     @Test
     void evaluateTeam_requiresAtLeastTwoIngestedRepos_andDeactivatesIfBelowThreshold() {
         assertThat(schedulerService.evaluateTeam(team.getId())).isNull();
@@ -116,7 +151,7 @@ class TeamWikiSchedulerServiceTest {
         Repository repo3 = createRepo("repo-three");
         createBatch(repo3, IngestionStatus.PROCESSING, false, null);
 
-        assertThat(schedulerService.evaluateTeam(team.getId())).isNull();
+        assertSkippedWithDebugMessage("repository ingestion in progress");
         TeamWikiScheduleStatus deferredStatus = schedulerService.computeStatus(team.getId());
         assertThat(deferredStatus.dirty()).isTrue();
         assertThat(deferredStatus.deferralReason()).isEqualTo(DeferralReason.IN_FLIGHT_REPOS);
@@ -180,7 +215,7 @@ class TeamWikiSchedulerServiceTest {
         ingestionBatchRepository.saveAndFlush(batch1);
         createBatch(repo1, IngestionStatus.SUCCESS, true, Instant.now());
 
-        assertThat(schedulerService.evaluateTeam(team.getId())).isNull();
+        assertSkippedWithDebugMessage("no structural changes");
         assertThat(schedulerService.computeStatus(team.getId()).nonStructuralChangedRepoCount())
                 .isEqualTo(1);
 
@@ -218,5 +253,40 @@ class TeamWikiSchedulerServiceTest {
         schedulerService.evaluateAllTeams();
         assertThat(schedulerService.computeStatus(team.getId()).deferralReason())
                 .isEqualTo(DeferralReason.FAILURE_BACKOFF);
+    }
+
+    @Test
+    void evaluateTeam_queuesIncrementalWhenRelationTupleIsAdded() {
+        Repository repo2 = createRepo("repo-two");
+        createBatch(repo2, IngestionStatus.SUCCESS, true, Instant.now().minus(5, ChronoUnit.MINUTES));
+
+        TeamWikiBatch active = new TeamWikiBatch(
+                team,
+                TeamWikiBuildMode.FULL,
+                TeamWikiTriggerKind.AUTOMATIC,
+                snapshotService.captureCurrentState(team.getId()).snapshot());
+        active.setStatus(IngestionStatus.SUCCESS);
+        active.setActive(true);
+        active.setCompletedAt(Instant.now().minus(1, ChronoUnit.HOURS));
+        teamWikiBatchRepository.saveAndFlush(active);
+
+        assertThat(schedulerService.computeStatus(team.getId()).dirty()).isFalse();
+
+        IngestionBatch batch2 = ingestionBatchRepository.findActiveByTeamId(team.getId()).stream()
+                .filter(batch -> !batch.getId().equals(batch1.getId()))
+                .findFirst()
+                .orElseThrow();
+        CtxRepoRelation relation = CtxRepoRelation.compareBySqlOrder(repo1.getId(), repo2.getId()) < 0
+                ? new CtxRepoRelation(team.getId(), batch1, batch2, Nature.CALLS, Direction.A_TO_B, Ceiling.CONFIRMED)
+                : new CtxRepoRelation(team.getId(), batch2, batch1, Nature.CALLS, Direction.B_TO_A, Ceiling.CONFIRMED);
+        relationRepository.saveAndFlush(relation);
+
+        TeamWikiScheduleStatus status = schedulerService.computeStatus(team.getId());
+        assertThat(status.dirty()).isTrue();
+
+        UUID incrementalId = schedulerService.evaluateTeam(team.getId());
+        assertThat(incrementalId).isNotNull();
+        assertThat(teamWikiBatchRepository.findById(incrementalId).orElseThrow().getBuildMode())
+                .isEqualTo(TeamWikiBuildMode.INCREMENTAL);
     }
 }

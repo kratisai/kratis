@@ -300,6 +300,78 @@ class TeamWikiGenerationServiceTest {
     }
 
     @Test
+    void generate_incrementalGroundsStalePriorBatchSlugWithCurrentSlugs() {
+        TeamWikiBatch previous = activeTeamWikiBatchWith(WikiPageContentFixtures.WIKI_PAGE_BODY
+                + " See [Orders](/wiki/repo/orders-api/overview) and [Billing](/wiki/repo/billing-api/overview).");
+
+        // Re-ingest orders-api: its pages regenerate under new slugs, so the copied deep link goes stale.
+        IngestionBatch ordersBatch = ingestionBatchRepository.findActiveByTeamId(team.getId()).stream()
+                .filter(candidate -> "commit-hash".equals(candidate.getCommitHash()))
+                .findFirst()
+                .orElseThrow();
+        IngestionBatch reingested = new IngestionBatch(ordersBatch.getRepository());
+        reingested.setStatus(IngestionStatus.SUCCESS);
+        reingested.setCommitHash("orders-commit-2");
+        reingested.setActive(true);
+        IngestionBatch reingestedBatch = ingestionBatchRepository.saveAndFlush(reingested);
+        ordersBatch.setActive(false);
+        ingestionBatchRepository.saveAndFlush(ordersBatch);
+        wikiPageRepository.save(new CtxWikiPage(
+                reingestedBatch,
+                team.getId(),
+                "orders-api",
+                null,
+                "architecture-overview",
+                "Orders Architecture",
+                0,
+                "Orders architecture"));
+
+        TeamWikiBatch incBatch = newBatch(TeamWikiBuildMode.INCREMENTAL);
+        AtomicInteger steps = new AtomicInteger(0);
+        AtomicReference<String> repairPrompt = new AtomicReference<>();
+        fakeChatModel.addMatcher(PromptMatcher.builder()
+                .condition(p -> true)
+                .response(prompt -> {
+                    int step = steps.getAndIncrement();
+                    if (step == 0) {
+                        return textResponse("Incremental update complete.");
+                    }
+                    if (repairPrompt.get() == null && prompt.getContents().contains("The team wiki is incomplete")) {
+                        repairPrompt.set(prompt.getContents());
+                    }
+                    return toolResponse(
+                            "write_team_wiki_page",
+                            Map.of(
+                                    "pageSlug",
+                                    "team-overview",
+                                    "title",
+                                    "Team Landscape",
+                                    "content",
+                                    WikiPageContentFixtures.WIKI_PAGE_BODY
+                                            + " Links [Orders](/wiki/repo/orders-api/architecture-overview) and"
+                                            + " [Billing](/wiki/repo/billing-api/overview)."));
+                })
+                .build());
+
+        var result = generationService.generate(
+                incBatch.getId(),
+                new TeamWikiBatchLogService.BatchLogger(incBatch.getId(), team.getId(), batchLogService));
+
+        assertThat(result.pageCount()).isEqualTo(1);
+        assertThat(previous).isNotNull();
+        assertThat(repairPrompt.get())
+                .contains("/wiki/repo/orders-api/overview")
+                .contains("stale prior-batch slug")
+                .contains("re-ingested")
+                .contains("architecture-overview");
+        assertThat(wikiPageRepository
+                        .findByTeamWikiBatchIdAndPageSlug(incBatch.getId(), "team-overview")
+                        .orElseThrow()
+                        .getContent())
+                .contains("/wiki/repo/orders-api/architecture-overview");
+    }
+
+    @Test
     void generate_incrementalFailsWhenStaleRepoLinkIsNotRepaired() {
         activeTeamWikiBatchWith(
                 WikiPageContentFixtures.WIKI_PAGE_BODY + " Legacy link to [Gone](/wiki/repo/gone-api).");
