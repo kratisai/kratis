@@ -33,7 +33,8 @@ public class DrainExecutorsTestExecutionListener implements TestExecutionListene
             "dispatchExecutor",
             "mermaidRepairExecutor");
 
-    private static final List<String> SCHEDULER_BEAN_NAMES = List.of("usageRefreshScheduler", "wsCleanupScheduler");
+    private static final List<String> SCHEDULER_BEAN_NAMES =
+            List.of("taskScheduler", "usageRefreshScheduler", "wsCleanupScheduler");
 
     public static Set<String> trackedBeanNames() {
         return Stream.concat(EXECUTOR_BEAN_NAMES.stream(), SCHEDULER_BEAN_NAMES.stream())

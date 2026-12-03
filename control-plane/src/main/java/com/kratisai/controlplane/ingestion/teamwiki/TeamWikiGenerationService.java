@@ -7,6 +7,7 @@ import com.kratisai.controlplane.agentloop.ReActLoopFatalException;
 import com.kratisai.controlplane.config.IngestionProperties;
 import com.kratisai.controlplane.ingestion.relations.SynopsisFragments;
 import com.kratisai.controlplane.ingestion.teamwiki.TeamWikiSnapshotService.SnapshotDiff;
+import com.kratisai.controlplane.ingestion.write.WikiLinkStatus;
 import com.kratisai.controlplane.ingestion.write.WikiPageLinkExtractor;
 import com.kratisai.controlplane.model.CtxArchitecturePattern;
 import com.kratisai.controlplane.model.CtxDimension;
@@ -259,10 +260,10 @@ public class TeamWikiGenerationService {
                 .append(String.join(", ", audit.savedSlugs()))
                 .append('\n');
         status.append("- Team page links with no matching page: ")
-                .append(renderLinkMap(audit.missingTeamLinks()))
+                .append(WikiLinkStatus.render(WikiLinkStatus.fromReferrerMap(audit.missingTeamLinks())))
                 .append('\n');
         status.append("- Repository wiki links that are broken: ")
-                .append(renderLinkMap(audit.brokenRepoLinks()))
+                .append(WikiLinkStatus.render(audit.brokenRepoLinks()))
                 .append('\n');
         status.append("- Active repositories with no team wiki link: ")
                 .append(audit.unlinkedRepos().isEmpty() ? "(none)" : String.join(", ", audit.unlinkedRepos()))
@@ -273,14 +274,6 @@ public class TeamWikiGenerationService {
                     .append('\n');
         }
         return status.toString();
-    }
-
-    private static String renderLinkMap(Map<String, List<String>> links) {
-        if (links.isEmpty()) return "(none - all links resolve)";
-        return links.entrySet().stream()
-                .map(entry -> entry.getKey() + " (referenced by: " + String.join(", ", entry.getValue()) + ")")
-                .toList()
-                .toString();
     }
 
     private String repairPrompt(TeamWikiAudit audit) {
@@ -299,9 +292,10 @@ public class TeamWikiGenerationService {
                     .append("remove the links that point at them.\n");
         }
         if (!audit.brokenRepoLinks().isEmpty()) {
-            prompt.append("Repair the broken repository links listed above. Repository links must use the exact ")
-                    .append("form /wiki/repo/{repoName} or /wiki/repo/{repoName}/{pageSlug} for repositories and ")
-                    .append("pages that exist in this build. Update the pages that contain them.\n");
+            prompt.append("Repair the broken repository links listed above; each entry states why it is broken and ")
+                    .append("which current page slugs exist. Reuse the current slug that covers the same topic, ")
+                    .append("choose a different current page when the content moved, or link to the repository root. ")
+                    .append("Do not confirm completion while the status block still reports broken links.\n");
         }
         if (!audit.unlinkedRepos().isEmpty()) {
             prompt.append("Add links to every active repository named above; each must be reachable from the team ")
@@ -344,7 +338,8 @@ public class TeamWikiGenerationService {
 
         Set<String> repoNames = setup.repoPageSlugsByName().keySet();
         Map<String, List<String>> missingTeamLinks = new LinkedHashMap<>();
-        Map<String, List<String>> brokenRepoLinks = new LinkedHashMap<>();
+        Map<String, List<String>> brokenRepoReferrers = new LinkedHashMap<>();
+        Map<String, String> brokenRepoRemedies = new LinkedHashMap<>();
         Set<String> linkedRepos = new LinkedHashSet<>();
         for (CtxWikiPage page : pages) {
             WikiPageLinkExtractor.WikiLinks links = wikiPageLinkExtractor.extractWikiLinks(page.getContent());
@@ -355,8 +350,10 @@ public class TeamWikiGenerationService {
             }
             for (String repoPath : links.repoPaths()) {
                 Optional<TeamWikiLinkResolver.RepoTarget> resolved = TeamWikiLinkResolver.resolve(repoPath, repoNames);
+                String link = "/wiki/repo/" + repoPath;
                 if (resolved.isEmpty()) {
-                    addReferrer(brokenRepoLinks, "/wiki/repo/" + repoPath, page.getPageSlug());
+                    addReferrer(brokenRepoReferrers, link, page.getPageSlug());
+                    brokenRepoRemedies.putIfAbsent(link, REMOVED_REPO_REMEDY);
                     continue;
                 }
                 TeamWikiLinkResolver.RepoTarget target = resolved.get();
@@ -366,10 +363,13 @@ public class TeamWikiGenerationService {
                         && !setup.repoPageSlugsByName()
                                 .getOrDefault(target.repoName(), Set.of())
                                 .contains(pageSlug)) {
-                    addReferrer(brokenRepoLinks, "/wiki/repo/" + repoPath, page.getPageSlug());
+                    addReferrer(brokenRepoReferrers, link, page.getPageSlug());
+                    brokenRepoRemedies.putIfAbsent(link, brokenRepoLinkRemedy(target, setup));
                 }
             }
         }
+        List<WikiLinkStatus.Problem> brokenRepoLinks =
+                WikiLinkStatus.fromReferrerMap(brokenRepoReferrers, brokenRepoRemedies);
 
         List<String> unlinkedRepos =
                 repoNames.stream().filter(name -> !linkedRepos.contains(name)).toList();
@@ -384,10 +384,11 @@ public class TeamWikiGenerationService {
             problems.add("multiple root pages: " + String.join(", ", rootSlugs));
         }
         if (!missingTeamLinks.isEmpty()) {
-            problems.add("team links with no matching page: " + renderLinkMap(missingTeamLinks));
+            problems.add("team links with no matching page: "
+                    + WikiLinkStatus.render(WikiLinkStatus.fromReferrerMap(missingTeamLinks)));
         }
         if (!brokenRepoLinks.isEmpty()) {
-            problems.add("repository links that are broken: " + renderLinkMap(brokenRepoLinks));
+            problems.add("repository links that are broken: " + WikiLinkStatus.render(brokenRepoLinks));
         }
         if (!unlinkedRepos.isEmpty()) {
             problems.add("active repositories with no team wiki link: " + String.join(", ", unlinkedRepos));
@@ -400,7 +401,7 @@ public class TeamWikiGenerationService {
                 savedSlugs,
                 rootSlugs,
                 Map.copyOf(missingTeamLinks),
-                Map.copyOf(brokenRepoLinks),
+                List.copyOf(brokenRepoLinks),
                 unlinkedRepos,
                 unreachable,
                 List.copyOf(problems));
@@ -409,6 +410,28 @@ public class TeamWikiGenerationService {
     private static void addReferrer(Map<String, List<String>> targets, String key, String referrer) {
         List<String> referrers = targets.computeIfAbsent(key, ignored -> new ArrayList<>());
         if (!referrers.contains(referrer)) referrers.add(referrer);
+    }
+
+    private static final String REMOVED_REPO_REMEDY =
+            "repository is no longer active in this build; remove the link or point it at an active repository";
+
+    /**
+     * The remedy grounds the agent in the current slugs and leaves the reuse-or-rename decision to it.
+     */
+    private String brokenRepoLinkRemedy(TeamWikiLinkResolver.RepoTarget target, GenerationSetup setup) {
+        Set<String> currentSlugs = setup.repoPageSlugsByName().getOrDefault(target.repoName(), Set.of());
+        boolean priorBatchSlug = setup.priorRepoPageSlugsByName()
+                .getOrDefault(target.repoName(), Set.of())
+                .contains(target.pageSlug());
+        String cause = priorBatchSlug
+                ? "stale prior-batch slug: the repository was re-ingested and its wiki pages were regenerated"
+                : "unknown page slug: it exists in neither the previous nor the current page list";
+        String current = currentSlugs.isEmpty()
+                ? "the repository currently has no wiki pages"
+                : "current page slugs: " + currentSlugs;
+        return cause + "; " + current
+                + ". Reuse the current slug that covers the same topic, choose a different current page if the "
+                + "content moved, or link to the repository root /wiki/repo/" + target.repoName() + ".";
     }
 
     private List<String> unreachableFromRoot(List<CtxWikiPage> pages, String rootSlug) {
@@ -436,7 +459,7 @@ public class TeamWikiGenerationService {
             List<String> savedSlugs,
             List<String> rootSlugs,
             Map<String, List<String>> missingTeamLinks,
-            Map<String, List<String>> brokenRepoLinks,
+            List<WikiLinkStatus.Problem> brokenRepoLinks,
             List<String> unlinkedRepos,
             List<String> unreachableSlugs,
             List<String> problems) {}
@@ -455,6 +478,15 @@ public class TeamWikiGenerationService {
                 .findByTeamIdAndIsActiveTrue(team.getId())
                 .orElse(null);
 
+        Map<String, UUID> repoBatchIdsByName = new LinkedHashMap<>();
+        for (RepoEntry repo : snapshot.repos()) {
+            repoBatchIdsByName.put(repo.repoName(), repo.batchId());
+        }
+
+        RepoInventory inventory = buildRepoInventory(snapshot.repos());
+        Map<String, Set<String>> priorRepoPageSlugsByName =
+                previousActive == null ? Map.of() : priorRepoPageSlugsByName(previousActive.getSourceSnapshot());
+
         TeamWikiBuildMode effectiveMode = batch.getBuildMode();
         if (effectiveMode == TeamWikiBuildMode.INCREMENTAL && previousActive != null) {
             copyPreviousPages(previousActive.getId(), batch);
@@ -462,12 +494,6 @@ public class TeamWikiGenerationService {
             effectiveMode = TeamWikiBuildMode.FULL;
         }
 
-        Map<String, UUID> repoBatchIdsByName = new LinkedHashMap<>();
-        for (RepoEntry repo : snapshot.repos()) {
-            repoBatchIdsByName.put(repo.repoName(), repo.batchId());
-        }
-
-        RepoInventory inventory = buildRepoInventory(snapshot.repos());
         String relationsSection = buildRelationsSection(snapshot, team.getId());
         String deltaSection = effectiveMode == TeamWikiBuildMode.INCREMENTAL
                 ? buildDeltaSection(previousActive.getSourceSnapshot(), snapshot)
@@ -487,8 +513,22 @@ public class TeamWikiGenerationService {
                 snapshot,
                 repoBatchIdsByName,
                 inventory.pageSlugsByName(),
+                priorRepoPageSlugsByName,
                 systemPrompt,
                 userPrompt);
+    }
+
+    private Map<String, Set<String>> priorRepoPageSlugsByName(TeamWikiSourceSnapshot previousSnapshot) {
+        Map<String, Set<String>> prior = new LinkedHashMap<>();
+        for (RepoEntry repo : previousSnapshot.repos()) {
+            Set<String> slugs = ctxWikiPageRepository.findByBatchId(repo.batchId()).stream()
+                    .map(CtxWikiPage::getPageSlug)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            if (!slugs.isEmpty()) {
+                prior.put(repo.repoName(), slugs);
+            }
+        }
+        return Map.copyOf(prior);
     }
 
     private void copyPreviousPages(UUID previousBatchId, TeamWikiBatch targetBatch) {
@@ -719,8 +759,10 @@ public class TeamWikiGenerationService {
                   2. Update only the pages affected by the delta below, add pages for new clusters/repos, and call
                      `delete_team_wiki_page` for any obsolete pages (for example, deleted repositories).
                   3. Preserve unchanged pages as-is so prior work is not discarded.
-                  4. Repair links on pages you did not otherwise change: the 'Current team wiki status' block reports
-                     repository links that no longer resolve because a repository or page was removed or re-ingested.
+                  4. Repair links on pages you did not otherwise change: the 'Current team wiki status' block lists
+                     repository links that no longer resolve, each with its reason and the repository's current page
+                     slugs. Reuse the current slug that covers the same topic, change it when the content moved, or
+                     link to the repository root.
                   5. Keep exactly one root page. Omitting parentPageSlug when updating a page keeps that page's
                      current parent; pass parentPageSlug explicitly only to create a child page or to reparent.
                   """ : """
@@ -832,6 +874,7 @@ public class TeamWikiGenerationService {
             TeamWikiSourceSnapshot snapshot,
             Map<String, UUID> repoBatchIdsByName,
             Map<String, Set<String>> repoPageSlugsByName,
+            Map<String, Set<String>> priorRepoPageSlugsByName,
             String systemPrompt,
             String userPrompt) {}
 }

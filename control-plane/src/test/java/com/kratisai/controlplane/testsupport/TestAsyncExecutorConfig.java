@@ -19,6 +19,7 @@ public class TestAsyncExecutorConfig {
 
     public static final String DISPATCH_EXECUTOR_BEAN_NAME = "dispatchExecutor";
     public static final String MERMAID_REPAIR_EXECUTOR_BEAN_NAME = "mermaidRepairExecutor";
+    public static final String TASK_SCHEDULER_BEAN_NAME = "taskScheduler";
     public static final String USAGE_REFRESH_SCHEDULER_BEAN_NAME = "usageRefreshScheduler";
     public static final String WS_CLEANUP_SCHEDULER_BEAN_NAME = "wsCleanupScheduler";
 
@@ -37,6 +38,13 @@ public class TestAsyncExecutorConfig {
                         MERMAID_REPAIR_EXECUTOR_BEAN_NAME,
                         BeanDefinitionBuilder.genericBeanDefinition(TrackingVirtualThreadExecutor.class)
                                 .setDestroyMethodName("close"));
+                replace(
+                        registry,
+                        TASK_SCHEDULER_BEAN_NAME,
+                        BeanDefinitionBuilder.genericBeanDefinition(TrackingTaskScheduler.class)
+                                .addPropertyValue("poolSize", 4)
+                                .addPropertyValue("threadNamePrefix", "test-scheduled-")
+                                .addPropertyValue("removeOnCancelPolicy", true));
                 replace(
                         registry,
                         USAGE_REFRESH_SCHEDULER_BEAN_NAME,

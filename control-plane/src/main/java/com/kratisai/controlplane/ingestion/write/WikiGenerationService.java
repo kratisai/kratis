@@ -219,11 +219,7 @@ public class WikiGenerationService {
                 .append(
                         audit.missingLinks().isEmpty()
                                 ? "(none - all internal links resolve)"
-                                : audit.missingLinks().entrySet().stream()
-                                        .map(entry -> entry.getKey() + " (referenced by: "
-                                                + String.join(", ", entry.getValue()) + ")")
-                                        .toList()
-                                        .toString())
+                                : WikiLinkStatus.render(WikiLinkStatus.fromReferrerMap(audit.missingLinks())))
                 .append('\n');
         if (!audit.unreachableSlugs().isEmpty()) {
             status.append("- Pages not reachable from the root: ")
@@ -272,10 +268,7 @@ public class WikiGenerationService {
         }
         if (!missingLinks.isEmpty()) {
             problems.add("links with no matching page: "
-                    + missingLinks.entrySet().stream()
-                            .map(entry ->
-                                    entry.getKey() + " (referenced by: " + String.join(", ", entry.getValue()) + ")")
-                            .toList());
+                    + WikiLinkStatus.render(WikiLinkStatus.fromReferrerMap(missingLinks)));
         }
         if (!unreachable.isEmpty()) {
             problems.add("pages not reachable from the root: " + String.join(", ", unreachable));
