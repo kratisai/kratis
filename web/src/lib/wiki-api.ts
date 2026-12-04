@@ -49,7 +49,7 @@ export interface WikiPageDto {
 
 type TeamWikiBuildStatus = 'FAILED' | 'PROCESSING' | 'QUEUED' | 'SUCCESS'
 
-type TeamWikiDeferralReason = 'FAILURE_BACKOFF' | 'IN_FLIGHT_REPOS' | 'NONE' | 'QUOTA_REACHED'
+type TeamWikiDeferralReason = 'FAILURE_SUPPRESSED' | 'IN_FLIGHT_REPOS' | 'NONE' | 'QUOTA_REACHED'
 
 type TeamWikiTriggerKind = 'AUTOMATIC' | 'MANUAL'
 

@@ -110,14 +110,10 @@ class TeamWikiCoverageTest {
         twProps.setEnabled(false);
         twProps.setMaxDeferral(Duration.ofMinutes(45));
         twProps.setMaxBuildsPer24h(2);
-        twProps.setPollInterval(Duration.ofSeconds(15));
-        twProps.setFailureBackoff(Duration.ofMinutes(10));
         twProps.setMaxIterations(20);
         assertThat(twProps.isEnabled()).isFalse();
         assertThat(twProps.getMaxDeferral()).isEqualTo(Duration.ofMinutes(45));
         assertThat(twProps.getMaxBuildsPer24h()).isEqualTo(2);
-        assertThat(twProps.getPollInterval()).isEqualTo(Duration.ofSeconds(15));
-        assertThat(twProps.getFailureBackoff()).isEqualTo(Duration.ofMinutes(10));
         assertThat(twProps.getMaxIterations()).isEqualTo(20);
     }
 

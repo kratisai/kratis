@@ -3,11 +3,13 @@ package com.kratisai.controlplane.service;
 import com.kratisai.controlplane.api.restdto.*;
 import com.kratisai.controlplane.config.SandboxProperties;
 import com.kratisai.controlplane.model.*;
+import com.kratisai.controlplane.model.event.TeamWikiInputsChangedEvent;
 import com.kratisai.controlplane.model.event.UserEntityChangedEvent;
 import com.kratisai.controlplane.model.event.UserEntityType;
 import com.kratisai.controlplane.repository.*;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
@@ -87,11 +89,11 @@ public class TeamService {
     }
 
     @Transactional
-    public TeamDto createDefaultTeam(UUID userId) {
+    public void createDefaultTeam(UUID userId) {
         User user = userRepository.getReferenceById(userId);
         String teamName = user.getDisplayName() + "'s Team";
         CreateTeamRequest request = new CreateTeamRequest(teamName, "Default team for " + user.getDisplayName());
-        return createTeam(userId, request, true);
+        createTeam(userId, request, true);
     }
 
     public List<TeamDto> listTeamsForUser(UUID userId) {
@@ -169,6 +171,15 @@ public class TeamService {
                 .findById(teamId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Team not found"));
 
+        UUID previousIngestionProviderId = team.getIngestionProvider() != null
+                ? team.getIngestionProvider().getId()
+                : null;
+        String previousIngestionModel = team.getIngestionModel();
+        UUID previousEmbeddingProviderId = team.getEmbeddingProvider() != null
+                ? team.getEmbeddingProvider().getId()
+                : null;
+        String previousEmbeddingModel = team.getEmbeddingModel();
+
         if (request.name() != null) {
             team.setName(request.name());
         }
@@ -205,6 +216,20 @@ public class TeamService {
         }
 
         teamRepository.save(team);
+
+        UUID currentIngestionProviderId = team.getIngestionProvider() != null
+                ? team.getIngestionProvider().getId()
+                : null;
+        UUID currentEmbeddingProviderId = team.getEmbeddingProvider() != null
+                ? team.getEmbeddingProvider().getId()
+                : null;
+        boolean modelsChanged = !Objects.equals(previousIngestionProviderId, currentIngestionProviderId)
+                || !Objects.equals(previousIngestionModel, team.getIngestionModel())
+                || !Objects.equals(previousEmbeddingProviderId, currentEmbeddingProviderId)
+                || !Objects.equals(previousEmbeddingModel, team.getEmbeddingModel());
+        if (modelsChanged) {
+            eventPublisher.publishEvent(new TeamWikiInputsChangedEvent(teamId, "team model configuration changed"));
+        }
 
         List<TeamMember> currentMembers = teamMemberRepository.findByTeamId(teamId);
         for (TeamMember member : currentMembers) {

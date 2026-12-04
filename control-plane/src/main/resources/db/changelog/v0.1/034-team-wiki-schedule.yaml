@@ -1,0 +1,37 @@
+databaseChangeLog:
+  - changeSet:
+      id: 034-team-wiki-schedule
+      author: kratis
+      changes:
+        - createTable:
+            tableName: team_wiki_schedules
+            columns:
+              - column:
+                  name: team_id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    primaryKeyName: team_wiki_schedules_pkey
+                    nullable: false
+              - column:
+                  name: requested_at
+                  type: TIMESTAMPTZ
+                  defaultValueComputed: now()
+                  constraints:
+                    nullable: false
+              - column:
+                  name: not_before
+                  type: TIMESTAMPTZ
+              - column:
+                  name: dirty_since
+                  type: TIMESTAMPTZ
+              - column:
+                  name: reason
+                  type: VARCHAR(100)
+        - addForeignKeyConstraint:
+            baseTableName: team_wiki_schedules
+            baseColumnNames: team_id
+            constraintName: fk_team_wiki_schedules_team
+            referencedTableName: teams
+            referencedColumnNames: id
+            onDelete: CASCADE
