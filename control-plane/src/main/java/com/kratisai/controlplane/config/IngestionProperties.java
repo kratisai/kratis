@@ -200,8 +200,6 @@ public class IngestionProperties {
         private boolean enabled = true;
         private Duration maxDeferral = Duration.ofMinutes(90);
         private int maxBuildsPer24h = 4;
-        private Duration pollInterval = Duration.ofSeconds(30);
-        private Duration failureBackoff = Duration.ofMinutes(30);
         private int maxIterations = 35;
 
         public boolean isEnabled() {
@@ -226,22 +224,6 @@ public class IngestionProperties {
 
         public void setMaxBuildsPer24h(int maxBuildsPer24h) {
             this.maxBuildsPer24h = maxBuildsPer24h;
-        }
-
-        public Duration getPollInterval() {
-            return pollInterval;
-        }
-
-        public void setPollInterval(Duration pollInterval) {
-            this.pollInterval = pollInterval;
-        }
-
-        public Duration getFailureBackoff() {
-            return failureBackoff;
-        }
-
-        public void setFailureBackoff(Duration failureBackoff) {
-            this.failureBackoff = failureBackoff;
         }
 
         public int getMaxIterations() {

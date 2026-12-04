@@ -584,8 +584,8 @@ function formatStatusBadge(status: TeamWikiStatusDto | undefined) {
         ? 'Deferred (repos ingesting)'
         : status.deferralReason === 'QUOTA_REACHED'
           ? 'Deferred (24h cap)'
-          : status.deferralReason === 'FAILURE_BACKOFF'
-            ? 'Retry scheduled'
+          : status.deferralReason === 'FAILURE_SUPPRESSED'
+            ? 'Waiting for new inputs'
             : 'Update pending'
     return (
       <Badge className="gap-1.5" variant="outline">

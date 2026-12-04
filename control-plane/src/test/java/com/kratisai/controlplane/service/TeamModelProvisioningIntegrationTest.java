@@ -8,6 +8,7 @@ import com.kratisai.controlplane.model.ModelProvider;
 import com.kratisai.controlplane.model.ProviderModel;
 import com.kratisai.controlplane.model.ProviderType;
 import com.kratisai.controlplane.model.Team;
+import com.kratisai.controlplane.model.event.TeamWikiInputsChangedEvent;
 import com.kratisai.controlplane.repository.ModelProviderRepository;
 import com.kratisai.controlplane.repository.TeamRepository;
 import com.kratisai.controlplane.testsupport.DatabaseCleaner;
@@ -18,9 +19,12 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 
 @UseRealLlmClient
 @SpringIntegrationTest
+@RecordApplicationEvents
 class TeamModelProvisioningIntegrationTest {
 
     @Autowired
@@ -44,6 +48,24 @@ class TeamModelProvisioningIntegrationTest {
     @BeforeEach
     void setUp() {
         databaseCleaner.cleanAll();
+    }
+
+    @Test
+    void updateTeam_withUnchangedModels_doesNotPublishWikiInputsChangedEvent(ApplicationEvents events) {
+        TestDataFactory.TestContext ctx = testDataFactory.createUserAndTeam();
+        Team team = teamRepository.findById(ctx.team().getId()).orElseThrow();
+        UpdateTeamRequest request = new UpdateTeamRequest(
+                null,
+                null,
+                null,
+                team.getIngestionProvider().getId(),
+                team.getIngestionModel(),
+                team.getEmbeddingProvider().getId(),
+                team.getEmbeddingModel());
+
+        teamService.updateTeam(ctx.user().getId(), team.getId(), request);
+
+        assertThat(events.stream(TeamWikiInputsChangedEvent.class)).isEmpty();
     }
 
     @Test

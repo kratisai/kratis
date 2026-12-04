@@ -2,6 +2,7 @@ package com.kratisai.controlplane.ingestion.teamwiki;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.verify;
@@ -10,6 +11,8 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.kratisai.controlplane.api.wsdto.IngestionStatusEvent;
+import com.kratisai.controlplane.config.IngestionProperties;
 import com.kratisai.controlplane.ingestion.teamwiki.TeamWikiSchedulerService.DeferralReason;
 import com.kratisai.controlplane.ingestion.teamwiki.TeamWikiSchedulerService.TeamWikiScheduleStatus;
 import com.kratisai.controlplane.model.Ceiling;
@@ -23,20 +26,29 @@ import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.TeamWikiBatch;
 import com.kratisai.controlplane.model.TeamWikiBuildMode;
 import com.kratisai.controlplane.model.TeamWikiTriggerKind;
+import com.kratisai.controlplane.model.event.TeamEntityChangedEvent;
+import com.kratisai.controlplane.model.event.TeamEntityType;
+import com.kratisai.controlplane.model.event.TeamWikiInputsChangedEvent;
 import com.kratisai.controlplane.repository.CtxRepoRelationRepository;
 import com.kratisai.controlplane.repository.IngestionBatchRepository;
+import com.kratisai.controlplane.repository.TeamRepository;
 import com.kratisai.controlplane.repository.TeamWikiBatchRepository;
 import com.kratisai.controlplane.testsupport.DatabaseCleaner;
 import com.kratisai.controlplane.testsupport.SpringIntegrationTest;
 import com.kratisai.controlplane.testsupport.TestDataFactory;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 @SpringIntegrationTest
@@ -61,17 +73,32 @@ class TeamWikiSchedulerServiceTest {
     private TeamWikiBatchRepository teamWikiBatchRepository;
 
     @Autowired
+    private TeamRepository teamRepository;
+
+    @Autowired
     private CtxRepoRelationRepository relationRepository;
 
     @Autowired
     private TeamWikiWorker teamWikiWorker;
 
+    @Autowired
+    private IngestionProperties ingestionProperties;
+
+    @Autowired
+    private ApplicationEventPublisher eventPublisher;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
     private Team team;
     private Repository repo1;
     private IngestionBatch batch1;
+    private boolean previousTeamWikiEnabled;
 
     @BeforeEach
     void setUp() {
+        previousTeamWikiEnabled = ingestionProperties.getTeamWiki().isEnabled();
+        ingestionProperties.getTeamWiki().setEnabled(true);
         doNothing().when(teamWikiWorker).runBuild(any());
         databaseCleaner.cleanAll();
         TestDataFactory.TestContext ctx = testDataFactory.createDefaultContext("Sched Team", "repo-one");
@@ -86,6 +113,7 @@ class TeamWikiSchedulerServiceTest {
 
     @AfterEach
     void tearDown() {
+        ingestionProperties.getTeamWiki().setEnabled(previousTeamWikiEnabled);
         databaseCleaner.cleanAll();
     }
 
@@ -237,7 +265,7 @@ class TeamWikiSchedulerServiceTest {
     }
 
     @Test
-    void evaluateAllTeams_respectsFailureBackoffUntilNewerRepoEvent() {
+    void evaluateTeam_suppressesAutomaticBuildWhenFailedInputsAreUnchanged() {
         Repository repo2 = createRepo("repo-two");
         createBatch(repo2, IngestionStatus.SUCCESS, true, Instant.now().minus(5, ChronoUnit.MINUTES));
 
@@ -250,9 +278,193 @@ class TeamWikiSchedulerServiceTest {
         failed.setCompletedAt(Instant.now().minus(1, ChronoUnit.MINUTES));
         teamWikiBatchRepository.saveAndFlush(failed);
 
-        schedulerService.evaluateAllTeams();
+        assertThat(schedulerService.evaluateTeam(team.getId())).isNull();
         assertThat(schedulerService.computeStatus(team.getId()).deferralReason())
-                .isEqualTo(DeferralReason.FAILURE_BACKOFF);
+                .isEqualTo(DeferralReason.FAILURE_SUPPRESSED);
+        assertThat(schedulerService.computeStatus(team.getId()).nextEligibleAt())
+                .isNull();
+
+        // Time alone never clears the suppression.
+        schedulerService.reconcileOnStartup();
+        assertThat(schedulerService.evaluateTeam(team.getId())).isNull();
+    }
+
+    @Test
+    void evaluateTeam_retriesWhenInputsChangeAfterFailure() {
+        Repository repo2 = createRepo("repo-two");
+        createBatch(repo2, IngestionStatus.SUCCESS, true, Instant.now().minus(5, ChronoUnit.MINUTES));
+
+        TeamWikiBatch failed = new TeamWikiBatch(
+                team,
+                TeamWikiBuildMode.FULL,
+                TeamWikiTriggerKind.AUTOMATIC,
+                snapshotService.captureCurrentState(team.getId()).snapshot());
+        failed.setStatus(IngestionStatus.FAILED);
+        failed.setCompletedAt(Instant.now().minus(1, ChronoUnit.MINUTES));
+        teamWikiBatchRepository.saveAndFlush(failed);
+
+        assertThat(schedulerService.evaluateTeam(team.getId())).isNull();
+
+        // Re-ingest repo1 with a new commit. The wiki is still dirty because no active wiki exists.
+        batch1.setActive(false);
+        ingestionBatchRepository.saveAndFlush(batch1);
+        createBatch(repo1, IngestionStatus.SUCCESS, true, Instant.now());
+
+        UUID queuedId = schedulerService.evaluateTeam(team.getId());
+        assertThat(queuedId).isNotNull();
+        assertThat(teamWikiBatchRepository.findById(queuedId).orElseThrow().getSourceSnapshot())
+                .isNotEqualTo(failed.getSourceSnapshot());
+    }
+
+    @Test
+    void triggerManualBuild_bypassesFailureSuppression() {
+        Repository repo2 = createRepo("repo-two");
+        createBatch(repo2, IngestionStatus.SUCCESS, true, Instant.now().minus(5, ChronoUnit.MINUTES));
+
+        TeamWikiBatch failed = new TeamWikiBatch(
+                team,
+                TeamWikiBuildMode.FULL,
+                TeamWikiTriggerKind.AUTOMATIC,
+                snapshotService.captureCurrentState(team.getId()).snapshot());
+        failed.setStatus(IngestionStatus.FAILED);
+        failed.setCompletedAt(Instant.now().minus(1, ChronoUnit.MINUTES));
+        teamWikiBatchRepository.saveAndFlush(failed);
+
+        assertThat(schedulerService.evaluateTeam(team.getId())).isNull();
+        TeamWikiBatch manual = schedulerService.triggerManualBuild(team.getId(), TeamWikiBuildMode.FULL);
+        assertThat(manual.getTriggerKind()).isEqualTo(TeamWikiTriggerKind.MANUAL);
+        verify(teamWikiWorker).runBuild(manual.getId());
+    }
+
+    @Test
+    void requestEvaluation_runsCoalescedAutomaticEvaluation() {
+        Repository repo2 = createRepo("repo-two");
+        createBatch(repo2, IngestionStatus.SUCCESS, true, Instant.now().minus(5, ChronoUnit.MINUTES));
+
+        for (int i = 0; i < 5; i++) {
+            schedulerService.requestEvaluation(team.getId(), "test event");
+        }
+
+        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).untilAsserted(() -> assertThat(
+                        teamWikiBatchRepository.findByTeamIdOrderByStartedAtDesc(team.getId()))
+                .hasSize(1));
+        await().during(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertThat(
+                        teamWikiBatchRepository.findByTeamIdOrderByStartedAtDesc(team.getId()))
+                .hasSize(1));
+    }
+
+    @Test
+    void reconcileOnStartup_queuesDirtyTeamsOnce() {
+        Repository repo2 = createRepo("repo-two");
+        createBatch(repo2, IngestionStatus.SUCCESS, true, Instant.now().minus(5, ChronoUnit.MINUTES));
+
+        schedulerService.reconcileOnStartup();
+
+        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).untilAsserted(() -> assertThat(
+                        teamWikiBatchRepository.findByTeamIdOrderByStartedAtDesc(team.getId()))
+                .hasSize(1));
+        await().during(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertThat(
+                        teamWikiBatchRepository.findByTeamIdOrderByStartedAtDesc(team.getId()))
+                .hasSize(1));
+    }
+
+    @Test
+    void evaluateTeam_doesNotRetryWhenOnlyModelConfigurationChangesAfterFailure() {
+        Repository repo2 = createRepo("repo-two");
+        createBatch(repo2, IngestionStatus.SUCCESS, true, Instant.now().minus(5, ChronoUnit.MINUTES));
+
+        TeamWikiBatch failed = new TeamWikiBatch(
+                team,
+                TeamWikiBuildMode.FULL,
+                TeamWikiTriggerKind.AUTOMATIC,
+                snapshotService.captureCurrentState(team.getId()).snapshot());
+        failed.setStatus(IngestionStatus.FAILED);
+        failed.setCompletedAt(Instant.now().minus(1, ChronoUnit.MINUTES));
+        teamWikiBatchRepository.saveAndFlush(failed);
+
+        assertThat(schedulerService.evaluateTeam(team.getId())).isNull();
+
+        team.setIngestionModel("gpt-5");
+        teamRepository.saveAndFlush(team);
+
+        assertThat(schedulerService.evaluateTeam(team.getId())).isNull();
+        assertThat(schedulerService.computeStatus(team.getId()).deferralReason())
+                .isEqualTo(DeferralReason.FAILURE_SUPPRESSED);
+    }
+
+    @Test
+    void repositoryChangedEvent_requestsEvaluation() {
+        Repository repo2 = createRepo("repo-two");
+        createBatch(repo2, IngestionStatus.SUCCESS, true, Instant.now().minus(5, ChronoUnit.MINUTES));
+
+        new TransactionTemplate(transactionManager)
+                .executeWithoutResult(status -> eventPublisher.publishEvent(
+                        new TeamEntityChangedEvent(team.getId(), TeamEntityType.REPOSITORIES)));
+
+        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).untilAsserted(() -> assertThat(
+                        teamWikiBatchRepository.findByTeamIdOrderByStartedAtDesc(team.getId()))
+                .isNotEmpty());
+    }
+
+    @Test
+    void modelConfigurationEvent_requestsEvaluation() {
+        Repository repo2 = createRepo("repo-two");
+        createBatch(repo2, IngestionStatus.SUCCESS, true, Instant.now().minus(5, ChronoUnit.MINUTES));
+
+        new TransactionTemplate(transactionManager)
+                .executeWithoutResult(status -> eventPublisher.publishEvent(
+                        new TeamWikiInputsChangedEvent(team.getId(), "model configuration changed")));
+
+        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).untilAsserted(() -> assertThat(
+                        teamWikiBatchRepository.findByTeamIdOrderByStartedAtDesc(team.getId()))
+                .isNotEmpty());
+    }
+
+    @Test
+    void ingestionTerminalEvent_requestsEvaluation() {
+        Repository repo2 = createRepo("repo-two");
+        createBatch(repo2, IngestionStatus.SUCCESS, true, Instant.now().minus(5, ChronoUnit.MINUTES));
+
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            IngestionBatch loaded = ingestionBatchRepository
+                    .findByIdWithRepositoryAndTeam(batch1.getId())
+                    .orElseThrow();
+            eventPublisher.publishEvent(new IngestionStatusEvent(loaded));
+        });
+
+        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).untilAsserted(() -> assertThat(
+                        teamWikiBatchRepository.findByTeamIdOrderByStartedAtDesc(team.getId()))
+                .isNotEmpty());
+    }
+
+    @Test
+    void quotaWaitTimeUsesTheAttemptThatFreesASlot() {
+        Repository repo2 = createRepo("repo-two");
+        createBatch(repo2, IngestionStatus.SUCCESS, true, Instant.now().minus(5, ChronoUnit.MINUTES));
+
+        Instant base = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        List<Instant> startedAt = List.of(
+                base.minus(5, ChronoUnit.HOURS),
+                base.minus(4, ChronoUnit.HOURS),
+                base.minus(3, ChronoUnit.HOURS),
+                base.minus(2, ChronoUnit.HOURS),
+                base.minus(1, ChronoUnit.HOURS));
+        for (Instant started : startedAt) {
+            TeamWikiBatch past = new TeamWikiBatch(
+                    team,
+                    TeamWikiBuildMode.INCREMENTAL,
+                    TeamWikiTriggerKind.AUTOMATIC,
+                    snapshotService.captureCurrentState(team.getId()).snapshot());
+            past.setStatus(IngestionStatus.SUCCESS);
+            past.setStartedAt(started);
+            past.setCompletedAt(started);
+            teamWikiBatchRepository.saveAndFlush(past);
+        }
+
+        schedulerService.evaluateTeam(team.getId());
+        TeamWikiScheduleStatus status = schedulerService.computeStatus(team.getId());
+        assertThat(status.deferralReason()).isEqualTo(DeferralReason.QUOTA_REACHED);
+        assertThat(status.nextEligibleAt()).isEqualTo(startedAt.get(1).plus(Duration.ofHours(24)));
     }
 
     @Test

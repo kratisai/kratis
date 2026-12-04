@@ -36,7 +36,7 @@ public interface TeamWikiBatchRepository extends JpaRepository<TeamWikiBatch, UU
 
     boolean existsByTeamIdAndStatusIn(UUID teamId, List<IngestionStatus> statuses);
 
-    List<TeamWikiBatch> findByTeamIdAndTriggerKindAndStartedAtGreaterThanEqualOrderByStartedAtAsc(
+    List<TeamWikiBatch> findByTeamIdAndTriggerKindAndStartedAtGreaterThanOrderByStartedAtAsc(
             UUID teamId, TeamWikiTriggerKind triggerKind, Instant since);
 
     @Query(
