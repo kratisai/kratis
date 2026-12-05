@@ -168,14 +168,42 @@ public class ChatService {
     public record InterstitialPause(
             String directive, @Nullable Integer nextMaxIterations) {}
 
-    /** Reads the newest chat memory row and resolves it when it is a paused interstitial. */
+    /** Reads the newest row without changing it when that row is a paused interstitial. */
+    @Transactional(readOnly = true)
+    public Optional<InterstitialPause> readInterstitialPause(UUID chatId) {
+        return newestRow(chatId).flatMap(entity -> pausedNode(entity).map(ChatService::toPause));
+    }
+
+    /** Reads the newest row and resolves it when that row is a paused interstitial. */
     @Transactional
     public Optional<InterstitialPause> readAndResolveInterstitialPause(UUID chatId) {
-        List<ChatMemoryEntity> entities = chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId);
-        if (entities.isEmpty()) {
+        Optional<ChatMemoryEntity> newest = newestRow(chatId);
+        if (newest.isEmpty()) {
             return Optional.empty();
         }
-        ChatMemoryEntity entity = entities.getLast();
+        ChatMemoryEntity entity = newest.get();
+        Optional<JsonNode> paused = pausedNode(entity);
+        if (paused.isEmpty()) {
+            return Optional.empty();
+        }
+        JsonNode node = paused.get();
+        ObjectNode obj = (ObjectNode) node;
+        obj.put("status", "resolved");
+        try {
+            entity.setMetadata(MAPPER.writeValueAsString(obj));
+        } catch (JsonProcessingException e) {
+            return Optional.empty();
+        }
+        chatMemoryRepository.save(entity);
+        return Optional.of(toPause(node));
+    }
+
+    private Optional<ChatMemoryEntity> newestRow(UUID chatId) {
+        List<ChatMemoryEntity> entities = chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId);
+        return entities.isEmpty() ? Optional.empty() : Optional.of(entities.getLast());
+    }
+
+    private static Optional<JsonNode> pausedNode(ChatMemoryEntity entity) {
         String metadata = entity.getMetadata();
         if (metadata == null || metadata.isBlank()) {
             return Optional.empty();
@@ -186,17 +214,17 @@ public class ChatService {
                     || !"paused".equals(node.path("status").asText())) {
                 return Optional.empty();
             }
-            Integer nextMaxIterations = node.hasNonNull("nextMaxIterations")
-                    ? node.get("nextMaxIterations").asInt()
-                    : null;
-            ObjectNode obj = (ObjectNode) node;
-            obj.put("status", "resolved");
-            entity.setMetadata(MAPPER.writeValueAsString(obj));
-            chatMemoryRepository.save(entity);
-            return Optional.of(new InterstitialPause(node.path("directive").asText(null), nextMaxIterations));
+            return Optional.of(node);
         } catch (JsonProcessingException ignored) {
             return Optional.empty();
         }
+    }
+
+    private static InterstitialPause toPause(JsonNode node) {
+        Integer nextMaxIterations = node.hasNonNull("nextMaxIterations")
+                ? node.get("nextMaxIterations").asInt()
+                : null;
+        return new InterstitialPause(node.path("directive").asText(null), nextMaxIterations);
     }
 
     /** List chats for a team, optionally filtered to only the current user's chats and status. */

@@ -472,7 +472,10 @@ public class PlanningAgentService {
         }
     }
 
-    /** Grows the failed iteration budget by 40 percent, rounded up. */
+    /**
+     * Grows the failed iteration budget by 40 percent, rounded up. Growth is intentionally unbounded;
+     * saturation only prevents int overflow.
+     */
     static int growBudget(int failedBudget) {
         long grown = ((long) failedBudget * 14 + 9) / 10;
         return (int) Math.min(grown, Integer.MAX_VALUE);

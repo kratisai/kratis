@@ -3,6 +3,7 @@ package com.kratisai.controlplane.websocket.client;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -25,6 +26,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.TransientDataAccessResourceException;
 import reactor.core.publisher.Flux;
 import reactor.test.StepVerifier;
 
@@ -80,7 +82,7 @@ class ClientChatContinueRpcHandlerTest {
     @Test
     void handle_successfulResume_returnsFlux() {
         String directive = "Continue planning remaining steps";
-        when(chatService.readAndResolveInterstitialPause(chatId))
+        when(chatService.readInterstitialPause(chatId))
                 .thenReturn(Optional.of(new ChatService.InterstitialPause(directive, 98)));
         when(planningAgentService.continuePlanning(teamId, providerId, "gpt-4o", chatId, directive, 98))
                 .thenReturn(Flux.empty());
@@ -91,12 +93,13 @@ class ClientChatContinueRpcHandlerTest {
         StepVerifier.create(handler.handle("ws-1", 1, params)).verifyComplete();
         verify(chatService).verifyChat(chatId, teamId);
         verify(planningAgentService).continuePlanning(teamId, providerId, "gpt-4o", chatId, directive, 98);
+        verify(chatService).readAndResolveInterstitialPause(chatId);
     }
 
     @Test
     void handle_fallsBackToLookup_whenParamsOmitted() {
         String directive = "Resume directive";
-        when(chatService.readAndResolveInterstitialPause(chatId))
+        when(chatService.readInterstitialPause(chatId))
                 .thenReturn(Optional.of(new ChatService.InterstitialPause(directive, 98)));
 
         ModelProvider provider = mock(ModelProvider.class);
@@ -142,8 +145,24 @@ class ClientChatContinueRpcHandlerTest {
     }
 
     @Test
+    void handle_continuePlanningFails_doesNotResolvePause() {
+        String directive = "Continue planning remaining steps";
+        when(chatService.readInterstitialPause(chatId))
+                .thenReturn(Optional.of(new ChatService.InterstitialPause(directive, 98)));
+        when(planningAgentService.continuePlanning(teamId, providerId, "gpt-4o", chatId, directive, 98))
+                .thenThrow(new TransientDataAccessResourceException("database unavailable"));
+
+        ClientRpcPayload.ChatContinue params = new ClientRpcPayload.ChatContinue(
+                chatId.toString(), teamId.toString(), providerId.toString(), "gpt-4o");
+
+        assertThatThrownBy(() -> handler.handle("ws-1", 1, params))
+                .isInstanceOf(TransientDataAccessResourceException.class);
+        verify(chatService, never()).readAndResolveInterstitialPause(chatId);
+    }
+
+    @Test
     void handle_providerNotFound_throwsProviderNotFoundError() {
-        when(chatService.readAndResolveInterstitialPause(chatId)).thenReturn(Optional.empty());
+        when(chatService.readInterstitialPause(chatId)).thenReturn(Optional.empty());
         when(planningAgentService.continuePlanning(
                         teamId,
                         providerId,
@@ -165,7 +184,7 @@ class ClientChatContinueRpcHandlerTest {
     @Test
     void handle_streamError_emitsRpcErrorWithChatId() {
         RuntimeException error = new RuntimeException("stream error");
-        when(chatService.readAndResolveInterstitialPause(chatId)).thenReturn(Optional.empty());
+        when(chatService.readInterstitialPause(chatId)).thenReturn(Optional.empty());
         when(planningAgentService.continuePlanning(
                         teamId,
                         providerId,
