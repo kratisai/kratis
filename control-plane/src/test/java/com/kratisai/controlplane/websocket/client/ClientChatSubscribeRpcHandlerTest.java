@@ -123,7 +123,7 @@ class ClientChatSubscribeRpcHandlerTest {
         entity.setMessageType(MessageRole.ASSISTANT);
         entity.setMessageText("");
         entity.setMetadata(
-                "{\"interstitial\":true,\"status\":\"paused\",\"reason\":\"max_iterations\",\"directive\":\"resume directive\"}");
+                "{\"interstitial\":true,\"status\":\"paused\",\"reason\":\"max_iterations\",\"directive\":\"resume directive\",\"nextMaxIterations\":98}");
         entity.setCreatedAt(Instant.now());
 
         ClientPayload payload = ClientChatSubscribeRpcHandler.buildHistoryPayload(entity, chatId);
@@ -134,6 +134,7 @@ class ClientChatSubscribeRpcHandlerTest {
         assertThat(statusResult.status()).isEqualTo("paused");
         assertThat(statusResult.reason()).isEqualTo("max_iterations");
         assertThat(statusResult.metadata()).containsEntry("directive", "resume directive");
+        assertThat(statusResult.metadata()).doesNotContainKey("nextMaxIterations");
     }
 
     @Test

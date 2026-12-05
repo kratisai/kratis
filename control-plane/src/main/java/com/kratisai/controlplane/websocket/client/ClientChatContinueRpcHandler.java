@@ -17,6 +17,7 @@ import com.kratisai.controlplane.service.ChatService;
 import com.kratisai.controlplane.service.ClientSessionRegistry;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -132,13 +133,15 @@ public class ClientChatContinueRpcHandler
                     .orElse("claude-sonnet-4");
         }
 
-        String directive = chatService
-                .readAndResolveInterstitialDirective(chatId)
+        Optional<ChatService.InterstitialPause> pause = chatService.readAndResolveInterstitialPause(chatId);
+        String directive = pause.map(ChatService.InterstitialPause::directive)
                 .orElse(PlanningAgentService.DEFAULT_CONTINUATION_DIRECTIVE);
+        Integer storedBudget =
+                pause.map(ChatService.InterstitialPause::nextMaxIterations).orElse(null);
 
         try {
-            Flux<ClientPayload.ChatStreamPayload> resultFlux =
-                    planningAgentService.continuePlanning(teamId, providerId, modelName, chatId, directive);
+            Flux<ClientPayload.ChatStreamPayload> resultFlux = planningAgentService.continuePlanning(
+                    teamId, providerId, modelName, chatId, directive, storedBudget);
 
             return resultFlux.onErrorResume(error -> {
                 logger.error("Error streaming continued response", error);

@@ -29,7 +29,8 @@ class ToolBeanUnitTest {
                 .thenReturn(null);
 
         WebSearchTool webSearchTool = new WebSearchTool(mockTeamService);
-        ToolContext toolContext = new PlanningContext(UUID.randomUUID(), UUID.randomUUID()).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(UUID.randomUUID(), UUID.randomUUID(), 25).toToolContext();
 
         WebSearchTool.WebSearchResponse response = webSearchTool.webSearch("Java Spring", toolContext);
 
@@ -46,7 +47,8 @@ class ToolBeanUnitTest {
                 .thenReturn(new com.kratisai.controlplane.model.ScratchpadEntity());
 
         ScratchpadTool scratchpadTool = new ScratchpadTool(mockService);
-        ToolContext toolContext = new PlanningContext(UUID.randomUUID(), session_1).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(UUID.randomUUID(), session_1, 25).toToolContext();
 
         ScratchpadTool.SaveToScratchpadResponse response = scratchpadTool.saveToScratchpad("Test fact", toolContext);
 
@@ -62,7 +64,8 @@ class ToolBeanUnitTest {
         doNothing().when(mockService).deleteFact(session_1, "Test fact");
 
         ScratchpadTool scratchpadTool = new ScratchpadTool(mockService);
-        ToolContext toolContext = new PlanningContext(UUID.randomUUID(), session_1).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(UUID.randomUUID(), session_1, 25).toToolContext();
 
         ScratchpadTool.DeleteFromScratchpadResponse response =
                 scratchpadTool.deleteFromScratchpad("Test fact", toolContext);
@@ -82,7 +85,8 @@ class ToolBeanUnitTest {
                 mock(BatchResolutionService.class),
                 new MermaidDiagramValidator(),
                 new MermaidNormalizer());
-        ToolContext toolContext = new PlanningContext(UUID.randomUUID(), UUID.randomUUID()).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(UUID.randomUUID(), UUID.randomUUID(), 25).toToolContext();
 
         String result = canvasTool.listCanvasDocuments(toolContext);
 
@@ -104,7 +108,8 @@ class ToolBeanUnitTest {
                 mock(BatchResolutionService.class),
                 new MermaidDiagramValidator(),
                 new MermaidNormalizer());
-        ToolContext toolContext = new PlanningContext(UUID.randomUUID(), chatIdUuid).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(UUID.randomUUID(), chatIdUuid, 25).toToolContext();
 
         String result = canvasTool.listCanvasDocuments(toolContext);
 
@@ -126,7 +131,8 @@ class ToolBeanUnitTest {
                 mock(BatchResolutionService.class),
                 new MermaidDiagramValidator(),
                 new MermaidNormalizer());
-        ToolContext toolContext = new PlanningContext(UUID.randomUUID(), chatIdUuid).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(UUID.randomUUID(), chatIdUuid, 25).toToolContext();
 
         String result = canvasTool.retrieveFromCanvas("doc-1", toolContext);
 
@@ -146,7 +152,8 @@ class ToolBeanUnitTest {
                 mock(BatchResolutionService.class),
                 new MermaidDiagramValidator(),
                 new MermaidNormalizer());
-        ToolContext toolContext = new PlanningContext(UUID.randomUUID(), chatIdUuid).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(UUID.randomUUID(), chatIdUuid, 25).toToolContext();
 
         String result = canvasTool.retrieveFromCanvas("nonexistent", toolContext);
 
@@ -165,7 +172,8 @@ class ToolBeanUnitTest {
                 mock(BatchResolutionService.class),
                 new MermaidDiagramValidator(),
                 new MermaidNormalizer());
-        ToolContext toolContext = new PlanningContext(UUID.randomUUID(), chatIdUuid).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(UUID.randomUUID(), chatIdUuid, 25).toToolContext();
 
         String result = canvasTool.retrieveFromCanvas("doc-1", toolContext);
 

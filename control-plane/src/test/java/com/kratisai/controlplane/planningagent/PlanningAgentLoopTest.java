@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.kratisai.controlplane.agentloop.AgentActivityListener;
+import com.kratisai.controlplane.agentloop.ReActLoopExhaustedException;
 import com.kratisai.controlplane.api.wsdto.ClientPayload;
 import com.kratisai.controlplane.planningagent.telemetry.TelemetryEvent;
 import com.kratisai.controlplane.service.ScratchpadService;
@@ -65,7 +66,7 @@ class PlanningAgentLoopTest {
         chatClient = ChatClient.builder(fakeChatModel).build();
         chatId = UUID.randomUUID();
         when(chatMemory.get(chatId.toString())).thenReturn(List.of());
-        context = new PlanningContext(UUID.randomUUID(), chatId);
+        context = PlanningContext.user(UUID.randomUUID(), chatId, 25);
         sink = Sinks.many().replay().all();
         emissions = new ArrayList<>();
         sink.asFlux().subscribe(emissions::add);
@@ -243,7 +244,7 @@ class PlanningAgentLoopTest {
         loop(noTools())
                 .run(
                         chatClient,
-                        PlanningContext.continuation(context.teamId(), chatId, "build on existing findings"),
+                        PlanningContext.continuation(context.teamId(), chatId, "build on existing findings", 25),
                         sink);
 
         assertThat(prompt.get()).contains("build on existing findings");
@@ -254,12 +255,28 @@ class PlanningAgentLoopTest {
     }
 
     @Test
+    void run_usesContextBudget() {
+        ToolCallback tool = tool();
+        fakeChatModel.addMatcher(PromptMatcher.builder()
+                .response(p -> new ChatResponse(List.of(new Generation(AssistantMessage.builder()
+                        .toolCalls(
+                                List.of(new AssistantMessage.ToolCall("call_1", "function", "list_repositories", "{}")))
+                        .build()))))
+                .build());
+        PlanningContext budgetOne = PlanningContext.user(context.teamId(), chatId, 1);
+
+        assertThatThrownBy(() -> loop(new ToolCallback[] {tool}).run(chatClient, budgetOne, sink))
+                .isInstanceOf(ReActLoopExhaustedException.class)
+                .satisfies(ex -> assertThat(((ReActLoopExhaustedException) ex).maxIterations())
+                        .isEqualTo(1));
+    }
+
+    @Test
     void transientFailure_emitsRetractBeforeRetry() {
         PlanningAgentLoop loop = new PlanningAgentLoop(
                 chatMemory,
                 PlanningTestStubs.emptyScratchpad(),
                 noTools(),
-                25,
                 Runnable::run,
                 Runnable::run,
                 new MermaidNormalizer(),
@@ -408,7 +425,7 @@ class PlanningAgentLoopTest {
 
     @SuppressFBWarnings({"NP_NULL_PARAM_DEREF_ALL_TARGETS_DANGEROUS", "NP_NULL_PARAM_DEREF_NONVIRTUAL"})
     private static void nullDirectiveContext(PlanningContext context) {
-        PlanningContext.continuation(context.teamId(), context.chatId(), null);
+        PlanningContext.continuation(context.teamId(), context.chatId(), null, 25);
     }
 
     private List<TelemetryEvent> telemetryEvents() {
@@ -433,7 +450,6 @@ class PlanningAgentLoopTest {
                 chatMemory,
                 scratchpadService,
                 tools,
-                25,
                 Runnable::run,
                 Runnable::run,
                 new MermaidNormalizer(),

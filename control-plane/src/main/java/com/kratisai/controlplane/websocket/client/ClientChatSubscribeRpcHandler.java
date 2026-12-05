@@ -139,6 +139,7 @@ public class ClientChatSubscribeRpcHandler implements ClientRpcHandler<ClientRpc
                     String reason = node.has("reason") ? node.path("reason").asText() : null;
                     Map<String, Object> metaMap =
                             MAPPER.convertValue(node, new TypeReference<Map<String, Object>>() {});
+                    metaMap.remove("nextMaxIterations");
                     return new ClientPayload.PlanningStatusResult(chatId, status, reason, metaMap);
                 }
                 if (node.path("isError").asBoolean(false)) {

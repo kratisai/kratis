@@ -80,8 +80,9 @@ class ClientChatContinueRpcHandlerTest {
     @Test
     void handle_successfulResume_returnsFlux() {
         String directive = "Continue planning remaining steps";
-        when(chatService.readAndResolveInterstitialDirective(chatId)).thenReturn(Optional.of(directive));
-        when(planningAgentService.continuePlanning(teamId, providerId, "gpt-4o", chatId, directive))
+        when(chatService.readAndResolveInterstitialPause(chatId))
+                .thenReturn(Optional.of(new ChatService.InterstitialPause(directive, 98)));
+        when(planningAgentService.continuePlanning(teamId, providerId, "gpt-4o", chatId, directive, 98))
                 .thenReturn(Flux.empty());
 
         ClientRpcPayload.ChatContinue params = new ClientRpcPayload.ChatContinue(
@@ -89,12 +90,14 @@ class ClientChatContinueRpcHandlerTest {
 
         StepVerifier.create(handler.handle("ws-1", 1, params)).verifyComplete();
         verify(chatService).verifyChat(chatId, teamId);
+        verify(planningAgentService).continuePlanning(teamId, providerId, "gpt-4o", chatId, directive, 98);
     }
 
     @Test
     void handle_fallsBackToLookup_whenParamsOmitted() {
         String directive = "Resume directive";
-        when(chatService.readAndResolveInterstitialDirective(chatId)).thenReturn(Optional.of(directive));
+        when(chatService.readAndResolveInterstitialPause(chatId))
+                .thenReturn(Optional.of(new ChatService.InterstitialPause(directive, 98)));
 
         ModelProvider provider = mock(ModelProvider.class);
         when(provider.getId()).thenReturn(providerId);
@@ -105,7 +108,7 @@ class ClientChatContinueRpcHandlerTest {
         when(chatUsageSessionRepository.findByChatIdOrderByStartedAtDesc(chatId))
                 .thenReturn(List.of(session));
 
-        when(planningAgentService.continuePlanning(teamId, providerId, "claude-sonnet-4", chatId, directive))
+        when(planningAgentService.continuePlanning(teamId, providerId, "claude-sonnet-4", chatId, directive, 98))
                 .thenReturn(Flux.empty());
 
         ClientRpcPayload.ChatContinue params = new ClientRpcPayload.ChatContinue(chatId.toString());
@@ -140,9 +143,14 @@ class ClientChatContinueRpcHandlerTest {
 
     @Test
     void handle_providerNotFound_throwsProviderNotFoundError() {
-        when(chatService.readAndResolveInterstitialDirective(chatId)).thenReturn(Optional.empty());
+        when(chatService.readAndResolveInterstitialPause(chatId)).thenReturn(Optional.empty());
         when(planningAgentService.continuePlanning(
-                        teamId, providerId, "gpt-4o", chatId, PlanningAgentService.DEFAULT_CONTINUATION_DIRECTIVE))
+                        teamId,
+                        providerId,
+                        "gpt-4o",
+                        chatId,
+                        PlanningAgentService.DEFAULT_CONTINUATION_DIRECTIVE,
+                        null))
                 .thenThrow(new PlanningAgentService.LlmProviderNotFoundException(providerId));
 
         ClientRpcPayload.ChatContinue params = new ClientRpcPayload.ChatContinue(
@@ -157,9 +165,14 @@ class ClientChatContinueRpcHandlerTest {
     @Test
     void handle_streamError_emitsRpcErrorWithChatId() {
         RuntimeException error = new RuntimeException("stream error");
-        when(chatService.readAndResolveInterstitialDirective(chatId)).thenReturn(Optional.empty());
+        when(chatService.readAndResolveInterstitialPause(chatId)).thenReturn(Optional.empty());
         when(planningAgentService.continuePlanning(
-                        teamId, providerId, "gpt-4o", chatId, PlanningAgentService.DEFAULT_CONTINUATION_DIRECTIVE))
+                        teamId,
+                        providerId,
+                        "gpt-4o",
+                        chatId,
+                        PlanningAgentService.DEFAULT_CONTINUATION_DIRECTIVE,
+                        null))
                 .thenReturn(Flux.error(error));
 
         ClientRpcPayload.ChatContinue params = new ClientRpcPayload.ChatContinue(

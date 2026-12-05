@@ -8,8 +8,10 @@ import com.kratisai.controlplane.api.restdto.ChatDto;
 import com.kratisai.controlplane.api.restdto.ChatUsageDto;
 import com.kratisai.controlplane.api.restdto.LastActivityType;
 import com.kratisai.controlplane.api.restdto.TopicStatus;
+import com.kratisai.controlplane.api.wsdto.MessageRole;
 import com.kratisai.controlplane.model.ChangeSet;
 import com.kratisai.controlplane.model.ChatEntity;
+import com.kratisai.controlplane.model.ChatMemoryEntity;
 import com.kratisai.controlplane.model.ChatUsageSession;
 import com.kratisai.controlplane.model.ExecutionDiffSnapshot;
 import com.kratisai.controlplane.model.PublishedPrStatus;
@@ -39,6 +41,7 @@ import org.springframework.web.server.ResponseStatusException;
 class ChatServiceTest {
 
     private ChatRepository chatRepository;
+    private AgentChatMemoryRepository chatMemoryRepository;
     private TeamMemberRepository teamMemberRepository;
     private ChatUsageSessionRepository chatUsageSessionRepository;
     private SandboxExecutionRepository sandboxExecutionRepository;
@@ -53,7 +56,7 @@ class ChatServiceTest {
         TeamRepository teamRepository = mock(TeamRepository.class);
         UserRepository userRepository = mock(UserRepository.class);
         teamMemberRepository = mock(TeamMemberRepository.class);
-        AgentChatMemoryRepository chatMemoryRepository = mock(AgentChatMemoryRepository.class);
+        chatMemoryRepository = mock(AgentChatMemoryRepository.class);
         chatUsageSessionRepository = mock(ChatUsageSessionRepository.class);
         sandboxExecutionRepository = mock(SandboxExecutionRepository.class);
         diffSnapshotRepository = mock(ExecutionDiffSnapshotRepository.class);
@@ -75,6 +78,53 @@ class ChatServiceTest {
                 canvasRepository,
                 eventPublisher,
                 chatFluxRegistry);
+    }
+
+    @Test
+    void readAndResolveInterstitialPause_returnsDirectiveAndBudget() {
+        UUID chatId = UUID.randomUUID();
+        ChatMemoryEntity pause = interstitial(
+                chatId,
+                0,
+                "{\"interstitial\":true,\"status\":\"paused\",\"directive\":\"continue\",\"nextMaxIterations\":98}");
+        when(chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId)).thenReturn(List.of(pause));
+
+        Optional<ChatService.InterstitialPause> resolved = chatService.readAndResolveInterstitialPause(chatId);
+
+        assertThat(resolved).contains(new ChatService.InterstitialPause("continue", 98));
+        verify(chatMemoryRepository).save(pause);
+        assertThat(pause.getMetadata()).contains("\"status\":\"resolved\"");
+    }
+
+    @Test
+    void readAndResolveInterstitialPause_withoutBudget_returnsNullBudget() {
+        UUID chatId = UUID.randomUUID();
+        ChatMemoryEntity pause =
+                interstitial(chatId, 0, "{\"interstitial\":true,\"status\":\"paused\",\"directive\":\"continue\"}");
+        when(chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId)).thenReturn(List.of(pause));
+
+        Optional<ChatService.InterstitialPause> resolved = chatService.readAndResolveInterstitialPause(chatId);
+
+        assertThat(resolved).contains(new ChatService.InterstitialPause("continue", null));
+    }
+
+    @Test
+    void readAndResolveInterstitialPause_newestRowNotPaused_returnsEmpty() {
+        UUID chatId = UUID.randomUUID();
+        ChatMemoryEntity oldPause =
+                interstitial(chatId, 0, "{\"interstitial\":true,\"status\":\"paused\",\"directive\":\"old\"}");
+        ChatMemoryEntity userMessage =
+                new ChatMemoryEntity(chatId, 1, MessageRole.USER, "new request", null, null, null);
+        when(chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId)).thenReturn(List.of(oldPause, userMessage));
+
+        Optional<ChatService.InterstitialPause> resolved = chatService.readAndResolveInterstitialPause(chatId);
+
+        assertThat(resolved).isEmpty();
+        verify(chatMemoryRepository, never()).save(any());
+    }
+
+    private static ChatMemoryEntity interstitial(UUID chatId, int index, String metadata) {
+        return new ChatMemoryEntity(chatId, index, MessageRole.ASSISTANT, "", null, null, metadata);
     }
 
     @Test
