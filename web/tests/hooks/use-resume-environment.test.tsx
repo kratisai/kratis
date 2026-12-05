@@ -46,10 +46,12 @@ describe('useResumeEnvironment', () => {
     result.current.mutate('env-1')
 
     await waitFor(() =>
-      expect(toast.success).toHaveBeenCalledWith('Environment resumed successfully'),
+      expect(environmentApi.resumeEnvironment).toHaveBeenCalledWith('team-1', 'env-1'),
     )
-    expect(environmentApi.resumeEnvironment).toHaveBeenCalledWith('team-1', 'env-1')
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['environments', 'team-1'] })
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['environments', 'team-1'] }),
+    )
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   it('shows the server message when the suspend snapshot has expired (410)', async () => {

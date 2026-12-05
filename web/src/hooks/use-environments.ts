@@ -87,7 +87,6 @@ export function useResumeEnvironment() {
       void queryClient.invalidateQueries({
         queryKey: [ENVIRONMENTS_QUERY_KEY, teamId],
       })
-      toast.success('Environment resumed successfully')
     },
   })
 }
