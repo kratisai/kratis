@@ -109,6 +109,28 @@ class ChatServiceTest {
     }
 
     @Test
+    void readAndResolveInterstitialPause_newestRowPausedWithOlderRows_returnsNewest() {
+        UUID chatId = UUID.randomUUID();
+        ChatMemoryEntity olderPause =
+                interstitial(chatId, 0, "{\"interstitial\":true,\"status\":\"paused\",\"directive\":\"stale\"}");
+        ChatMemoryEntity userMessage =
+                new ChatMemoryEntity(chatId, 1, MessageRole.USER, "new request", null, null, null);
+        ChatMemoryEntity newestPause = interstitial(
+                chatId,
+                2,
+                "{\"interstitial\":true,\"status\":\"paused\",\"directive\":\"continue\",\"nextMaxIterations\":70}");
+        when(chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId))
+                .thenReturn(List.of(olderPause, userMessage, newestPause));
+
+        Optional<ChatService.InterstitialPause> resolved = chatService.readAndResolveInterstitialPause(chatId);
+
+        assertThat(resolved).contains(new ChatService.InterstitialPause("continue", 70));
+        verify(chatMemoryRepository).save(newestPause);
+        assertThat(newestPause.getMetadata()).contains("\"status\":\"resolved\"");
+        assertThat(olderPause.getMetadata()).contains("\"status\":\"paused\"");
+    }
+
+    @Test
     void readAndResolveInterstitialPause_newestRowNotPaused_returnsEmpty() {
         UUID chatId = UUID.randomUUID();
         ChatMemoryEntity oldPause =
