@@ -298,6 +298,10 @@ public class ExecutionEnvironmentService {
                 status -> forceTerminateExecution(executionId, UNAVAILABLE_ENVIRONMENT_REASON));
     }
 
+    /**
+     * Suspends the sandbox and records the transition. Each environment is handled in its own
+     * transaction; a failure here must not roll back other rows the sweep is processing.
+     */
     @Transactional
     public void sleepEnvironmentInternal(ExecutionEnvironment env) {
         if (env.getType() != ExecutionEnvironmentType.SANDBOX) {
