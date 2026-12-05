@@ -258,7 +258,7 @@ describe('AgentWorkingBlock', () => {
   })
 
   describe('paused continuation prompt', () => {
-    it('renders polite message and Continue Planning button when isPaused is true', () => {
+    it('renders polite message and Continue Planning and Try Harder button when isPaused is true', () => {
       render(
         <AgentWorkingBlock
           chatId="chat-1"
@@ -272,16 +272,16 @@ describe('AgentWorkingBlock', () => {
 
       expect(
         screen.getByText(
-          'The agent completed maximum exploration steps for this turn. Would you like to continue planning?',
+          'The agent completed maximum exploration steps for this turn. Would you like to continue planning and try harder?',
         ),
       ).toBeInTheDocument()
 
-      const button = screen.getByRole('button', { name: 'Continue Planning' })
+      const button = screen.getByRole('button', { name: 'Continue Planning and Try Harder' })
       expect(button).toBeInTheDocument()
       expect(button).not.toBeDisabled()
     })
 
-    it('disables Continue Planning button immediately on click and invokes continuePlanning', () => {
+    it('disables Continue Planning and Try Harder button immediately on click and invokes continuePlanning', () => {
       const continuePlanningMock = vi.fn()
       useChatStore.setState({ continuePlanning: continuePlanningMock })
 
@@ -296,7 +296,7 @@ describe('AgentWorkingBlock', () => {
         />,
       )
 
-      const button = screen.getByRole('button', { name: 'Continue Planning' })
+      const button = screen.getByRole('button', { name: 'Continue Planning and Try Harder' })
       fireEvent.click(button)
 
       expect(button).toBeDisabled()

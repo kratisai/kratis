@@ -73,6 +73,7 @@ public class PlanningAgentService {
     private final ChatFluxRegistry chatFluxRegistry;
     private final AsyncTaskExecutor agentTaskExecutor;
     private final ChatTurnEventService chatTurnEventService;
+    private final PlanningProperties planningProperties;
 
     public PlanningAgentService(
             ModelProviderRepository modelProviderRepository,
@@ -108,6 +109,7 @@ public class PlanningAgentService {
         this.chatFluxRegistry = chatFluxRegistry;
         this.agentTaskExecutor = agentTaskExecutor;
         this.chatTurnEventService = chatTurnEventService;
+        this.planningProperties = planningProperties;
 
         ToolCallback[] toolCallbacks =
                 getWrappedTools(canvasTool, repositoryTool, dimensionTool, wikiTool, scratchpadTool, webSearchTool);
@@ -115,7 +117,6 @@ public class PlanningAgentService {
                 chatMemory,
                 scratchpadService,
                 toolCallbacks,
-                planningProperties.getMaxIterations(),
                 agentTaskExecutor,
                 mermaidRepairExecutor,
                 mermaidNormalizer,
@@ -142,16 +143,31 @@ public class PlanningAgentService {
      */
     public Flux<ClientPayload.ChatStreamPayload> streamMessage(
             UUID teamId, UUID providerId, String modelName, UUID sessionId, String userQuery) {
-        return startTurn(teamId, providerId, modelName, new PlanningContext(teamId, sessionId), userQuery);
+        return startTurn(
+                teamId,
+                providerId,
+                modelName,
+                PlanningContext.user(teamId, sessionId, planningProperties.getMaxIterations()),
+                userQuery);
     }
 
     /** Continue a paused planning execution; the directive is injected into history, not persisted. */
     public Flux<ClientPayload.ChatStreamPayload> continuePlanning(
-            UUID teamId, UUID providerId, String modelName, UUID sessionId, String directive) {
+            UUID teamId,
+            UUID providerId,
+            String modelName,
+            UUID sessionId,
+            String directive,
+            @Nullable Integer storedBudget) {
         logger.debug(
                 "Continuing planning execution for team {}, session {}, directive {}", teamId, sessionId, directive);
+        int maxIterations = storedBudget != null ? storedBudget : planningProperties.getMaxIterations();
         return startTurn(
-                teamId, providerId, modelName, PlanningContext.continuation(teamId, sessionId, directive), null);
+                teamId,
+                providerId,
+                modelName,
+                PlanningContext.continuation(teamId, sessionId, directive, maxIterations),
+                null);
     }
 
     private Flux<ClientPayload.ChatStreamPayload> startTurn(
@@ -410,13 +426,13 @@ public class PlanningAgentService {
         } catch (ReActLoopExhaustedException exhausted) {
             logger.info("Planning agent reached maximum iterations for chat {}", context.chatId());
             String directive = evaluateContinuationDirective(chatClient, exhausted.history());
-            pauseTurn(context, sink, "max_iterations", directive);
+            pauseTurn(context, sink, "max_iterations", directive, growBudget(exhausted.maxIterations()));
         } catch (ReActLoopPausedException paused) {
             // The executor is shutting down, so skip LLM work like title generation or a
             // directive digest; the persisted scratchpad carries the findings across restart.
             logger.info("Planning agent paused for chat {} because the server is shutting down", context.chatId());
             pausedByShutdown = true;
-            pauseTurn(context, sink, PAUSED_REASON_SHUTDOWN, DEFAULT_CONTINUATION_DIRECTIVE);
+            pauseTurn(context, sink, PAUSED_REASON_SHUTDOWN, DEFAULT_CONTINUATION_DIRECTIVE, context.maxIterations());
         } catch (Exception e) {
             if (isCancellation(e)) {
                 logger.info("Planning agent cancelled for chat {}", context.chatId());
@@ -455,15 +471,21 @@ public class PlanningAgentService {
         }
     }
 
+    /** Grows the failed iteration budget by 40 percent, rounded up. */
+    static int growBudget(int usedIterations) {
+        return (usedIterations * 14 + 9) / 10;
+    }
+
     private void pauseTurn(
             PlanningContext context,
             Sinks.Many<ClientPayload.ChatStreamPayload> sink,
             String reason,
-            String directive) {
+            String directive,
+            @Nullable Integer nextMaxIterations) {
         Map<String, Object> metadata =
                 Map.of("interstitial", true, "status", "paused", "reason", reason, "directive", directive);
         try {
-            chatService.saveInterstitialMessage(context.chatId(), "paused", reason, directive);
+            chatService.saveInterstitialMessage(context.chatId(), "paused", reason, directive, nextMaxIterations);
         } catch (Exception persistError) {
             logger.warn("Failed to persist interstitial status for chat {}", context.chatId(), persistError);
         }

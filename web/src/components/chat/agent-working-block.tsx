@@ -68,11 +68,11 @@ export function AgentWorkingBlock({
           <div className="border-border bg-background rounded-md border p-3 text-sm">
             <p className="text-muted-foreground">
               The agent completed maximum exploration steps for this turn. Would you like to
-              continue planning?
+              continue planning and try harder?
             </p>
             <div className="mt-3">
               <Button disabled={isContinuing} onClick={handleContinueClick} size="sm">
-                Continue Planning
+                Continue Planning and Try Harder
               </Button>
             </div>
           </div>

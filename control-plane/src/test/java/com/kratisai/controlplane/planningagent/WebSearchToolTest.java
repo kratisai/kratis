@@ -70,7 +70,8 @@ class WebSearchToolTest {
                                 }
                                 """)));
 
-        ToolContext toolContext = new PlanningContext(teamId, UUID.randomUUID()).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(teamId, UUID.randomUUID(), 25).toToolContext();
 
         WebSearchTool.WebSearchResponse response = webSearchTool.webSearch("Spring Boot testing", toolContext);
 
@@ -90,7 +91,8 @@ class WebSearchToolTest {
     void webSearch_withNoApiKey_shouldReturnUnconfiguredMessage() {
         when(teamService.getTavilyApiKey(teamId)).thenReturn(null);
 
-        ToolContext toolContext = new PlanningContext(teamId, UUID.randomUUID()).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(teamId, UUID.randomUUID(), 25).toToolContext();
 
         WebSearchTool.WebSearchResponse response = webSearchTool.webSearch("Java Spring", toolContext);
 
@@ -103,7 +105,8 @@ class WebSearchToolTest {
     void webSearch_withEmptyApiKey_shouldReturnUnconfiguredMessage() {
         when(teamService.getTavilyApiKey(teamId)).thenReturn("");
 
-        ToolContext toolContext = new PlanningContext(teamId, UUID.randomUUID()).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(teamId, UUID.randomUUID(), 25).toToolContext();
 
         WebSearchTool.WebSearchResponse response = webSearchTool.webSearch("Java Spring", toolContext);
 
@@ -119,7 +122,8 @@ class WebSearchToolTest {
         wireMockServer.stubFor(post(urlEqualTo("/search"))
                 .willReturn(aResponse().withStatus(429).withBody("Rate limited")));
 
-        ToolContext toolContext = new PlanningContext(teamId, UUID.randomUUID()).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(teamId, UUID.randomUUID(), 25).toToolContext();
 
         WebSearchTool.WebSearchResponse response = webSearchTool.webSearch("Spring Boot testing", toolContext);
 
@@ -139,7 +143,8 @@ class WebSearchToolTest {
                         .withHeader("Content-Type", "application/json")
                         .withBody("{\"query\": \"Spring Boot testing\"}")));
 
-        ToolContext toolContext = new PlanningContext(teamId, UUID.randomUUID()).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(teamId, UUID.randomUUID(), 25).toToolContext();
 
         WebSearchTool.WebSearchResponse response = webSearchTool.webSearch("Spring Boot testing", toolContext);
 
@@ -158,7 +163,8 @@ class WebSearchToolTest {
                         .withHeader("Content-Type", "application/json")
                         .withBody("not valid json")));
 
-        ToolContext toolContext = new PlanningContext(teamId, UUID.randomUUID()).toToolContext();
+        ToolContext toolContext =
+                PlanningContext.user(teamId, UUID.randomUUID(), 25).toToolContext();
 
         WebSearchTool.WebSearchResponse response = webSearchTool.webSearch("Spring Boot testing", toolContext);
 

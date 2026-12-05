@@ -41,7 +41,6 @@ public class PlanningAgentLoop {
     private final ChatMemory chatMemory;
     private final ScratchpadService scratchpadService;
     private final ToolCallback[] toolCallbacks;
-    private final int maxIterations;
     private final Executor toolExecutor;
     private final Executor mermaidRepairExecutor;
     private final MermaidNormalizer mermaidNormalizer;
@@ -53,7 +52,6 @@ public class PlanningAgentLoop {
             ChatMemory chatMemory,
             ScratchpadService scratchpadService,
             ToolCallback[] toolCallbacks,
-            int maxIterations,
             Executor toolExecutor,
             Executor mermaidRepairExecutor,
             MermaidNormalizer mermaidNormalizer,
@@ -63,7 +61,6 @@ public class PlanningAgentLoop {
         this.chatMemory = chatMemory;
         this.scratchpadService = scratchpadService;
         this.toolCallbacks = toolCallbacks;
-        this.maxIterations = maxIterations;
         this.toolExecutor = toolExecutor;
         this.mermaidRepairExecutor = mermaidRepairExecutor;
         this.mermaidNormalizer = mermaidNormalizer;
@@ -91,7 +88,7 @@ public class PlanningAgentLoop {
         ToolContext toolContext = new ToolContext(contextMap);
 
         String output = ReActLoop.text(chatClient, toolCallbacks)
-                .maxIterations(maxIterations)
+                .maxIterations(context.maxIterations())
                 .executor(toolExecutor)
                 .turnFeedbackSupplier(() -> scratchpadFeedback(context.chatId()))
                 .onThought((attempt, text) ->

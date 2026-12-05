@@ -46,6 +46,9 @@ import java.util.concurrent.TimeUnit;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -297,7 +300,7 @@ class PlanningAgentServiceTest {
                 .run(any(), any(), any());
 
         Flux<ClientPayload.ChatStreamPayload> flux =
-                planningAgentService.continuePlanning(teamId, providerId, "gpt-4o", chatId, "directive-123");
+                planningAgentService.continuePlanning(teamId, providerId, "gpt-4o", chatId, "directive-123", null);
 
         flux.subscribe();
 
@@ -313,11 +316,11 @@ class PlanningAgentServiceTest {
 
     @SuppressFBWarnings("NP_NULL_PARAM_DEREF_ALL_TARGETS_DANGEROUS")
     private static void nullDirectiveContinue(PlanningAgentService service) {
-        service.continuePlanning(null, null, null, null, null);
+        service.continuePlanning(null, null, null, null, null, null);
     }
 
     @Test
-    void execute_reactLoopExhausted_emitsPlanningStatusAndSavesInterstitial() throws Exception {
+    void execute_reactLoopExhausted_persistsGrownBudget() throws Exception {
         UUID teamId = UUID.randomUUID();
         UUID providerId = UUID.randomUUID();
         UUID chatId = UUID.randomUUID();
@@ -360,13 +363,14 @@ class PlanningAgentServiceTest {
         ClientPayload.PlanningStatusResult status = (ClientPayload.PlanningStatusResult) received.getFirst();
         assertThat(status.status()).isEqualTo("paused");
         assertThat(status.reason()).isEqualTo("max_iterations");
+        assertThat(status.metadata()).doesNotContainKey("nextMaxIterations");
 
-        verify(chatService).saveInterstitialMessage(eq(chatId), eq("paused"), eq("max_iterations"), any());
+        verify(chatService).saveInterstitialMessage(eq(chatId), eq("paused"), eq("max_iterations"), any(), eq(14));
         verify(chatService, never()).saveAssistantErrorMessage(any(), anyString(), anyInt());
     }
 
     @Test
-    void execute_reactLoopPausedByShutdown_persistsInterstitialWithoutErrorOrTitle() throws Exception {
+    void execute_reactLoopPausedByShutdown_keepsBudget() throws Exception {
         UUID teamId = UUID.randomUUID();
         UUID providerId = UUID.randomUUID();
         UUID chatId = UUID.randomUUID();
@@ -413,7 +417,7 @@ class PlanningAgentServiceTest {
 
         verify(chatService)
                 .saveInterstitialMessage(
-                        eq(chatId), eq("paused"), eq(PlanningAgentService.PAUSED_REASON_SHUTDOWN), any());
+                        eq(chatId), eq("paused"), eq(PlanningAgentService.PAUSED_REASON_SHUTDOWN), any(), eq(25));
         verify(chatService, never()).saveAssistantErrorMessage(any(), anyString(), anyInt());
         verify(chatTitleService, never()).maybeUpdateTitle(any(), anyString(), any(), any());
         Awaitility.await()
@@ -421,6 +425,112 @@ class PlanningAgentServiceTest {
                 .pollDelay(Duration.ZERO)
                 .untilAsserted(
                         () -> assertThat(chatFluxRegistry.containsKey(chatId)).isFalse());
+    }
+
+    @Test
+    void streamMessage_passesBaseBudgetToContext() throws Exception {
+        UUID teamId = UUID.randomUUID();
+        UUID providerId = UUID.randomUUID();
+        UUID chatId = UUID.randomUUID();
+        stubProvider(teamId, providerId, chatId);
+        PlanningAgentLoop mockLoop = captureLoop();
+
+        CountDownLatch started = new CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(invocation -> {
+                    started.countDown();
+                    return null;
+                })
+                .when(mockLoop)
+                .run(any(), any(), any());
+
+        planningAgentService
+                .streamMessage(teamId, providerId, "gpt-4o", chatId, "Hello")
+                .subscribe();
+
+        assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+        ArgumentCaptor<PlanningContext> contextCaptor = ArgumentCaptor.forClass(PlanningContext.class);
+        verify(mockLoop).run(any(), contextCaptor.capture(), any());
+        assertThat(contextCaptor.getValue().maxIterations()).isEqualTo(25);
+    }
+
+    @Test
+    void continuePlanning_usesStoredBudget() throws Exception {
+        UUID teamId = UUID.randomUUID();
+        UUID providerId = UUID.randomUUID();
+        UUID chatId = UUID.randomUUID();
+        stubProvider(teamId, providerId, chatId);
+        PlanningAgentLoop mockLoop = captureLoop();
+
+        CountDownLatch started = new CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(invocation -> {
+                    started.countDown();
+                    return null;
+                })
+                .when(mockLoop)
+                .run(any(), any(), any());
+
+        planningAgentService
+                .continuePlanning(teamId, providerId, "gpt-4o", chatId, "directive", 98)
+                .subscribe();
+
+        assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+        ArgumentCaptor<PlanningContext> contextCaptor = ArgumentCaptor.forClass(PlanningContext.class);
+        verify(mockLoop).run(any(), contextCaptor.capture(), any());
+        assertThat(contextCaptor.getValue().maxIterations()).isEqualTo(98);
+    }
+
+    @Test
+    void continuePlanning_withoutStoredBudget_usesBaseBudget() throws Exception {
+        UUID teamId = UUID.randomUUID();
+        UUID providerId = UUID.randomUUID();
+        UUID chatId = UUID.randomUUID();
+        stubProvider(teamId, providerId, chatId);
+        PlanningAgentLoop mockLoop = captureLoop();
+
+        CountDownLatch started = new CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(invocation -> {
+                    started.countDown();
+                    return null;
+                })
+                .when(mockLoop)
+                .run(any(), any(), any());
+
+        planningAgentService
+                .continuePlanning(teamId, providerId, "gpt-4o", chatId, "directive", null)
+                .subscribe();
+
+        assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+        ArgumentCaptor<PlanningContext> contextCaptor = ArgumentCaptor.forClass(PlanningContext.class);
+        verify(mockLoop).run(any(), contextCaptor.capture(), any());
+        assertThat(contextCaptor.getValue().maxIterations()).isEqualTo(25);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 2", "3, 5", "50, 70", "70, 98", "98, 138"})
+    void growBudget_roundsUp(int usedIterations, int expected) {
+        assertThat(PlanningAgentService.growBudget(usedIterations)).isEqualTo(expected);
+    }
+
+    private void stubProvider(UUID teamId, UUID providerId, UUID chatId) {
+        ModelProvider provider = new ModelProvider("TestProvider", ProviderType.OPENAI, "key", "url");
+        when(modelProviderRepository.findByTeamIdAndId(teamId, providerId)).thenReturn(Optional.of(provider));
+        when(liteLLMProvisioningService.buildLiteLLMModelName(any(), any())).thenReturn("litellm-model");
+        ChatUsageSession session = mock(ChatUsageSession.class);
+        LlmUsage usage = mock(LlmUsage.class);
+        when(usage.getVirtualKey()).thenReturn("vk-123");
+        when(session.getUsage()).thenReturn(usage);
+        when(chatUsageSessionService.getOrCreateActiveSession(chatId, "gpt-4o", "litellm-model"))
+                .thenReturn(session);
+        when(chatModelFactory.createChatModelViaLiteLLM(any(), any(), any(), eq(true)))
+                .thenReturn(mock(ChatModel.class));
+    }
+
+    private PlanningAgentLoop captureLoop() throws Exception {
+        PlanningAgentLoop mockLoop = mock(PlanningAgentLoop.class);
+        Field orchestrationLoopField = PlanningAgentService.class.getDeclaredField("orchestrationLoop");
+        orchestrationLoopField.setAccessible(true);
+        orchestrationLoopField.set(planningAgentService, mockLoop);
+        return mockLoop;
     }
 
     @Test

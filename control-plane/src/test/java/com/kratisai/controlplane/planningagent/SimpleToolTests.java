@@ -73,7 +73,7 @@ class SimpleToolTests extends AgentTestHarness {
     @Test
     void webSearchToolShouldReturnResponseForQuery() {
         // Create a ToolContext with teamId
-        ToolContext toolContext = new PlanningContext(teamId, sessionId).toToolContext();
+        ToolContext toolContext = PlanningContext.user(teamId, sessionId, 25).toToolContext();
 
         // Execute search via @Tool method
         WebSearchTool.WebSearchResponse response = webSearchTool.webSearch("Spring Boot testing", toolContext);
@@ -86,7 +86,7 @@ class SimpleToolTests extends AgentTestHarness {
     @Test
     void saveToScratchpadToolShouldSaveFact() {
         // Create a ToolContext with sessionId
-        ToolContext toolContext = new PlanningContext(teamId, sessionId).toToolContext();
+        ToolContext toolContext = PlanningContext.user(teamId, sessionId, 25).toToolContext();
 
         // Execute save via @Tool method
         ScratchpadTool.SaveToScratchpadResponse response =
@@ -107,7 +107,7 @@ class SimpleToolTests extends AgentTestHarness {
         scratchpadService.addFact(sessionId, "Fact to delete");
 
         // Create a ToolContext with sessionId
-        ToolContext toolContext = new PlanningContext(teamId, sessionId).toToolContext();
+        ToolContext toolContext = PlanningContext.user(teamId, sessionId, 25).toToolContext();
 
         // Execute delete via @Tool method
         ScratchpadTool.DeleteFromScratchpadResponse response =
@@ -125,7 +125,7 @@ class SimpleToolTests extends AgentTestHarness {
     @Test
     void scratchpadShouldPersistFactsAcrossToolCalls() {
         // Create a ToolContext with sessionId
-        ToolContext toolContext = new PlanningContext(teamId, sessionId).toToolContext();
+        ToolContext toolContext = PlanningContext.user(teamId, sessionId, 25).toToolContext();
 
         // Save multiple facts via @Tool method
         scratchpadTool.saveToScratchpad("Fact 1", toolContext);

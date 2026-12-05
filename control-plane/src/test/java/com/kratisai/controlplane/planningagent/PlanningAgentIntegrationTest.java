@@ -341,6 +341,9 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
         var persisted = chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(sessionId);
         assertThat(persisted)
                 .anyMatch(e -> e.getMessageType() == MessageRole.ASSISTANT && isInterstitialWithStatus(e, "paused"));
+        assertThat(chatService.readAndResolveInterstitialPause(sessionId))
+                .hasValueSatisfying(
+                        pause -> assertThat(pause.nextMaxIterations()).isEqualTo(5));
     }
 
     @Test
@@ -367,17 +370,19 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
         assertThat(results).isNotNull();
         assertThat(results).anyMatch(ClientPayload.PlanningStatusResult.class::isInstance);
 
-        // Directive was saved into interstitial record
-        String directive =
-                chatService.readAndResolveInterstitialDirective(sessionId).orElseThrow();
-        assertThat(directive).isNotBlank();
+        // Directive and grown budget were saved into interstitial record
+        ChatService.InterstitialPause pause =
+                chatService.readAndResolveInterstitialPause(sessionId).orElseThrow();
+        assertThat(pause.directive()).isNotBlank();
+        assertThat(pause.nextMaxIterations()).isEqualTo(5);
 
-        // Continue planning turn with continuation directive
+        // Continue planning turn with continuation directive and stored budget
         mockModel.addMatcher(PromptMatcher.builder()
                 .response("Planning complete after continuation.")
                 .build());
 
-        var continueResult = planningAgentService.continuePlanning(teamId, providerId, "gpt-4o", sessionId, directive);
+        var continueResult = planningAgentService.continuePlanning(
+                teamId, providerId, "gpt-4o", sessionId, pause.directive(), pause.nextMaxIterations());
         List<ClientPayload.ChatStreamPayload> continueResults =
                 continueResult.collectList().block();
         assertThat(continueResults).isNotNull();
@@ -387,6 +392,8 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                                 .content()
                                 .contains("Planning complete after continuation."));
         assertThat(continueResults).anyMatch(ClientPayload.CompleteResult.class::isInstance);
+        assertThat(mockModel.getInvocations().getLast().prompt().getContents())
+                .contains("You have 4 turn(s) remaining after this one.");
 
         // Interstitial is marked resolved and assistant message was saved
         var persisted = chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(sessionId);

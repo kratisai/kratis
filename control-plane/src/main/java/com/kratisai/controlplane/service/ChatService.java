@@ -31,6 +31,7 @@ import com.kratisai.controlplane.repository.TeamRepository;
 import com.kratisai.controlplane.repository.UserRepository;
 import java.time.Instant;
 import java.util.*;
+import org.jspecify.annotations.Nullable;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -135,7 +136,8 @@ public class ChatService {
 
     /** Persist an interstitial paused record into chat memory. */
     @Transactional
-    public void saveInterstitialMessage(UUID chatId, String status, String reason, String directive) {
+    public void saveInterstitialMessage(
+            UUID chatId, String status, String reason, String directive, @Nullable Integer nextMaxIterations) {
         List<ChatMemoryEntity> existing = chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId);
         int nextIndex = existing.size();
         Map<String, Object> metadataMap = new HashMap<>();
@@ -146,6 +148,9 @@ public class ChatService {
         }
         if (directive != null) {
             metadataMap.put("directive", directive);
+        }
+        if (nextMaxIterations != null) {
+            metadataMap.put("nextMaxIterations", nextMaxIterations);
         }
         String metadata;
         try {
@@ -159,31 +164,39 @@ public class ChatService {
         chatRepository.touchUpdatedAt(chatId, entity.getCreatedAt());
     }
 
-    /**
-     * Reads the directive from any active interstitial paused record and marks the record resolved.
-     */
+    /** The directive and stored budget of an unresolved pause. */
+    public record InterstitialPause(
+            String directive, @Nullable Integer nextMaxIterations) {}
+
+    /** Reads the newest chat memory row and resolves it when it is a paused interstitial. */
     @Transactional
-    public Optional<String> readAndResolveInterstitialDirective(UUID chatId) {
+    public Optional<InterstitialPause> readAndResolveInterstitialPause(UUID chatId) {
         List<ChatMemoryEntity> entities = chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId);
-        String directive = null;
-        for (ChatMemoryEntity entity : entities) {
-            String metadata = entity.getMetadata();
-            if (metadata != null && !metadata.isBlank()) {
-                try {
-                    JsonNode node = MAPPER.readTree(metadata);
-                    if (node.path("interstitial").asBoolean(false)
-                            && "paused".equals(node.path("status").asText())) {
-                        directive = node.path("directive").asText(null);
-                        ObjectNode obj = (ObjectNode) node;
-                        obj.put("status", "resolved");
-                        entity.setMetadata(MAPPER.writeValueAsString(obj));
-                        chatMemoryRepository.save(entity);
-                    }
-                } catch (JsonProcessingException ignored) {
-                }
-            }
+        if (entities.isEmpty()) {
+            return Optional.empty();
         }
-        return Optional.ofNullable(directive);
+        ChatMemoryEntity entity = entities.getLast();
+        String metadata = entity.getMetadata();
+        if (metadata == null || metadata.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            JsonNode node = MAPPER.readTree(metadata);
+            if (!node.path("interstitial").asBoolean(false)
+                    || !"paused".equals(node.path("status").asText())) {
+                return Optional.empty();
+            }
+            Integer nextMaxIterations = node.hasNonNull("nextMaxIterations")
+                    ? node.get("nextMaxIterations").asInt()
+                    : null;
+            ObjectNode obj = (ObjectNode) node;
+            obj.put("status", "resolved");
+            entity.setMetadata(MAPPER.writeValueAsString(obj));
+            chatMemoryRepository.save(entity);
+            return Optional.of(new InterstitialPause(node.path("directive").asText(null), nextMaxIterations));
+        } catch (JsonProcessingException ignored) {
+            return Optional.empty();
+        }
     }
 
     /** List chats for a team, optionally filtered to only the current user's chats and status. */
