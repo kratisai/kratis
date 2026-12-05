@@ -133,3 +133,45 @@ Harness definitions (`FILENAME.json` plus each harness's bundled files) are bake
 `/opt/kratis/harnesses`, and installation skills at `/opt/kratis/skills`. Point
 `KRATIS_HARNESSES_DIRECTORY` or `KRATIS_SKILLS_DIRECTORY` at a mounted directory to use your own
 catalogue instead — the directory is the single source, so a mount replaces the built-in set.
+
+## Database access
+
+No port needs to be published. Talk to the database over the compose network with `docker compose exec`:
+
+```bash
+cd deploy
+set -a; . ./.env; set +a
+docker compose exec kratis-db psql -U "${DB_USERNAME:-kratis}" -d kratis
+```
+
+Local connections inside the container use trust auth, so no password is needed. For scripted use,
+drop the TTY with `-T`:
+
+```bash
+docker compose exec -T kratis-db pg_dump -U "${DB_USERNAME:-kratis}" kratis > kratis-backup.sql
+docker compose exec -T kratis-db psql -v ON_ERROR_STOP=1 -U "${DB_USERNAME:-kratis}" -d kratis < kratis-backup.sql
+```
+
+If you need the container name/id rather than the service (for example to feed `docker exec`), ask
+compose for it — no need to hard-code `container_name`:
+
+```bash
+docker compose ps -q kratis-db                    # container id
+docker compose ps --format '{{.Name}}' kratis-db  # container name
+docker exec -it "$(docker compose ps -q kratis-db)" psql -U "${DB_USERNAME:-kratis}" -d kratis
+```
+
+For a GUI client (DBeaver, TablePlus, …) or access from another host, publish the port bound to
+loopback only in `compose.yaml` under `kratis-db`:
+
+```yaml
+ports:
+  - '127.0.0.1:${DB_PORT:-5432}:5432'
+```
+
+then connect to `127.0.0.1` on `${DB_PORT:-5432}`. From another machine, tunnel rather than expose:
+
+```bash
+ssh -N -L 5432:127.0.0.1:5432 deploy-host
+```
+

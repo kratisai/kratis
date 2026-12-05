@@ -8,6 +8,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -43,6 +44,7 @@ public interface ExecutionEnvironmentRepository extends JpaRepository<ExecutionE
             """)
     int updatePreviewActiveUntil(@Param("id") UUID id, @Param("activeUntil") Instant activeUntil);
 
+    @EntityGraph(attributePaths = {"provider", "team"})
     List<ExecutionEnvironment> findByTypeAndStatus(ExecutionEnvironmentType type, EnvironmentStatus status);
 
     /**
@@ -63,6 +65,7 @@ public interface ExecutionEnvironmentRepository extends JpaRepository<ExecutionE
             @Param("now") Instant now);
 
     /** Environments the control plane believes hold recoverable sandbox resources. */
+    @EntityGraph(attributePaths = {"provider", "team"})
     List<ExecutionEnvironment> findByTypeAndStatusIn(
             ExecutionEnvironmentType type, Collection<EnvironmentStatus> statuses);
 
@@ -84,6 +87,7 @@ public interface ExecutionEnvironmentRepository extends JpaRepository<ExecutionE
 
     Optional<ExecutionEnvironment> findByAuthToken(String authToken);
 
+    @EntityGraph(attributePaths = {"provider", "team"})
     @Query("""
             SELECT e FROM ExecutionEnvironment e
             WHERE e.status = com.kratisai.controlplane.model.EnvironmentStatus.SLEEPING

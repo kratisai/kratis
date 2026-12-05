@@ -8,6 +8,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -23,6 +24,7 @@ public interface SandboxExecutionRepository extends JpaRepository<SandboxExecuti
 
     Optional<SandboxExecution> findFirstByEnvironmentIdOrderByStartedAtDesc(UUID environmentId);
 
+    @EntityGraph(attributePaths = {"environment"})
     List<SandboxExecution> findByStatusInAndEnvironment_StatusIn(
             Collection<SandboxExecutionStatus> statuses, Collection<EnvironmentStatus> environmentStatuses);
 

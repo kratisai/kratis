@@ -25,7 +25,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Environment lifecycle sweep. The provider interface speaks only environment ids: any live
@@ -75,8 +74,12 @@ public class EnvironmentLifecycleService {
         this.settleWindow = sandboxProperties.getLifecycle().getSettleWindow();
     }
 
+    /**
+     * Each phase runs outside a single enclosing transaction so a failed or slow Docker call for one
+     * environment cannot roll back the others. Per-row work commits atomically via the service methods'
+     * own short transactions.
+     */
     @Scheduled(fixedRateString = "${kratis.sandbox.lifecycle.poll-interval:30s}")
-    @Transactional
     public void sweep() {
         Instant now = Instant.now();
         Duration sinceBoot = Duration.between(bootInstant, now);
