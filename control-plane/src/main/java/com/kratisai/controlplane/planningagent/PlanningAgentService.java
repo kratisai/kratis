@@ -161,7 +161,8 @@ public class PlanningAgentService {
             @Nullable Integer storedBudget) {
         logger.debug(
                 "Continuing planning execution for team {}, session {}, directive {}", teamId, sessionId, directive);
-        int maxIterations = storedBudget != null ? storedBudget : planningProperties.getMaxIterations();
+        int maxIterations =
+                storedBudget != null && storedBudget > 0 ? storedBudget : planningProperties.getMaxIterations();
         return startTurn(
                 teamId,
                 providerId,
@@ -472,8 +473,9 @@ public class PlanningAgentService {
     }
 
     /** Grows the failed iteration budget by 40 percent, rounded up. */
-    static int growBudget(int usedIterations) {
-        return (usedIterations * 14 + 9) / 10;
+    static int growBudget(int failedBudget) {
+        long grown = ((long) failedBudget * 14 + 9) / 10;
+        return (int) Math.min(grown, Integer.MAX_VALUE);
     }
 
     private void pauseTurn(

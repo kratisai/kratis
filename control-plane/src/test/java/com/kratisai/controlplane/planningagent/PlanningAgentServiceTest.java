@@ -506,9 +506,41 @@ class PlanningAgentServiceTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"0", "-1"})
+    void continuePlanning_nonPositiveStoredBudget_usesBaseBudget(int storedBudget) throws Exception {
+        UUID teamId = UUID.randomUUID();
+        UUID providerId = UUID.randomUUID();
+        UUID chatId = UUID.randomUUID();
+        stubProvider(teamId, providerId, chatId);
+        PlanningAgentLoop mockLoop = captureLoop();
+
+        CountDownLatch started = new CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(invocation -> {
+                    started.countDown();
+                    return null;
+                })
+                .when(mockLoop)
+                .run(any(), any(), any());
+
+        planningAgentService
+                .continuePlanning(teamId, providerId, "gpt-4o", chatId, "directive", storedBudget)
+                .subscribe();
+
+        assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+        ArgumentCaptor<PlanningContext> contextCaptor = ArgumentCaptor.forClass(PlanningContext.class);
+        verify(mockLoop).run(any(), contextCaptor.capture(), any());
+        assertThat(contextCaptor.getValue().maxIterations()).isEqualTo(25);
+    }
+
+    @ParameterizedTest
     @CsvSource({"1, 2", "3, 5", "50, 70", "70, 98", "98, 138"})
-    void growBudget_roundsUp(int usedIterations, int expected) {
-        assertThat(PlanningAgentService.growBudget(usedIterations)).isEqualTo(expected);
+    void growBudget_roundsUp(int failedBudget, int expected) {
+        assertThat(PlanningAgentService.growBudget(failedBudget)).isEqualTo(expected);
+    }
+
+    @Test
+    void growBudget_saturatesAtIntegerMax() {
+        assertThat(PlanningAgentService.growBudget(Integer.MAX_VALUE)).isEqualTo(Integer.MAX_VALUE);
     }
 
     private void stubProvider(UUID teamId, UUID providerId, UUID chatId) {
