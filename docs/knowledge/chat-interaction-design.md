@@ -57,6 +57,19 @@ The shared `ReActLoop` aborts immediately on **non-recoverable provider failures
 
 ---
 
+## Topic status derivation
+
+The sidebar derives each topic status from pending HITL requests, active planning turns, sandbox executions, diff snapshots, and change sets.
+
+- The control plane reports `Planning` only while a planning turn streams for the chat. An active turn has an entry in `ChatFluxRegistry`.
+- A topic with no sandbox execution and no active planning turn reports `Idle`.
+- A paused turn is not active. A paused turn has `planning_status` with `status: "paused"` and a reason of `max_iterations` or `server_shutdown`. After the turn ends, the topic reports `Idle`.
+- The sidebar refreshes on `TeamEntityChangedEvent(CHATS)`. The control plane publishes this event when a turn starts and in the `finally` block of the turn.
+
+`ChatFluxRegistry` is an in-memory `ConcurrentHashMap` on one control-plane instance. If a planning turn runs on a different instance than the one that serves the topic list, that instance cannot see the turn. The topic can then report `Idle` while the turn runs. This is a known limitation of the current single-node registry. See `docs/internal/GAPS.md` section 5.
+
+---
+
 ## Interaction Sequences
 
 ### 1. New Chat Creation & Full Multicast Stream Flow

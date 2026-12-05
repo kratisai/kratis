@@ -340,16 +340,14 @@ public class ChatService {
         if (chatFluxRegistry.containsKey(row.getId())) {
             return TopicStatus.PLANNING;
         }
-        if (latest == null) {
-            return TopicStatus.PLANNING;
-        }
-        if (latest.getStatus() == SandboxExecutionStatus.RUNNING) {
+        if (latest != null && latest.getStatus() == SandboxExecutionStatus.RUNNING) {
             return TopicStatus.WORKING;
         }
-        var latestChangeSet = latest.getLatestChangeSet();
-        boolean hasUnpushedChanges = snapshot != null && snapshot.isHasUnpushedChanges();
-        boolean hasSnapshotChanges =
-                snapshot != null && (snapshot.getTotalAdditions() > 0 || snapshot.getTotalDeletions() > 0);
+        var latestChangeSet = latest != null ? latest.getLatestChangeSet() : null;
+        boolean hasUnpushedChanges = latest != null && snapshot != null && snapshot.isHasUnpushedChanges();
+        boolean hasSnapshotChanges = latest != null
+                && snapshot != null
+                && (snapshot.getTotalAdditions() > 0 || snapshot.getTotalDeletions() > 0);
         if (hasUnpushedChanges || (latestChangeSet == null && hasSnapshotChanges)) {
             return TopicStatus.READY_TO_PUBLISH;
         }

@@ -88,13 +88,13 @@ class ChatServiceTest {
     }
 
     @Test
-    void listChatsForTeam_withoutExecution_returnsPlanningAndChatActivity() {
+    void listChatsForTeam_withoutExecution_returnsIdleAndChatActivity() {
         Instant updatedAt = Instant.parse("2026-05-01T10:00:00Z");
         ChatEntity chat = persistedChat(updatedAt);
 
         ChatDto dto = listSingleChat(chat, null, null, null, null, false);
 
-        assertThat(dto.status()).isEqualTo(TopicStatus.PLANNING);
+        assertThat(dto.status()).isEqualTo(TopicStatus.IDLE);
         assertThat(dto.lastActivityAt()).isEqualTo(updatedAt);
         assertThat(dto.lastActivityType()).isEqualTo(LastActivityType.CHAT);
         assertThat(dto.lastActivityTargetId()).isEqualTo(chat.getId().toString());
@@ -103,6 +103,17 @@ class ChatServiceTest {
     @Test
     void listChatsForTeam_planningTurnInProgress_returnsPlanning() {
         ChatEntity chat = persistedChat(Instant.parse("2026-05-01T10:00:00Z"));
+        when(chatFluxRegistry.containsKey(chat.getId())).thenReturn(true);
+
+        assertThat(listSingleChat(chat, null, null, null, null, false).status()).isEqualTo(TopicStatus.PLANNING);
+    }
+
+    @Test
+    void listChatsForTeam_planningTurnStartAndEnd_flipsBetweenPlanningAndIdle() {
+        ChatEntity chat = persistedChat(Instant.parse("2026-05-01T10:00:00Z"));
+
+        assertThat(listSingleChat(chat, null, null, null, null, false).status()).isEqualTo(TopicStatus.IDLE);
+
         when(chatFluxRegistry.containsKey(chat.getId())).thenReturn(true);
 
         assertThat(listSingleChat(chat, null, null, null, null, false).status()).isEqualTo(TopicStatus.PLANNING);
