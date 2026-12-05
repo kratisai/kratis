@@ -81,6 +81,22 @@ class ChatServiceTest {
     }
 
     @Test
+    void readInterstitialPause_returnsValuesWithoutResolving() {
+        UUID chatId = UUID.randomUUID();
+        ChatMemoryEntity pause = interstitial(
+                chatId,
+                0,
+                "{\"interstitial\":true,\"status\":\"paused\",\"directive\":\"continue\",\"nextMaxIterations\":70}");
+        when(chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId)).thenReturn(List.of(pause));
+
+        Optional<ChatService.InterstitialPause> found = chatService.readInterstitialPause(chatId);
+
+        assertThat(found).contains(new ChatService.InterstitialPause("continue", 70));
+        verify(chatMemoryRepository, never()).save(any());
+        assertThat(pause.getMetadata()).contains("\"status\":\"paused\"");
+    }
+
+    @Test
     void readAndResolveInterstitialPause_returnsDirectiveAndBudget() {
         UUID chatId = UUID.randomUUID();
         ChatMemoryEntity pause = interstitial(

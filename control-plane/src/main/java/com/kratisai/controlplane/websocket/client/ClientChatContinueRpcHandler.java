@@ -133,7 +133,7 @@ public class ClientChatContinueRpcHandler
                     .orElse("claude-sonnet-4");
         }
 
-        Optional<ChatService.InterstitialPause> pause = chatService.readAndResolveInterstitialPause(chatId);
+        Optional<ChatService.InterstitialPause> pause = chatService.readInterstitialPause(chatId);
         String directive = pause.map(ChatService.InterstitialPause::directive)
                 .orElse(PlanningAgentService.DEFAULT_CONTINUATION_DIRECTIVE);
         Integer storedBudget =
@@ -142,6 +142,7 @@ public class ClientChatContinueRpcHandler
         try {
             Flux<ClientPayload.ChatStreamPayload> resultFlux = planningAgentService.continuePlanning(
                     teamId, providerId, modelName, chatId, directive, storedBudget);
+            resolveInterstitialPause(chatId);
 
             return resultFlux.onErrorResume(error -> {
                 logger.error("Error streaming continued response", error);
@@ -155,6 +156,14 @@ public class ClientChatContinueRpcHandler
             logger.warn("LLM provider inactive: {}", e.getMessage());
             throw new RpcErrorException(
                     new JsonRpcError(JsonRpcErrorCodes.LLM_PROVIDER_INACTIVE, "LLM provider inactive", e.getMessage()));
+        }
+    }
+
+    private void resolveInterstitialPause(UUID chatId) {
+        try {
+            chatService.readAndResolveInterstitialPause(chatId);
+        } catch (Exception e) {
+            logger.warn("Failed to resolve interstitial pause for chat {}", chatId, e);
         }
     }
 
