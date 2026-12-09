@@ -66,6 +66,7 @@ export interface ActivityHitl {
   optionId?: string
   options?: PermissionOption[]
   parseWarning?: string
+  questions?: HitlQuestion[]
   resolvedBy?: HitlResolver
   response?: HitlResponse
   state?: HitlState
@@ -83,6 +84,7 @@ export type ApprovalOptionKind = 'allow_always' | 'allow_once' | 'reject_always'
 export interface AuthParams {
   token: string
 }
+
 export interface AuthResult {
   status: 'authenticated'
   type: 'auth'
@@ -108,7 +110,6 @@ export interface ChatErrorResult {
   messageId: string
   type: 'chat_error'
 }
-
 export interface ChatSendParams {
   chatId: string
   message: string
@@ -228,6 +229,30 @@ export interface ExecutionUnsubscribeParams {
 }
 
 export type HitlKind = 'approval' | 'question'
+
+export interface HitlQuestion {
+  description?: string
+  id: string
+  options: HitlQuestionOption[]
+  required?: boolean
+  title: string
+}
+
+export interface HitlQuestionOption {
+  description?: string
+  id: string
+  kind: QuestionOptionKind
+  label: string
+  reply?: HitlReplyTarget
+}
+
+export interface HitlReplyTarget {
+  body?: string
+  commentId?: string
+  generalComment?: boolean
+  prNumber?: number
+  threadId?: string
+}
 
 export interface HitlResolver {
   displayName?: string
@@ -352,6 +377,8 @@ export interface PlanningStatusResult {
   status: 'paused' | 'resumed' | 'running'
   type: 'planning_status'
 }
+
+export type QuestionOptionKind = 'custom' | 'decision' | 'reply'
 
 export interface SubscribeParams {
   teamId: string

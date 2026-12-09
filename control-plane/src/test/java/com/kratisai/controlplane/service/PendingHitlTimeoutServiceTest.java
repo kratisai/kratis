@@ -3,6 +3,8 @@ package com.kratisai.controlplane.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -13,9 +15,12 @@ import com.kratisai.controlplane.api.wsdto.ActivityHitl;
 import com.kratisai.controlplane.api.wsdto.ActivityStatus;
 import com.kratisai.controlplane.api.wsdto.ActivityType;
 import com.kratisai.controlplane.api.wsdto.HitlKind;
+import com.kratisai.controlplane.api.wsdto.HitlQuestion;
+import com.kratisai.controlplane.api.wsdto.HitlQuestionOption;
 import com.kratisai.controlplane.api.wsdto.HitlResolverKind;
 import com.kratisai.controlplane.api.wsdto.HitlResponse;
 import com.kratisai.controlplane.api.wsdto.HitlState;
+import com.kratisai.controlplane.api.wsdto.QuestionOptionKind;
 import com.kratisai.controlplane.model.ChatEntity;
 import com.kratisai.controlplane.model.SandboxExecution;
 import com.kratisai.controlplane.model.SandboxExecutionActivity;
@@ -59,6 +64,10 @@ class PendingHitlTimeoutServiceTest {
 
     @BeforeEach
     void setUp() {
+        lenient()
+                .when(activityRepository.findByStatusAndUpdatedAtBefore(
+                        eq(ActivityStatus.IN_PROGRESS), any(Instant.class)))
+                .thenReturn(List.of());
         service = new PendingHitlTimeoutService(
                 activityRepository,
                 executionRepository,
@@ -97,8 +106,88 @@ class PendingHitlTimeoutServiceTest {
                 null,
                 null,
                 null,
+                null,
                 null);
         return ActivityDetail.empty().withHitl(hitl);
+    }
+
+    @Test
+    void cleanupExpiredHitl_releasesStaleQuestionResolutionClaim() {
+        UUID executionId = UUID.randomUUID();
+        SandboxExecutionActivity claimed = new SandboxExecutionActivity(
+                executionId, 1, "el-1", ActivityType.ELICITATION, ActivityStatus.IN_PROGRESS, "Choose", null);
+        claimed.setId(UUID.randomUUID());
+        when(activityRepository.findByStatusAndUpdatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class)))
+                .thenReturn(List.of());
+        when(activityRepository.findByStatusAndUpdatedAtBefore(eq(ActivityStatus.IN_PROGRESS), any(Instant.class)))
+                .thenReturn(List.of(claimed));
+        when(activityPersistenceService.detailOrNull(claimed)).thenReturn(detail(HitlKind.QUESTION, "Choose a target"));
+        when(activityRepository.releaseStaleClaim(
+                        eq(claimed.getId()),
+                        eq(ActivityStatus.IN_PROGRESS),
+                        eq(ActivityStatus.PENDING),
+                        any(Instant.class),
+                        any(Instant.class)))
+                .thenReturn(1);
+
+        service.cleanupExpiredHitl();
+
+        var ordered = inOrder(activityRepository);
+        ordered.verify(activityRepository)
+                .releaseStaleClaim(
+                        eq(claimed.getId()),
+                        eq(ActivityStatus.IN_PROGRESS),
+                        eq(ActivityStatus.PENDING),
+                        any(Instant.class),
+                        any(Instant.class));
+        ordered.verify(activityRepository)
+                .findByStatusAndUpdatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class));
+        verify(eventPublisher, never()).publishEvent(any());
+    }
+
+    @Test
+    void cleanupExpiredHitl_skipsMalformedDetailRowsAndContinuesSweep() {
+        UUID executionId = UUID.randomUUID();
+        UUID teamId = UUID.randomUUID();
+        SandboxExecutionActivity brokenClaim = new SandboxExecutionActivity(
+                executionId, 1, "broken-claim", ActivityType.ELICITATION, ActivityStatus.IN_PROGRESS, "Bad", null);
+        brokenClaim.setId(UUID.randomUUID());
+        SandboxExecutionActivity brokenPending = activity(executionId, "broken-pending", "Bad");
+        SandboxExecutionActivity validPending = activity(executionId, "el-valid", "Choose");
+
+        when(activityRepository.findByStatusAndUpdatedAtBefore(eq(ActivityStatus.IN_PROGRESS), any(Instant.class)))
+                .thenReturn(List.of(brokenClaim));
+        when(activityRepository.findByStatusAndUpdatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class)))
+                .thenReturn(List.of(brokenPending, validPending));
+        when(activityPersistenceService.detailOrNull(brokenClaim)).thenReturn(null);
+        when(activityPersistenceService.detailOrNull(brokenPending)).thenReturn(null);
+        when(activityPersistenceService.detailOrNull(validPending)).thenReturn(detail(HitlKind.QUESTION, "Choose"));
+        stubTeam(executionId, teamId);
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.cleanupExpiredHitl();
+            verify(eventPublisher).publishEvent(any(SandboxExecutionHitlResolvedEvent.class));
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
+    void cleanupExpiredHitl_leavesInProgressApprovalAlone() {
+        UUID executionId = UUID.randomUUID();
+        SandboxExecutionActivity approved = new SandboxExecutionActivity(
+                executionId, 1, "tool-call-1", ActivityType.COMMAND, ActivityStatus.IN_PROGRESS, "Run ls", null);
+        approved.setId(UUID.randomUUID());
+        when(activityRepository.findByStatusAndUpdatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class)))
+                .thenReturn(List.of());
+        when(activityRepository.findByStatusAndUpdatedAtBefore(eq(ActivityStatus.IN_PROGRESS), any(Instant.class)))
+                .thenReturn(List.of(approved));
+        when(activityPersistenceService.detailOrNull(approved)).thenReturn(detail(HitlKind.APPROVAL, "Run ls"));
+
+        service.cleanupExpiredHitl();
+
+        verify(activityRepository, never()).releaseStaleClaim(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -106,10 +195,11 @@ class PendingHitlTimeoutServiceTest {
         UUID executionId = UUID.randomUUID();
         UUID teamId = UUID.randomUUID();
         SandboxExecutionActivity row = activity(executionId, "tool-call-42", "rm -rf /");
-        when(activityRepository.findByStatusAndCreatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class)))
+        when(activityRepository.findByStatusAndUpdatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class)))
                 .thenReturn(List.of(row));
         stubTeam(executionId, teamId);
-        when(activityPersistenceService.detailOf(row)).thenReturn(detail(HitlKind.APPROVAL, "Remove build artifacts"));
+        when(activityPersistenceService.detailOrNull(row))
+                .thenReturn(detail(HitlKind.APPROVAL, "Remove build artifacts"));
 
         TransactionSynchronizationManager.initSynchronization();
         try {
@@ -143,10 +233,10 @@ class PendingHitlTimeoutServiceTest {
         UUID executionId = UUID.randomUUID();
         UUID teamId = UUID.randomUUID();
         SandboxExecutionActivity row = activity(executionId, "el-1", "Choose a target");
-        when(activityRepository.findByStatusAndCreatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class)))
+        when(activityRepository.findByStatusAndUpdatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class)))
                 .thenReturn(List.of(row));
         stubTeam(executionId, teamId);
-        when(activityPersistenceService.detailOf(row)).thenReturn(detail(HitlKind.QUESTION, "Choose a target"));
+        when(activityPersistenceService.detailOrNull(row)).thenReturn(detail(HitlKind.QUESTION, "Choose a target"));
 
         TransactionSynchronizationManager.initSynchronization();
         try {
@@ -172,7 +262,7 @@ class PendingHitlTimeoutServiceTest {
 
     @Test
     void cleanupExpiredHitl_noExpiredEntriesDoesNothing() {
-        when(activityRepository.findByStatusAndCreatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class)))
+        when(activityRepository.findByStatusAndUpdatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class)))
                 .thenReturn(List.of());
         service.cleanupExpiredHitl();
         verify(eventPublisher, never()).publishEvent(any());
@@ -197,13 +287,14 @@ class PendingHitlTimeoutServiceTest {
                 null,
                 null,
                 null,
+                null,
                 null);
         ActivityDetail resolvedDetail = ActivityDetail.empty().withHitl(resolved);
 
-        when(activityRepository.findByStatusAndCreatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class)))
+        when(activityRepository.findByStatusAndUpdatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class)))
                 .thenReturn(List.of(nonHitl, resolvedHitl));
-        when(activityPersistenceService.detailOf(nonHitl)).thenReturn(null);
-        when(activityPersistenceService.detailOf(resolvedHitl)).thenReturn(resolvedDetail);
+        when(activityPersistenceService.detailOrNull(nonHitl)).thenReturn(null);
+        when(activityPersistenceService.detailOrNull(resolvedHitl)).thenReturn(resolvedDetail);
 
         service.cleanupExpiredHitl();
 
@@ -221,6 +312,52 @@ class PendingHitlTimeoutServiceTest {
                 .contains("no response was received")
                 .contains("not a rejection")
                 .contains("Continue the task");
+    }
+
+    @Test
+    void cleanupExpiredHitl_structuredInBandQuestionSkipsOutOfBandSteering() {
+        UUID executionId = UUID.randomUUID();
+        UUID teamId = UUID.randomUUID();
+        SandboxExecutionActivity row = activity(executionId, "consult-1", "PR feedback");
+        when(activityRepository.findByStatusAndUpdatedAtBefore(eq(ActivityStatus.PENDING), any(Instant.class)))
+                .thenReturn(List.of(row));
+        stubTeam(executionId, teamId);
+        ActivityHitl hitl = new ActivityHitl(
+                HitlKind.QUESTION,
+                HitlState.AWAITING_HUMAN,
+                "PR feedback",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                List.of(new HitlQuestion(
+                        "q1",
+                        "Pick",
+                        null,
+                        true,
+                        List.of(new HitlQuestionOption("custom", "Other", null, QuestionOptionKind.CUSTOM, null)))),
+                null,
+                null,
+                null,
+                null);
+        when(activityPersistenceService.detailOrNull(row))
+                .thenReturn(ActivityDetail.empty().withHitl(hitl));
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.cleanupExpiredHitl();
+
+            verify(eventPublisher).publishEvent(any(SandboxExecutionHitlResolvedEvent.class));
+            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCommit();
+            }
+            verify(sandboxExecutionService, never()).dispatchSystemSteering(any(), any());
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     @Test

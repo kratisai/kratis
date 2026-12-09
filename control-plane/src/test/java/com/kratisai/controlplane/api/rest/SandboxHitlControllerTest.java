@@ -13,23 +13,31 @@ import com.kratisai.controlplane.api.wsdto.ActivityStatus;
 import com.kratisai.controlplane.api.wsdto.ActivityType;
 import com.kratisai.controlplane.api.wsdto.ApprovalOptionKind;
 import com.kratisai.controlplane.api.wsdto.HitlKind;
+import com.kratisai.controlplane.api.wsdto.HitlQuestion;
+import com.kratisai.controlplane.api.wsdto.HitlQuestionOption;
+import com.kratisai.controlplane.api.wsdto.HitlReplyTarget;
 import com.kratisai.controlplane.api.wsdto.HitlRequestSnapshot;
 import com.kratisai.controlplane.api.wsdto.HitlResponse;
 import com.kratisai.controlplane.api.wsdto.HitlState;
 import com.kratisai.controlplane.api.wsdto.PermissionOption;
+import com.kratisai.controlplane.api.wsdto.QuestionOptionKind;
 import com.kratisai.controlplane.model.*;
 import com.kratisai.controlplane.repository.*;
 import com.kratisai.controlplane.service.CanvasService;
 import com.kratisai.controlplane.service.ExecutionEnvironmentService;
+import com.kratisai.controlplane.service.PendingHitlTimeoutService;
 import com.kratisai.controlplane.service.SandboxExecutionService;
 import com.kratisai.controlplane.testsupport.DatabaseCleaner;
 import com.kratisai.controlplane.testsupport.SpringIntegrationTest;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -85,6 +93,12 @@ class SandboxHitlControllerTest {
 
     @Autowired
     private SandboxExecutionRepository sandboxExecutionRepository;
+
+    @Autowired
+    private PendingHitlTimeoutService pendingHitlTimeoutService;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -161,6 +175,7 @@ class SandboxHitlControllerTest {
                 OPTIONS,
                 null,
                 null,
+                null,
                 null);
         upsertPendingActivity(snapshot, ActivityType.COMMAND, "rm -rf /");
     }
@@ -179,6 +194,7 @@ class SandboxHitlControllerTest {
                 null,
                 null,
                 Map.of("type", "object"),
+                null,
                 null);
         upsertPendingActivity(snapshot, ActivityType.ELICITATION, "Choose a deployment target");
     }
@@ -205,8 +221,43 @@ class SandboxHitlControllerTest {
                         Map.of(
                                 "followUp", Map.of("type", "string", "oneOf", List.of()),
                                 "direction", Map.of("type", "string"))),
+                null,
                 null);
         upsertPendingActivity(snapshot, ActivityType.ELICITATION, "Would you like to review the committed changes?");
+    }
+
+    private void registerPendingConsultation() throws Exception {
+        List<HitlQuestion> questions = List.of(new HitlQuestion(
+                "decision",
+                "Null check comment",
+                null,
+                true,
+                List.of(
+                        new HitlQuestionOption(
+                                "steer", "Apply the fix locally", null, QuestionOptionKind.DECISION, null),
+                        new HitlQuestionOption(
+                                "reply",
+                                "Post reply",
+                                null,
+                                QuestionOptionKind.REPLY,
+                                new HitlReplyTarget(42L, "t1", null, false, "Already validated")),
+                        new HitlQuestionOption("custom", "Other", null, QuestionOptionKind.CUSTOM, null))));
+        HitlRequestSnapshot snapshot = new HitlRequestSnapshot(
+                executionId,
+                "pr-feedback-1",
+                HitlKind.QUESTION,
+                "PR feedback consultation",
+                null,
+                null,
+                null,
+                "PR feedback consultation",
+                null,
+                null,
+                null,
+                null,
+                questions,
+                null);
+        upsertPendingActivity(snapshot, ActivityType.ELICITATION, "PR feedback consultation");
     }
 
     private void upsertPendingActivity(HitlRequestSnapshot snapshot, ActivityType type, String description)
@@ -878,6 +929,7 @@ class SandboxHitlControllerTest {
                                 "followUp", Map.of("type", "string"),
                                 "direction", Map.of("type", "string"),
                                 "target", Map.of("type", "string"))),
+                null,
                 null);
         upsertPendingActivity(snapshot, ActivityType.ELICITATION, "Which region should I deploy to?");
 
@@ -898,5 +950,280 @@ class SandboxHitlControllerTest {
                         .orElseThrow()
                         .getStatus())
                 .isEqualTo(SandboxExecutionStatus.IDLE);
+    }
+
+    @Test
+    void resolveConsultation_returnsConsolidatedPayloadWithoutOutOfBandSteering() throws Exception {
+        registerPendingConsultation();
+        markExecutionIdle();
+        ResolveHitlRequest request = new ResolveHitlRequest(
+                executionId,
+                "pr-feedback-1",
+                HitlResponse.ANSWERED,
+                null,
+                Map.of("answers", Map.of("decision", Map.of("optionId", "steer", "kind", "decision"))),
+                null,
+                "Apply fix 1234");
+        mockMvc.perform(post("/api/v1/hitl/resolve")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request))
+                        .header("Authorization", "Bearer " + userAuthToken))
+                .andExpect(status().isNoContent());
+
+        SandboxExecutionActivity activity = activityRepository
+                .findByExecutionIdAndActionId(executionId, "pr-feedback-1")
+                .orElseThrow();
+        assertThat(activity.getStatus()).isEqualTo(ActivityStatus.COMPLETED);
+        assertThat(activity.getDetail()).contains("Apply fix 1234").contains("steer");
+        assertThat(sandboxExecutionRepository
+                        .findById(executionId)
+                        .orElseThrow()
+                        .getStatus())
+                .isEqualTo(SandboxExecutionStatus.IDLE);
+    }
+
+    @Test
+    void resolveConsultation_missingRequiredAnswerIsRejected() throws Exception {
+        registerPendingConsultation();
+        markExecutionIdle();
+
+        ResolveHitlRequest request = new ResolveHitlRequest(
+                executionId,
+                "pr-feedback-1",
+                HitlResponse.ANSWERED,
+                null,
+                Map.of("answers", Map.of("decision", Map.of("optionId", " ", "kind", "decision"))),
+                null,
+                null);
+        mockMvc.perform(post("/api/v1/hitl/resolve")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request))
+                        .header("Authorization", "Bearer " + userAuthToken))
+                .andExpect(status().isBadRequest());
+
+        assertThat(activityRepository
+                        .findByExecutionIdAndActionId(executionId, "pr-feedback-1")
+                        .orElseThrow()
+                        .getStatus())
+                .isEqualTo(ActivityStatus.PENDING);
+    }
+
+    @Test
+    void resolveConsultation_emptyCollectionAnswerIsRejected() throws Exception {
+        registerPendingConsultation();
+        markExecutionIdle();
+
+        ResolveHitlRequest request = new ResolveHitlRequest(
+                executionId,
+                "pr-feedback-1",
+                HitlResponse.ANSWERED,
+                null,
+                Map.of("answers", Map.of("decision", List.of())),
+                null,
+                null);
+        mockMvc.perform(post("/api/v1/hitl/resolve")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request))
+                        .header("Authorization", "Bearer " + userAuthToken))
+                .andExpect(status().isBadRequest());
+
+        assertThat(activityRepository
+                        .findByExecutionIdAndActionId(executionId, "pr-feedback-1")
+                        .orElseThrow()
+                        .getStatus())
+                .isEqualTo(ActivityStatus.PENDING);
+    }
+
+    @Test
+    void resolveHarnessQuestion_answered_dispatchesDigestSteering() throws Exception {
+        markExecutionIdle();
+        List<HitlQuestion> questions = List.of(new HitlQuestion(
+                "q1",
+                "Target",
+                null,
+                true,
+                List.of(
+                        new HitlQuestionOption("staging", "Staging", null, QuestionOptionKind.DECISION, null),
+                        new HitlQuestionOption("custom", "Other", null, QuestionOptionKind.CUSTOM, null))));
+        HitlRequestSnapshot snapshot = new HitlRequestSnapshot(
+                executionId,
+                "call-question-1",
+                HitlKind.QUESTION,
+                "Pick target",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                Map.of("type", "object", "x-kratis-harness-question", true),
+                questions,
+                null);
+        upsertPendingActivity(snapshot, ActivityType.ELICITATION, "Pick target");
+
+        ResolveHitlRequest request = new ResolveHitlRequest(
+                executionId,
+                "call-question-1",
+                HitlResponse.ANSWERED,
+                null,
+                Map.of("answers", Map.of("q1", Map.of("optionId", "staging", "kind", "decision"))),
+                null,
+                "Use us-east");
+        mockMvc.perform(post("/api/v1/hitl/resolve")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request))
+                        .header("Authorization", "Bearer " + userAuthToken))
+                .andExpect(status().isNoContent());
+
+        assertThat(sandboxExecutionRepository
+                        .findById(executionId)
+                        .orElseThrow()
+                        .getStatus())
+                .isEqualTo(SandboxExecutionStatus.RUNNING);
+        SandboxExecutionActivity activity = activityRepository
+                .findByExecutionIdAndActionId(executionId, "call-question-1")
+                .orElseThrow();
+        assertThat(activity.getStatus()).isEqualTo(ActivityStatus.COMPLETED);
+        assertThat(activity.getDetail()).contains("Use us-east");
+    }
+
+    @Test
+    void resolveConsultation_nullEntryInContentWithFeedback_returns204() throws Exception {
+        registerPendingConsultation();
+        markExecutionIdle();
+
+        String body = """
+                {
+                  "executionId": "%s",
+                  "actionId": "pr-feedback-1",
+                  "response": "ANSWERED",
+                  "content": {
+                    "answers": {
+                      "decision": {"optionId": "steer", "kind": "decision"}
+                    },
+                    "optional": null
+                  },
+                  "feedback": "Keep it short"
+                }
+                """.formatted(executionId);
+        mockMvc.perform(post("/api/v1/hitl/resolve")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content(body)
+                        .header("Authorization", "Bearer " + userAuthToken))
+                .andExpect(status().isNoContent());
+
+        SandboxExecutionActivity activity = activityRepository
+                .findByExecutionIdAndActionId(executionId, "pr-feedback-1")
+                .orElseThrow();
+        assertThat(activity.getStatus()).isEqualTo(ActivityStatus.COMPLETED);
+        assertThat(activity.getDetail()).contains("Keep it short");
+    }
+
+    @Test
+    void resolveSuggestion_oversizedUnifiedCustomText_returns400() throws Exception {
+        registerPendingSuggestionQuestion();
+
+        ResolveHitlRequest request = new ResolveHitlRequest(
+                executionId,
+                "call-suggest-9",
+                HitlResponse.ANSWERED,
+                null,
+                Map.of(
+                        "answers",
+                        Map.of("followUp", Map.of("kind", "custom", "optionId", "custom", "text", "x".repeat(4001)))));
+        mockMvc.perform(post("/api/v1/hitl/resolve")
+                        .header("Authorization", "Bearer " + userAuthToken)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void resolveSuggestion_oversizedUnifiedPlainStringAnswer_returns400() throws Exception {
+        registerPendingSuggestionQuestion();
+
+        ResolveHitlRequest request = new ResolveHitlRequest(
+                executionId,
+                "call-suggest-9",
+                HitlResponse.ANSWERED,
+                null,
+                Map.of("answers", Map.of("followUp", "x".repeat(4001))));
+        mockMvc.perform(post("/api/v1/hitl/resolve")
+                        .header("Authorization", "Bearer " + userAuthToken)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void resolveSuggestion_nonStringAnswerText_returns400() throws Exception {
+        registerPendingSuggestionQuestion();
+
+        ResolveHitlRequest request = new ResolveHitlRequest(
+                executionId,
+                "call-suggest-9",
+                HitlResponse.ANSWERED,
+                null,
+                Map.of(
+                        "answers",
+                        Map.of("followUp", Map.of("kind", "custom", "optionId", "custom", "text", List.of("a")))));
+        mockMvc.perform(post("/api/v1/hitl/resolve")
+                        .header("Authorization", "Bearer " + userAuthToken)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void resolveSuggestion_collectionAnswerEntry_returns400() throws Exception {
+        registerPendingSuggestionQuestion();
+
+        ResolveHitlRequest request = new ResolveHitlRequest(
+                executionId,
+                "call-suggest-9",
+                HitlResponse.ANSWERED,
+                null,
+                Map.of("answers", Map.of("followUp", List.of("x".repeat(4001)))));
+        mockMvc.perform(post("/api/v1/hitl/resolve")
+                        .header("Authorization", "Bearer " + userAuthToken)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void cleanupExpiredHitl_releasedStaleClaimSurvivesSameSweepAndReturnsToPending() throws Exception {
+        registerPendingConsultation();
+        markExecutionIdle();
+        Instant stale = Instant.now().minusSeconds(40 * 60L);
+        jdbcTemplate.update(
+                "UPDATE sandbox_execution_activities SET status = 'IN_PROGRESS', created_at = ?, updated_at = ? "
+                        + "WHERE execution_id = ? AND action_id = ?",
+                Timestamp.from(stale),
+                Timestamp.from(stale),
+                executionId,
+                "pr-feedback-1");
+
+        pendingHitlTimeoutService.cleanupExpiredHitl();
+
+        SandboxExecutionActivity afterSweep = activityRepository
+                .findByExecutionIdAndActionId(executionId, "pr-feedback-1")
+                .orElseThrow();
+        assertThat(afterSweep.getStatus()).isEqualTo(ActivityStatus.PENDING);
+
+        ResolveHitlRequest request = new ResolveHitlRequest(
+                executionId,
+                "pr-feedback-1",
+                HitlResponse.ANSWERED,
+                null,
+                Map.of("answers", Map.of("decision", Map.of("optionId", "steer", "kind", "decision"))),
+                null,
+                null);
+        mockMvc.perform(post("/api/v1/hitl/resolve")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request))
+                        .header("Authorization", "Bearer " + userAuthToken))
+                .andExpect(status().isNoContent());
     }
 }

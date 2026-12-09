@@ -445,6 +445,7 @@ function applyActivityEvent(
       content: hitl?.content ?? current.content,
       detail,
       form: hitl?.form ?? current.form,
+      questions: hitl?.questions ?? current.questions,
       response: hitl?.response ?? current.response,
       state: activityStateFrom(status, detail),
     })
@@ -459,6 +460,7 @@ function applyActivityEvent(
     form: hitl?.form,
     id: nextActivityId(),
     message: messageText,
+    questions: hitl?.questions,
     response: hitl?.response,
     startedAt: result.createdAt,
     state: activityStateFrom(status, detail),

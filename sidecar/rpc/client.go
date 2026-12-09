@@ -113,10 +113,10 @@ type Client struct {
 	// terminalManager manages ACP terminal sessions
 	terminalManager *acp.TerminalManager
 
-	// Local share server (Unix socket) backing the kratis-share CLI shim
-	shareSocket   string
-	shareListener *net.UnixListener
-	shareSockDir  string
+	// Local CLI server (Unix socket) backing kratis-share and kratis-pr aliases
+	cliSocket   string
+	cliListener *net.UnixListener
+	cliSockDir  string
 
 	// Permission cancellation context
 	permCtx    context.Context
@@ -209,7 +209,7 @@ func NewClient(serverURL, token, workspace string) *Client {
 		c.credentialSocket = socketPath
 		c.mu.Unlock()
 	}
-	c.startShareServer()
+	c.startCliServer()
 	return c
 }
 
@@ -527,7 +527,7 @@ func (c *Client) cleanupCredentials() {
 }
 
 func (c *Client) closeAll() {
-	c.closeShareServer()
+	c.closeCliServer()
 
 	c.mu.Lock()
 	sup := c.supervisor
@@ -879,6 +879,13 @@ func (c *Client) reportDisconnect() {
 }
 
 func (c *Client) sendRequest(method string, params interface{}) (*JsonRpcResponse, error) {
+	return c.sendRequestWithTimeout(method, params, c.requestTimeout)
+}
+
+func (c *Client) sendRequestWithTimeout(method string, params interface{}, timeout time.Duration) (*JsonRpcResponse, error) {
+	if timeout <= 0 {
+		timeout = c.requestTimeout
+	}
 	c.mu.Lock()
 	id := c.nextID
 	c.nextID++
@@ -916,7 +923,7 @@ func (c *Client) sendRequest(method string, params interface{}) (*JsonRpcRespons
 		delete(c.pending, id)
 		c.mu.Unlock()
 		return resp, nil
-	case <-time.After(c.requestTimeout):
+	case <-time.After(timeout):
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
@@ -1330,19 +1337,33 @@ func (c *Client) CreateElicitation(req acp.ElicitationRequest) (acp.ElicitationR
 	c.mu.Lock()
 	execID := c.currentExecutionID
 	c.mu.Unlock()
-	result, err := c.requestHitl(HitlActivityParams{
+	questions, propTypes, translated := translateAcpElicitation(req.RequestedSchema)
+	params := HitlActivityParams{
 		ActionID:    req.ElicitationID,
 		Message:     req.Message,
 		Kind:        HitlQuestion,
 		ExecutionID: execID,
-		Form:        req.RequestedSchema,
-	})
+	}
+	if translated {
+		params.Questions = questions
+	} else {
+		params.Form = req.RequestedSchema
+	}
+	result, err := c.requestHitl(params)
 	if err != nil {
 		return acp.ElicitationResult{}, err
 	}
 	switch result.Response {
 	case HitlAnswered:
-		return acp.ElicitationResult{Action: "accept", Content: result.Content}, nil
+		content := result.Content
+		if translated {
+			var err error
+			content, err = translateHitlContentToAcp(questions, propTypes, result.Content)
+			if err != nil {
+				return acp.ElicitationResult{}, err
+			}
+		}
+		return acp.ElicitationResult{Action: "accept", Content: content}, nil
 	case HitlDeclined:
 		return acp.ElicitationResult{Action: "decline"}, nil
 	default:
@@ -1365,6 +1386,7 @@ func (c *Client) DeliverSuggestion(req acp.SuggestionRequest) {
 	c.mu.Lock()
 	execID := c.currentExecutionID
 	c.mu.Unlock()
+	questions := translateSuggestionQuestions(req)
 	go func() {
 		result, err := c.requestHitl(HitlActivityParams{
 			ActionID:    req.ActionID,
@@ -1372,6 +1394,7 @@ func (c *Client) DeliverSuggestion(req acp.SuggestionRequest) {
 			Kind:        HitlQuestion,
 			ExecutionID: execID,
 			Form:        req.Form,
+			Questions:   questions,
 		})
 		if err != nil {
 			log.Printf("[HITL] suggestion %q ended without decision: %v", req.ActionID, err)
@@ -1386,11 +1409,51 @@ func (c *Client) DeliverSuggestion(req acp.SuggestionRequest) {
 	}()
 }
 
-// requestHitl sends one env.hitl_activity to the control plane and waits for
-// either the immediate acknowledgement result (auto-resolved requests) or the
-// asynchronous env.hitl_resolved notification. A dropped connection does not
-// abort the wait: re-registration replays the decision.
+// DeliverQuestion forwards a harness question tool call (Kilo's `question`) to
+// the control plane as an asynchronous HITL question. Same contract as
+// DeliverSuggestion: there is no agent-side request to answer in-band, so the
+// waiting tool call only advances when the control plane steers the resolution
+// back as a new turn. The Form carries x-kratis-harness-question so the
+// control plane steers with the answer digest instead of the suggestion
+// follow-up contract.
+func (c *Client) DeliverQuestion(req acp.QuestionRequest) {
+	c.MarkAgentActivity()
+	if req.ActionID == "" {
+		req.ActionID = newHitlID()
+	}
+	c.mu.Lock()
+	execID := c.currentExecutionID
+	c.mu.Unlock()
+	questions := translateNativeQuestions(req.Questions)
+	go func() {
+		result, err := c.requestHitl(HitlActivityParams{
+			ActionID:    req.ActionID,
+			Message:     req.Message,
+			Kind:        HitlQuestion,
+			ExecutionID: execID,
+			Form:        req.Form,
+			Questions:   questions,
+		})
+		if err != nil {
+			log.Printf("[HITL] question %q ended without decision: %v", req.ActionID, err)
+			warn := fmt.Sprintf(
+				"[WARN] Question %q could not be delivered to the control plane (%v); the pending question resolves on the next prompt",
+				req.ActionID, err)
+			c.SendOutput(warn, "stderr")
+			return
+		}
+		log.Printf("[HITL] question %q resolved (response=%q); control plane steers the agent",
+			req.ActionID, result.Response)
+	}()
+}
+
+// requestHitl sends one env.hitl_activity and waits for its resolution using the normal permission timeout.
 func (c *Client) requestHitl(req HitlActivityParams) (HitlActivityResult, error) {
+	return c.requestHitlWithTimeout(req, c.Timeouts.PermissionTimeout)
+}
+
+// requestHitlWithTimeout waits for an existing HITL question resolution using the supplied deadline.
+func (c *Client) requestHitlWithTimeout(req HitlActivityParams, timeout time.Duration) (HitlActivityResult, error) {
 	c.mu.Lock()
 	id := c.nextID
 	c.nextID++
@@ -1434,7 +1497,7 @@ func (c *Client) requestHitl(req HitlActivityParams) (HitlActivityResult, error)
 
 	hitlDebug("[HITL] requestHitl: request sent, waiting for decision (id=%d)", id)
 
-	timer := time.NewTimer(c.Timeouts.PermissionTimeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	for {
 		select {

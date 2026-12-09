@@ -2078,8 +2078,9 @@ type mockEventSink struct {
 	activities    []capturedActivity
 	activityMarks atomic.Int64
 	permRequests  []capturedPermissionRequest
-	suggestions  []capturedSuggestion
-	cancelChan   chan struct{}
+	suggestions   []capturedSuggestion
+	questions     []capturedQuestion
+	cancelChan    chan struct{}
 	// Optional approval result; when zero-value the sink blocks on cancelChan.
 	approveResult string
 	approveErr    error
@@ -2093,6 +2094,13 @@ type capturedSuggestion struct {
 	actionID string
 	message  string
 	form     map[string]any
+}
+
+type capturedQuestion struct {
+	actionID  string
+	message   string
+	form      map[string]any
+	questions []QuestionEntry
 }
 
 type capturedOutput struct {
@@ -2157,6 +2165,15 @@ func (m *mockEventSink) DeliverSuggestion(req SuggestionRequest) {
 		actionID: req.ActionID,
 		message:  req.Message,
 		form:     req.Form,
+	})
+}
+
+func (m *mockEventSink) DeliverQuestion(req QuestionRequest) {
+	m.questions = append(m.questions, capturedQuestion{
+		actionID:  req.ActionID,
+		message:   req.Message,
+		form:      req.Form,
+		questions: req.Questions,
 	})
 }
 

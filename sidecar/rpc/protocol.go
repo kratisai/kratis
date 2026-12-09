@@ -220,10 +220,46 @@ const (
 	HitlQuestion HitlKind = "question"
 )
 
+// QuestionOptionKind classifies what selecting a HITL question option does.
+type QuestionOptionKind string
+
+const (
+	QuestionOptionDecision QuestionOptionKind = "decision"
+	QuestionOptionReply    QuestionOptionKind = "reply"
+	QuestionOptionCustom   QuestionOptionKind = "custom"
+)
+
+// HitlReplyTarget carries PR reply metadata attached to a reply-kind option.
+type HitlReplyTarget struct {
+	PrNumber       *int64 `json:"prNumber,omitempty"`
+	ThreadID       string `json:"threadId,omitempty"`
+	CommentID      string `json:"commentId,omitempty"`
+	GeneralComment bool   `json:"generalComment,omitempty"`
+	Body           string `json:"body,omitempty"`
+}
+
+// QuestionOption is one selectable choice in a structured HITL question.
+type QuestionOption struct {
+	ID          string             `json:"id"`
+	Label       string             `json:"label"`
+	Description string             `json:"description,omitempty"`
+	Kind        QuestionOptionKind `json:"kind"`
+	Reply       *HitlReplyTarget   `json:"reply,omitempty"`
+}
+
+// Question is one structured prompt in a HITL question request.
+type Question struct {
+	ID          string           `json:"id"`
+	Title       string           `json:"title"`
+	Description string           `json:"description,omitempty"`
+	Required    *bool            `json:"required,omitempty"`
+	Options     []QuestionOption `json:"options"`
+}
+
 // HitlActivityParams is the unified human-in-the-loop request from the sidecar
 // (was env.request_permission and env.create_elicitation). kind=approval asks
 // the user to authorize a command; kind=question asks a structured question
-// with a form schema.
+// with a form schema or a list of structured questions.
 type HitlActivityParams struct {
 	ActionID    string   `json:"actionId"`
 	Message     string   `json:"message"`
@@ -239,7 +275,8 @@ type HitlActivityParams struct {
 	Locations []acp.ActivityLocation `json:"locations,omitempty"`
 
 	// kind=question
-	Form map[string]any `json:"form,omitempty"`
+	Form      map[string]any `json:"form,omitempty"`
+	Questions []Question     `json:"questions,omitempty"`
 }
 
 // HitlResponse is the user's answer to a HITL request.

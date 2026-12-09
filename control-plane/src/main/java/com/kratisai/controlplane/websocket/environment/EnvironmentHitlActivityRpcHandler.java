@@ -7,6 +7,9 @@ import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload;
 import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload.HitlActivityResult;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
 import com.kratisai.controlplane.api.wsdto.HitlKind;
+import com.kratisai.controlplane.api.wsdto.HitlQuestion;
+import com.kratisai.controlplane.api.wsdto.HitlQuestionOption;
+import com.kratisai.controlplane.api.wsdto.HitlReplyTarget;
 import com.kratisai.controlplane.api.wsdto.HitlRequestSnapshot;
 import com.kratisai.controlplane.api.wsdto.HitlResolution;
 import com.kratisai.controlplane.api.wsdto.HitlResolver;
@@ -14,6 +17,7 @@ import com.kratisai.controlplane.api.wsdto.HitlResponse;
 import com.kratisai.controlplane.api.wsdto.JsonRpcError;
 import com.kratisai.controlplane.api.wsdto.JsonRpcErrorCodes;
 import com.kratisai.controlplane.api.wsdto.PermissionOption;
+import com.kratisai.controlplane.api.wsdto.QuestionOptionKind;
 import com.kratisai.controlplane.api.wsdto.RpcErrorException;
 import com.kratisai.controlplane.model.ExecutionEnvironment;
 import com.kratisai.controlplane.model.HitlRule;
@@ -28,9 +32,11 @@ import com.kratisai.controlplane.service.ExecutionActivityPersistenceService;
 import com.kratisai.controlplane.service.HitlRuleService;
 import com.kratisai.controlplane.service.command.ShellCommandSplitter;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -158,6 +164,7 @@ public class EnvironmentHitlActivityRpcHandler
                 sanitizeOptions(params.options()),
                 params.diff(),
                 null,
+                null,
                 params.locations());
 
         // Topic opt-in is decided before rules so the untrusted-parse guard never gates it. Already
@@ -210,6 +217,19 @@ public class EnvironmentHitlActivityRpcHandler
             EnvironmentRpcPayload.HitlActivity params, UUID envId, UUID teamId) {
         UUID execId = UUID.fromString(params.executionId());
         SandboxExecution execution = executionRepository.findById(execId).orElse(null);
+        boolean hasQuestions = params.questions() != null && !params.questions().isEmpty();
+        boolean hasForm = params.form() != null && !params.form().isEmpty();
+        if (!hasQuestions && !hasForm) {
+            if (execution != null) {
+                activityPersistenceService.recordExecutionWarning(
+                        execution.getId(),
+                        "Invalid question request from agent/sidecar: questions and form are both empty",
+                        params.actionId());
+            }
+            throw new RpcErrorException(JsonRpcError.InvalidParams(
+                    "Invalid question request from agent/sidecar: questions or a form schema is required"));
+        }
+        validateQuestionPayload(params.questions());
         if (execution == null) {
             logger.warn(
                     "Execution {} not found for environment {} — cancelling question '{}'",
@@ -228,11 +248,12 @@ public class EnvironmentHitlActivityRpcHandler
                 null,
                 null,
                 null,
-                null,
+                params.title(),
                 null,
                 null,
                 null,
                 params.form(),
+                params.questions(),
                 null);
 
         rejectDuplicateQuestion(execution.getId(), params.actionId());
@@ -243,6 +264,73 @@ public class EnvironmentHitlActivityRpcHandler
                 execution.getId(),
                 teamId);
         return Flux.empty();
+    }
+
+    private void validateQuestionPayload(List<HitlQuestion> questions) {
+        if (questions == null || questions.isEmpty()) {
+            return;
+        }
+        Set<String> questionIds = new HashSet<>();
+        for (HitlQuestion question : questions) {
+            if (question == null || isBlank(question.id()) || isBlank(question.title())) {
+                throw invalidQuestion("Each question requires a non-blank id and title");
+            }
+            if (question.options() == null || question.options().isEmpty()) {
+                throw invalidQuestion("Question '" + question.id() + "' must define at least one option");
+            }
+            if (!questionIds.add(question.id())) {
+                throw invalidQuestion("Duplicate question id '" + question.id() + "'");
+            }
+            Set<String> optionIds = new HashSet<>();
+            int customOptions = 0;
+            for (HitlQuestionOption option : question.options()) {
+                if (option == null || isBlank(option.id()) || isBlank(option.label())) {
+                    throw invalidQuestion("Question '" + question.id() + "' has an option without an id or label");
+                }
+                if (!optionIds.add(option.id())) {
+                    throw invalidQuestion(
+                            "Question '" + question.id() + "' has duplicate option id '" + option.id() + "'");
+                }
+                if (option.kind() == QuestionOptionKind.CUSTOM) {
+                    customOptions++;
+                }
+                if (option.kind() == QuestionOptionKind.REPLY) {
+                    validateReplyOption(question.id(), option);
+                }
+            }
+            if (customOptions > 1) {
+                throw invalidQuestion("Question '" + question.id() + "' has more than one custom option");
+            }
+        }
+    }
+
+    private void validateReplyOption(String questionId, HitlQuestionOption option) {
+        HitlReplyTarget reply = option.reply();
+        if (reply == null) {
+            throw invalidQuestion("Question '" + questionId + "' reply option requires reply metadata");
+        }
+        if (reply.prNumber() != null && reply.prNumber() <= 0) {
+            throw invalidQuestion("Question '" + questionId + "' reply option requires a positive pull request number");
+        }
+        if (isBlank(reply.body())) {
+            throw invalidQuestion("Question '" + questionId + "' reply option requires a body");
+        }
+        boolean hasThread = !isBlank(reply.threadId());
+        boolean hasComment = !isBlank(reply.commentId());
+        boolean general = Boolean.TRUE.equals(reply.generalComment());
+        int targets = (hasThread ? 1 : 0) + (hasComment ? 1 : 0) + (general ? 1 : 0);
+        if (targets != 1) {
+            throw invalidQuestion("Question '" + questionId
+                    + "' reply option requires exactly one of threadId, commentId, or generalComment");
+        }
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private RpcErrorException invalidQuestion(String message) {
+        return new RpcErrorException(JsonRpcError.InvalidParams(message));
     }
 
     private void rejectDuplicateApproval(UUID executionId, String actionId) {

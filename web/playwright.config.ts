@@ -21,6 +21,6 @@ export default defineConfig({
     command: 'npm run dev -- --host 127.0.0.1 --port 4173',
     reuseExistingServer: true,
     timeout: 120000,
-    url: 'http://127.0.0.1:4173/tests.e2e/activity-log.html',
+    url: 'http://127.0.0.1:4173/tests.e2e/elicitation.html',
   },
 })

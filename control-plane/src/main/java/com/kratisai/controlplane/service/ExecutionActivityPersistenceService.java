@@ -155,7 +155,7 @@ public class ExecutionActivityPersistenceService {
      * Settlement must not wedge on one malformed legacy detail row: treat unparseable detail as
      * absent so the activity can still be settled.
      */
-    private ActivityDetail detailOrNull(SandboxExecutionActivity activity) {
+    public ActivityDetail detailOrNull(SandboxExecutionActivity activity) {
         try {
             return detailOf(activity);
         } catch (IllegalStateException e) {
@@ -453,7 +453,7 @@ public class ExecutionActivityPersistenceService {
         teamId.ifPresent(uuid -> publishActivity(uuid, row));
     }
 
-    @Transactional
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordExecutionWarning(UUID executionId, String reason, String actionId) {
         String description = reason != null && !reason.isBlank() ? truncate(reason) : "Execution warning";
         SandboxExecutionActivity row = recordActivity(

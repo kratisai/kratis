@@ -7,6 +7,7 @@ import com.kratisai.controlplane.repository.SandboxExecutionRepository;
 import com.kratisai.controlplane.service.EnvironmentSessionRegistry;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Guards environment (sidecar) sessions against naming executions that do not belong to their
@@ -37,17 +38,32 @@ public class EnvironmentExecutionGuard {
     /**
      * Load an execution and verify it belongs to the session's environment.
      *
-     * @throws IllegalArgumentException if the execution does not exist
-     * @throws RpcErrorException if the session is unregistered or the execution belongs to another
-     *     environment
+     * @throws RpcErrorException if the session is unregistered, the execution does not exist, or it
+     *     belongs to another environment
      */
     public SandboxExecution requireExecutionInEnvironment(String sessionId, UUID executionId) {
         UUID environmentId = requireEnvironmentId(sessionId);
         SandboxExecution execution = executionRepository
                 .findById(executionId)
-                .orElseThrow(() -> new IllegalArgumentException("Execution not found: " + executionId));
+                .orElseThrow(
+                        () -> new RpcErrorException(JsonRpcError.InvalidParams("Execution not found: " + executionId)));
         verifyExecutionInEnvironment(execution, environmentId);
         return execution;
+    }
+
+    /** Verify session ownership without keeping an entity or lazy graph open after return. */
+    @Transactional(readOnly = true)
+    public UUID requireExecutionIdInEnvironment(String sessionId, UUID executionId) {
+        UUID environmentId = requireEnvironmentId(sessionId);
+        UUID ownerId = executionRepository
+                .findEnvironmentIdByExecutionId(executionId)
+                .orElseThrow(
+                        () -> new RpcErrorException(JsonRpcError.InvalidParams("Execution not found: " + executionId)));
+        if (!environmentId.equals(ownerId)) {
+            throw new RpcErrorException(JsonRpcError.NotAuthorised(
+                    "Execution " + executionId + " does not belong to environment " + environmentId));
+        }
+        return executionId;
     }
 
     /**

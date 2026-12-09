@@ -151,6 +151,7 @@ type EventSink interface {
 	RequestPermission(req acp.PermissionRequest) (selectedOptionID string, err error)
 	CreateElicitation(req acp.ElicitationRequest) (acp.ElicitationResult, error)
 	DeliverSuggestion(req acp.SuggestionRequest)
+	DeliverQuestion(req acp.QuestionRequest)
 	PermissionCancelChan() <-chan struct{}
 	CancelPendingHitl()
 }
