@@ -130,8 +130,10 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
   const isMobile = useIsMobile()
   const listRef = useRef<HTMLDivElement>(null)
   const [elementScrollElement, setElementScrollElement] = useState<HTMLElement | null>(null)
+  const [scrollMargin, setScrollMargin] = useState(0)
   const isNearBottomRef = useRef(true)
   const suppressScrollEventRef = useRef(false)
+  const lastScrolledHitlIdRef = useRef<string | undefined>(undefined)
   const hasActivities = activities.length > 0
   const renderItems = useMemo(() => deriveAttachmentGroups(activities), [activities])
   const activityIndexById = useMemo(() => {
@@ -161,6 +163,28 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
     setElementScrollElement(listRef.current ? getScrollParent(listRef.current) : null)
   }, [hasActivities, isMobile])
 
+  useLayoutEffect(() => {
+    const listEl = listRef.current
+    if (!listEl) {
+      setScrollMargin(0)
+      return
+    }
+    const measure = () => {
+      const listRect = listEl.getBoundingClientRect()
+      if (isMobile || elementScrollElement === null) {
+        setScrollMargin(Math.max(0, Math.round(listRect.top + window.scrollY)))
+      } else {
+        const scrollerRect = elementScrollElement.getBoundingClientRect()
+        setScrollMargin(
+          Math.max(0, Math.round(listRect.top - scrollerRect.top + elementScrollElement.scrollTop)),
+        )
+      }
+    }
+    measure()
+    window.addEventListener('resize', measure, { passive: true })
+    return () => window.removeEventListener('resize', measure)
+  }, [elementScrollElement, hasActivities, isMobile])
+
   const estimateSize = useCallback(() => 44, [])
   const getItemKey = useCallback(
     (index: number) => renderItemKey(renderItems[index]),
@@ -174,6 +198,7 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
     getItemKey,
     getScrollElement: () => elementScrollElement,
     overscan: 8,
+    scrollMargin,
   })
   const windowVirtualizer = useWindowVirtualizer({
     count: renderItems.length,
@@ -181,11 +206,16 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
     estimateSize,
     getItemKey,
     overscan: 8,
+    scrollMargin,
   })
   const virtualizer = useWindowScroll ? windowVirtualizer : elementVirtualizer
   const virtualItems = virtualizer.getVirtualItems()
   const virtualTotalSize = virtualizer.getTotalSize()
   const scrollElement: Element | Window = useWindowScroll ? window : elementScrollElement
+  const activityIndexByIdRef = useRef(activityIndexById)
+  activityIndexByIdRef.current = activityIndexById
+  const virtualizerRef = useRef(virtualizer)
+  virtualizerRef.current = virtualizer
 
   useEffect(() => {
     const updateNearBottom = () => {
@@ -226,13 +256,19 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
 
   useEffect(() => {
     // Approval requests often merge into an already-rendered activity, so no length change
-    // would scroll the prompt into view.
-    if (hitlActivityId === undefined) return
-    isNearBottomRef.current = false
-    const index = activityIndexById.get(hitlActivityId)
+    // would scroll the prompt into view. Scroll once per prompt so subsequent stream updates
+    // or expand/collapse toggles do not yank the user back while reading context.
+    if (hitlActivityId === undefined) {
+      lastScrolledHitlIdRef.current = undefined
+      return
+    }
+    if (hitlActivityId === lastScrolledHitlIdRef.current) return
+    const index = activityIndexByIdRef.current.get(hitlActivityId)
     if (index === undefined) return
-    virtualizer.scrollToIndex(index, { align: 'center', behavior: 'auto' })
-  }, [activityIndexById, hitlActivityId, virtualizer])
+    lastScrolledHitlIdRef.current = hitlActivityId
+    isNearBottomRef.current = false
+    virtualizerRef.current.scrollToIndex(index, { align: 'center', behavior: 'auto' })
+  }, [hitlActivityId])
 
   if (activities.length === 0) {
     return (
@@ -283,7 +319,9 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
                 data-index={virtualItem.index}
                 key={renderItemKey(item)}
                 ref={virtualizer.measureElement}
-                style={{ transform: `translateY(${virtualItem.start}px)` }}
+                style={{
+                  transform: `translateY(${virtualItem.start - virtualizer.options.scrollMargin}px)`,
+                }}
               >
                 {item.kind === 'attachment-group' ? (
                   <AttachmentGroupItem executionId={executionId} group={item} />

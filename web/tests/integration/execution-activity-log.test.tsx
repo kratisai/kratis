@@ -375,6 +375,7 @@ describe('Execution Activity Log', () => {
     await waitFor(() => {
       expect(screen.getByText('systemctl restart app')).toBeInTheDocument()
     })
+    scrollTo.mockClear()
 
     // Merges into the existing activity in place — no length change, so only
     // the prompt scroll can bring the card into view.
@@ -404,6 +405,7 @@ describe('Execution Activity Log', () => {
   it('scrolls a question prompt into view when a HITL question arrives', async () => {
     renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
     const { restore, spy: scrollTo } = captureWindowScrollTo()
+    scrollTo.mockClear()
 
     useActivityStore.getState().handleActivityEvent({
       actionId: 'el-scroll',
@@ -434,48 +436,113 @@ describe('Execution Activity Log', () => {
     restore()
   })
 
-  it('does not chase the list bottom while a HITL prompt is pending', async () => {
-    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+  it('does not chase the list bottom or re-center a HITL prompt on subsequent updates', async () => {
+    const restoreMetrics = stubDocumentScrollMetrics({
+      clientHeight: 200,
+      scrollHeight: 5000,
+      scrollTop: 4800,
+    })
     const { restore, spy: scrollTo } = captureWindowScrollTo()
+    try {
+      renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
 
-    useActivityStore.getState().handleActivityEvent({
-      actionId: 'el-follow',
-      activityType: 'ELICITATION',
-      createdAt: '2026-10-20T17:32:12.672Z',
-      description: 'Choose a deployment target',
-      detail: {
-        hitl: {
-          form: { properties: { target: { type: 'string' } }, type: 'object' },
+      useActivityStore.getState().handleActivityEvent({
+        actionId: 'el-follow',
+        activityType: 'ELICITATION',
+        createdAt: '2026-10-20T17:32:12.672Z',
+        description: 'Choose a deployment target',
+        detail: {
+          hitl: {
+            form: { properties: { target: { type: 'string' } }, type: 'object' },
 
-          kind: 'question',
-          message: 'Choose a deployment target',
-          state: 'awaiting_human',
+            kind: 'question',
+            message: 'Choose a deployment target',
+            state: 'awaiting_human',
+          },
         },
-      },
-      executionId: EXECUTION_ID,
-      status: 'pending',
-      type: 'execution_activity',
-    })
-    await waitFor(() => {
-      expect(screen.getByText('Agent Question')).toBeInTheDocument()
-    })
-    scrollTo.mockClear()
+        executionId: EXECUTION_ID,
+        status: 'pending',
+        type: 'execution_activity',
+      })
+      await waitFor(() => {
+        expect(screen.getByText('Agent Question')).toBeInTheDocument()
+      })
+      scrollTo.mockClear()
 
-    useActivityStore.getState().handleActivityEvent({
-      actionId: 'a-follow',
-      activityType: 'RESEARCH',
-      createdAt: '2026-10-20T17:32:12.672Z',
-      description: 'read pom.xml',
-      executionId: EXECUTION_ID,
-      status: 'in_progress',
-      type: 'execution_activity',
-    })
-    await waitFor(() => {
-      expect(screen.getByText('read pom.xml')).toBeInTheDocument()
-    })
-    const bottomCalls = scrollTo.mock.calls.filter(isBottomScrollCall)
-    expect(bottomCalls).toHaveLength(0)
-    restore()
+      useActivityStore.getState().handleActivityEvent({
+        actionId: 'a-follow',
+        activityType: 'RESEARCH',
+        createdAt: '2026-10-20T17:32:12.672Z',
+        description: 'read pom.xml',
+        executionId: EXECUTION_ID,
+        status: 'in_progress',
+        type: 'execution_activity',
+      })
+      await waitFor(() => {
+        expect(screen.getByText('read pom.xml')).toBeInTheDocument()
+      })
+      await act(async () => {
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
+      })
+      const bottomCalls = scrollTo.mock.calls.filter(isBottomScrollCall)
+      expect(bottomCalls).toHaveLength(0)
+      expect(scrollTo).not.toHaveBeenCalled()
+    } finally {
+      restoreMetrics()
+      restore()
+    }
+  })
+
+  it('merges mixed actionId and id-less replayed frames in both directions', () => {
+    const store = useActivityStore.getState()
+    const createdAt = '2026-10-20T17:32:12.672Z'
+
+    // Case 1: stored row carries actionId, replayed frame omits it.
+    store.handleActivityEvents([
+      {
+        actionId: 'msg-1',
+        activityType: 'MESSAGE',
+        createdAt,
+        description: 'Hello from agent',
+        executionId: EXECUTION_ID,
+        status: 'in_progress',
+        type: 'execution_activity',
+      },
+      {
+        activityType: 'MESSAGE',
+        createdAt,
+        description: 'Hello from agent',
+        executionId: EXECUTION_ID,
+        status: 'completed',
+        type: 'execution_activity',
+      },
+    ])
+
+    // Case 2: stored row omits actionId, replayed frame carries it.
+    store.handleActivityEvents([
+      {
+        activityType: 'THINKING',
+        createdAt,
+        description: 'Planning fix',
+        executionId: EXECUTION_ID,
+        status: 'in_progress',
+        type: 'execution_activity',
+      },
+      {
+        actionId: 'thought-2',
+        activityType: 'THINKING',
+        createdAt,
+        description: 'Planning fix',
+        executionId: EXECUTION_ID,
+        status: 'completed',
+        type: 'execution_activity',
+      },
+    ])
+
+    const items = useActivityStore.getState().activitiesByExecution[EXECUTION_ID] ?? []
+    expect(items).toHaveLength(2)
+    expect(items[0]).toMatchObject({ actionId: 'msg-1', state: 'completed', type: 'message' })
+    expect(items[1]).toMatchObject({ actionId: 'thought-2', state: 'completed', type: 'thinking' })
   })
 
   it('renders command execution output when active', async () => {

@@ -76,8 +76,7 @@ function activityStateFrom(
 }
 
 function addToIndex(index: ActivityIndex, item: Activity, position: number): void {
-  const key = keyFor(item)
-  if (key) {
+  for (const key of keysFor(item)) {
     index.byKey.set(key, position)
   }
   if (item.type === 'error' && index.firstError === -1) {
@@ -135,14 +134,19 @@ function applyActivityEvent(
 
   if (activityType === 'MESSAGE') {
     const messageId = actionId ?? detail?.messageId
-    const idx = messageId
-      ? findByAction(index, 'message', messageId)
-      : (index.byKey.get(`message|t|${result.createdAt}|${description}`) ?? -1)
+    const idx = findTextOrActionIndex(
+      items,
+      index,
+      'message',
+      messageId,
+      `message|t|${result.createdAt}|${description}`,
+    )
     if (idx >= 0) {
       const current = items[idx] as MessageActivity
       const nextState = activityStateFrom(status, detail)
       setIndexed(items, index, idx, {
         ...current,
+        actionId: current.actionId ?? messageId,
         endedAt:
           nextState === 'completed' ? (current.endedAt ?? new Date().toISOString()) : undefined,
         state: nextState,
@@ -168,14 +172,19 @@ function applyActivityEvent(
 
   if (activityType === 'THINKING') {
     const messageId = actionId ?? detail?.messageId
-    const idx = messageId
-      ? findByAction(index, 'thinking', messageId)
-      : (index.byKey.get(`thinking|t|${result.createdAt}|${description}`) ?? -1)
+    const idx = findTextOrActionIndex(
+      items,
+      index,
+      'thinking',
+      messageId,
+      `thinking|t|${result.createdAt}|${description}`,
+    )
     if (idx >= 0) {
       const current = items[idx] as ThinkingActivity
       const nextState = activityStateFrom(status, detail)
       setIndexed(items, index, idx, {
         ...current,
+        actionId: current.actionId ?? messageId,
         collapsed: collapsedOnTransition(current, nextState),
         detail,
         endedAt:
@@ -420,13 +429,18 @@ function applyActivityEvent(
 
   const hitl = detail?.hitl
   const messageText = hitl?.message ?? description
-  const idx = actionId
-    ? findByAction(index, 'elicitation', actionId)
-    : (index.byKey.get(`elicitation|t|${result.createdAt}|${messageText}`) ?? -1)
+  const idx = findTextOrActionIndex(
+    items,
+    index,
+    'elicitation',
+    actionId,
+    `elicitation|t|${result.createdAt}|${messageText}`,
+  )
   if (idx >= 0) {
     const current = items[idx] as ElicitationActivity
     setIndexed(items, index, idx, {
       ...current,
+      actionId: current.actionId ?? actionId,
       collapsed: collapsedOnTransition(current, activityStateFrom(status, detail)),
       content: hitl?.content ?? current.content,
       detail,
@@ -539,6 +553,25 @@ function findByAction(
   return index.byKey.get(actionKey(bucket, actionId)) ?? -1
 }
 
+function findTextOrActionIndex(
+  items: Activity[],
+  index: ActivityIndex,
+  bucket: ActivityBucket,
+  id: string | undefined,
+  textKey: string,
+): number {
+  if (id) {
+    const byAction = findByAction(index, bucket, id)
+    if (byAction >= 0) return byAction
+    const byText = index.byKey.get(textKey) ?? -1
+    if (byText >= 0 && !items[byText].actionId?.trim()) {
+      return byText
+    }
+    return -1
+  }
+  return index.byKey.get(textKey) ?? -1
+}
+
 function findToolIndex(index: ActivityIndex, actionId: string | undefined): number {
   if (!actionId) return -1
   return index.byKey.get(actionKey('tool', actionId)) ?? -1
@@ -548,24 +581,29 @@ function isTerminalState(state: ActivityState): boolean {
   return state === 'completed' || state === 'error'
 }
 
-function keyFor(activity: Activity): string | undefined {
+function keysFor(activity: Activity): string[] {
   if (activity.type === 'error') {
-    return undefined
+    return []
   }
+  const keys: string[] = []
   const actionId = activity.actionId?.trim()
   if (actionId) {
-    return `${bucketFor(activity.type)}|a|${actionId}`
+    keys.push(actionKey(bucketFor(activity.type), actionId))
   }
   switch (activity.type) {
     case 'elicitation':
-      return `elicitation|t|${activity.startedAt}|${activity.message}`
+      keys.push(`elicitation|t|${activity.startedAt}|${activity.message}`)
+      break
     case 'message':
-      return `message|t|${activity.startedAt}|${activity.text}`
+      keys.push(`message|t|${activity.startedAt}|${activity.text}`)
+      break
     case 'thinking':
-      return `thinking|t|${activity.startedAt}|${activity.thought}`
+      keys.push(`thinking|t|${activity.startedAt}|${activity.thought}`)
+      break
     default:
-      return undefined
+      break
   }
+  return keys
 }
 
 function nextActivityId(): string {
@@ -593,14 +631,14 @@ function setIndexed(
   next: Activity,
 ): void {
   const previous = items[position]
-  const previousKey = keyFor(previous)
-  const nextKey = keyFor(next)
-  if (previousKey && index.byKey.get(previousKey) === position) {
-    if (nextKey !== previousKey) {
+  const nextKeys = keysFor(next)
+  const nextKeySet = new Set(nextKeys)
+  for (const previousKey of keysFor(previous)) {
+    if (!nextKeySet.has(previousKey) && index.byKey.get(previousKey) === position) {
       index.byKey.delete(previousKey)
-      if (nextKey) index.byKey.set(nextKey, position)
     }
-  } else if (nextKey) {
+  }
+  for (const nextKey of nextKeys) {
     index.byKey.set(nextKey, position)
   }
   items[position] = next
