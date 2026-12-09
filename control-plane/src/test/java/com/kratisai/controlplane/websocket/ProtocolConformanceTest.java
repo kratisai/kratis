@@ -987,6 +987,8 @@ class ProtocolConformanceTest {
             case "env.git_rebase" -> EnvironmentConnectorResult.GitRebase.class;
             case "env.preview" -> EnvironmentResponsePayload.PreviewResult.class;
             case "env.attachment" -> EnvironmentResponsePayload.AttachmentResult.class;
+            case "env.pr_activity" -> EnvironmentResponsePayload.PrActivityResult.class;
+            case "env.pr_activity_item" -> EnvironmentResponsePayload.PrActivityItemResult.class;
             default -> null;
         };
     }
@@ -1013,6 +1015,8 @@ class ProtocolConformanceTest {
             case "git_rebase" -> EnvironmentConnectorResult.GitRebase.class;
             case "preview" -> EnvironmentResponsePayload.PreviewResult.class;
             case "attachment" -> EnvironmentResponsePayload.AttachmentResult.class;
+            case "pr_activity" -> EnvironmentResponsePayload.PrActivityResult.class;
+            case "pr_activity_item" -> EnvironmentResponsePayload.PrActivityItemResult.class;
             default -> throw new AssertionError("Unexpected environment result fixture: " + name);
         };
     }

@@ -2,19 +2,20 @@ package com.kratisai.controlplane.git.provider;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.kratisai.controlplane.api.restdto.PullRequestResultDto;
 import com.kratisai.controlplane.api.restdto.RemoteRepositoryDto;
 import com.kratisai.controlplane.client.GitLabApiClient;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.IntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -27,6 +28,9 @@ import org.springframework.web.util.UriBuilderFactory;
 
 @Service
 public class GitLabApiService {
+
+    private static final int PAGE_SIZE = 100;
+    private static final int MAX_PAGES = 25;
 
     private static final Logger logger = LoggerFactory.getLogger(GitLabApiService.class);
     private static final int MAX_FILE_SIZE_BYTES = 1_000_000;
@@ -218,7 +222,7 @@ public class GitLabApiService {
         Map<String, Object> body = new HashMap<>();
         body.put("name", command.name());
         body.put("path", command.name());
-        body.put("visibility", command.visibility().name().toLowerCase(java.util.Locale.ROOT));
+        body.put("visibility", command.visibility().name().toLowerCase(Locale.ROOT));
         body.put("default_branch", command.defaultBranch());
         body.put("initialize_with_readme", false);
         if (namespaceId != null) {
@@ -251,12 +255,14 @@ public class GitLabApiService {
     public PullRequestSnapshot getMergeRequest(String projectPath, long iid, String token, String baseUrl) {
         try {
             UriBuilderFactory uriFactory = new DefaultUriBuilderFactory(baseUrl);
-            String encodedProject = URLEncoder.encode(projectPath, StandardCharsets.UTF_8);
-            ResponseEntity<String> response = gitLabApiClient.getMergeRequest(uriFactory, encodedProject, iid, token);
+            ResponseEntity<String> response = gitLabApiClient.getMergeRequest(uriFactory, projectPath, iid, token);
             return toPullRequestSnapshot(parse(response));
         } catch (HttpClientErrorException e) {
             if (e.getStatusCode().value() == 404) {
                 return null;
+            }
+            if (e.getStatusCode().value() == 403) {
+                throw ProviderUnavailableException.permissionDenied("GitLab", "the api scope", e);
             }
             throw new ProviderUnavailableException("GitLab getMergeRequest failed: " + e.getMessage(), e);
         } catch (Exception e) {
@@ -268,9 +274,8 @@ public class GitLabApiService {
             String projectPath, String headBranch, String token, String baseUrl) {
         try {
             UriBuilderFactory uriFactory = new DefaultUriBuilderFactory(baseUrl);
-            String encodedProject = URLEncoder.encode(projectPath, StandardCharsets.UTF_8);
             ResponseEntity<String> response =
-                    gitLabApiClient.listMergeRequests(uriFactory, encodedProject, headBranch, "opened", token);
+                    gitLabApiClient.listMergeRequests(uriFactory, projectPath, headBranch, "opened", token);
             JsonNode root = parse(response);
             if (root.isArray() && !root.isEmpty()) {
                 return Optional.of(toPullRequestSnapshot(root.get(0)));
@@ -280,10 +285,271 @@ public class GitLabApiService {
             if (e.getStatusCode().value() == 404) {
                 return Optional.empty();
             }
+            if (e.getStatusCode().value() == 403) {
+                throw ProviderUnavailableException.permissionDenied("GitLab", "the api scope", e);
+            }
             throw new ProviderUnavailableException("GitLab findOpenMergeRequestForHead failed: " + e.getMessage(), e);
         } catch (Exception e) {
             throw new ProviderUnavailableException("GitLab findOpenMergeRequestForHead failed: " + e.getMessage(), e);
         }
+    }
+
+    public List<PullRequestActivityItem> listPullRequestActivity(
+            String projectPath, long iid, String headSha, String token, String baseUrl, boolean checksOnly) {
+        try {
+            UriBuilderFactory uriFactory = new DefaultUriBuilderFactory(baseUrl);
+            List<PullRequestActivityItem> items = new ArrayList<>();
+            JsonNode discussions = checksOnly ? null : fetchAllDiscussions(uriFactory, projectPath, iid, token);
+            for (JsonNode discussion : discussions == null ? List.<JsonNode>of() : discussions) {
+                List<JsonNode> notes = new ArrayList<>();
+                discussion.path("notes").forEach(notes::add);
+                if (notes.isEmpty()) {
+                    continue;
+                }
+                JsonNode first = notes.getFirst();
+                boolean review = notes.stream()
+                        .anyMatch(note -> note.path("position").isObject()
+                                && !note.path("position").isEmpty());
+                boolean outdated = review
+                        && first.path("position").isObject()
+                        && first.path("position").path("new_line").isNull()
+                        && first.path("position").path("old_line").isNull();
+                boolean resolved = notes.stream()
+                                .filter(note -> note.path("resolvable").asBoolean(false))
+                                .allMatch(note -> note.path("resolved").asBoolean(false))
+                        && notes.stream()
+                                .anyMatch(note -> note.path("resolvable").asBoolean(false));
+                JsonNode position = first.path("position");
+                Instant created = PullRequestActivity.parseInstant(first, "created_at");
+                Instant updated = notes.stream()
+                        .map(note -> PullRequestActivity.parseInstant(note, "updated_at"))
+                        .filter(java.util.Objects::nonNull)
+                        .reduce(created, (a, b) -> a != null && b.isAfter(a) ? b : a);
+                List<PullRequestActivityItem.Reply> replies = notes.stream()
+                        .skip(1)
+                        .map(note -> new PullRequestActivityItem.Reply(
+                                note.path("author").path("name").asText("unknown"),
+                                PullRequestActivity.parseInstant(note, "created_at"),
+                                note.path("body").asText("")))
+                        .toList();
+                String webBase = baseUrl.replaceAll("/+$", "") + "/" + projectPath + "/-/merge_requests/" + iid;
+                items.add(PullRequestActivity.item(
+                        "thread:" + discussion.path("id").asText(""),
+                        first.path("author").path("name").asText("unknown"),
+                        created,
+                        updated != null ? updated : created,
+                        resolved ? PullRequestActivityItem.State.RESOLVED : null,
+                        null,
+                        webBase + "#discussion_" + discussion.path("id").asText(""),
+                        position.isObject() ? position.path("new_path").asText(null) : null,
+                        position.isObject() && position.path("new_line").isNumber()
+                                ? position.path("new_line").asInt()
+                                : null,
+                        outdated,
+                        new PullRequestActivityItem.ReplyTarget(
+                                discussion.path("id").asText(""), null, false),
+                        replies.size(),
+                        first.path("body").asText(""),
+                        replies,
+                        null,
+                        List.of()));
+            }
+            JsonNode pipelines = fetchAllGitLabPages(page ->
+                    gitLabApiClient.getMergeRequestPipelines(uriFactory, projectPath, iid, PAGE_SIZE, page, token));
+            JsonNode pipeline = null;
+            for (JsonNode candidate : pipelines) {
+                if (headSha == null
+                        || headSha.isBlank()
+                        || headSha.equals(candidate.path("sha").asText(""))) {
+                    pipeline = candidate;
+                    break;
+                }
+            }
+            if (pipeline != null) {
+                long pipelineId = pipeline.path("id").asLong();
+                JsonNode jobs = fetchAllGitLabPages(page ->
+                        gitLabApiClient.getPipelineJobs(uriFactory, projectPath, pipelineId, PAGE_SIZE, page, token));
+                for (JsonNode job : jobs) {
+                    Instant created = PullRequestActivity.parseInstant(job, "created_at");
+                    Instant updated = PullRequestActivity.firstNonNull(
+                            PullRequestActivity.parseInstant(job, "finished_at"),
+                            PullRequestActivity.parseInstant(job, "started_at"),
+                            created);
+                    String failureReason = job.path("failure_reason").isNull()
+                                    || job.path("failure_reason").isMissingNode()
+                            ? ""
+                            : job.path("failure_reason").asText("");
+                    items.add(PullRequestActivity.item(
+                            "check:" + job.path("id").asText(""),
+                            job.path("user").path("name").asText(null),
+                            created,
+                            updated,
+                            gitlabJobState(job.path("status").asText("")),
+                            job.path("name").asText("job"),
+                            job.path("web_url").asText(null),
+                            null,
+                            null,
+                            false,
+                            null,
+                            0,
+                            failureReason,
+                            List.of(),
+                            null,
+                            List.of()));
+                }
+            }
+            return items;
+        } catch (Exception e) {
+            if (ProviderUnavailableException.isForbidden(e)) {
+                throw ProviderUnavailableException.permissionDenied("GitLab", "the api scope", e);
+            }
+            throw new ProviderUnavailableException("GitLab listPullRequestActivity failed: " + e.getMessage(), e);
+        }
+    }
+
+    public PullRequestActivityItem getPullRequestActivityItem(
+            String projectPath,
+            long iid,
+            String headSha,
+            String token,
+            String baseUrl,
+            String itemId,
+            boolean includeLogs) {
+        PullRequestActivityItem item =
+                listPullRequestActivity(projectPath, iid, headSha, token, baseUrl, false).stream()
+                        .filter(candidate -> candidate.id().equals(itemId))
+                        .findFirst()
+                        .orElseThrow(() -> new ProviderUnavailableException("Activity item not found: " + itemId));
+        if (!includeLogs
+                || item.state() != PullRequestActivityItem.State.FAILURE
+                || !item.id().startsWith("check:")) {
+            return item;
+        }
+        try {
+            long jobId = Long.parseLong(item.id().substring("check:".length()));
+            ResponseEntity<String> trace =
+                    gitLabApiClient.getJobTrace(new DefaultUriBuilderFactory(baseUrl), projectPath, jobId, token);
+            if (trace.getStatusCode().is2xxSuccessful() && trace.getBody() != null) {
+                String tail = GitHubApiService.boundedTail(trace.getBody(), 120);
+                if (tail != null && !tail.isBlank()) {
+                    return new PullRequestActivityItem(
+                            item.id(),
+                            item.author(),
+                            item.updatedAt(),
+                            item.createdAt(),
+                            item.state(),
+                            item.title(),
+                            item.url(),
+                            item.path(),
+                            item.line(),
+                            item.outdated(),
+                            item.replyTarget(),
+                            item.replyCount(),
+                            item.bodyLength(),
+                            item.preview(),
+                            item.body(),
+                            item.replies(),
+                            tail,
+                            item.annotations());
+                }
+            }
+        } catch (Exception ignored) {
+            // Logs are best-effort; the item itself is still returned.
+        }
+        return item;
+    }
+
+    public PullRequestReplyResult replyToPullRequestComment(
+            String projectPath, String token, String baseUrl, PostPullRequestReplyCommand command) {
+        try {
+            UriBuilderFactory uriFactory = new DefaultUriBuilderFactory(baseUrl);
+            Map<String, Object> body = new HashMap<>();
+            body.put("body", command.body());
+            ResponseEntity<String> response;
+            if (command.generalComment()) {
+                response = gitLabApiClient.createMergeRequestNote(
+                        uriFactory, projectPath, command.prNumber(), body, token);
+            } else {
+                String discussionId = command.threadId();
+                if (discussionId == null || discussionId.isBlank()) {
+                    if (command.commentId() == null || command.commentId().isBlank()) {
+                        throw new ProviderUnavailableException("GitLab reply requires threadId or commentId");
+                    }
+                    discussionId = resolveDiscussionId(
+                            projectPath, command.prNumber(), command.commentId().trim(), token, baseUrl);
+                }
+                response = gitLabApiClient.replyToDiscussion(
+                        uriFactory, projectPath, command.prNumber(), discussionId, body, token);
+            }
+            if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+                throw new ProviderUnavailableException("GitLab reply failed with status: " + response.getStatusCode());
+            }
+            JsonNode root = objectMapper.readTree(response.getBody());
+            return new PullRequestReplyResult(
+                    root.path("id").asText(""), null, PullRequestActivity.parseInstant(root, "created_at"));
+        } catch (ProviderUnavailableException e) {
+            throw e;
+        } catch (Exception e) {
+            if (ProviderUnavailableException.isForbidden(e)) {
+                throw ProviderUnavailableException.permissionDenied("GitLab", "the api scope", e);
+            }
+            throw new ProviderUnavailableException("GitLab reply failed: " + e.getMessage(), e);
+        }
+    }
+
+    /** Fetches every page up to {@link #MAX_PAGES}; GitLab returns at most {@link #PAGE_SIZE} items per page. */
+    private JsonNode fetchAllDiscussions(UriBuilderFactory uriFactory, String projectPath, long iid, String token) {
+        return fetchAllGitLabPages(
+                page -> gitLabApiClient.getDiscussions(uriFactory, projectPath, iid, PAGE_SIZE, page, token));
+    }
+
+    private JsonNode fetchAllGitLabPages(IntFunction<ResponseEntity<String>> pageFetcher) {
+        ArrayNode all = objectMapper.createArrayNode();
+        for (int page = 1; page <= MAX_PAGES; page++) {
+            JsonNode batch = parse(pageFetcher.apply(page));
+            if (!batch.isArray() || batch.isEmpty()) {
+                break;
+            }
+            all.addAll((ArrayNode) batch);
+            if (batch.size() < PAGE_SIZE) {
+                break;
+            }
+            if (page == MAX_PAGES) {
+                logger.warn("GitLab list endpoint exceeded {} pages; results may be incomplete", MAX_PAGES);
+            }
+        }
+        return all;
+    }
+
+    private String resolveDiscussionId(String projectPath, long iid, String noteId, String token, String baseUrl) {
+        UriBuilderFactory uriFactory = new DefaultUriBuilderFactory(baseUrl);
+        final JsonNode discussions;
+        try {
+            discussions = parse(gitLabApiClient.getDiscussions(uriFactory, projectPath, iid, 100, 1, token));
+        } catch (Exception e) {
+            throw new ProviderUnavailableException(
+                    "GitLab failed to look up the discussion for comment " + noteId + ": " + e.getMessage(), e);
+        }
+        for (JsonNode discussion : discussions) {
+            for (JsonNode note : discussion.path("notes")) {
+                if (noteId.equals(note.path("id").asText())) {
+                    return discussion.path("id").asText();
+                }
+            }
+        }
+        throw new ProviderUnavailableException("GitLab found no discussion containing comment id " + noteId
+                + " on the first page of discussions; it may be on a later page or deleted");
+    }
+
+    private static PullRequestActivityItem.State gitlabJobState(String status) {
+        return switch (status.toLowerCase(Locale.ROOT)) {
+            case "success" -> PullRequestActivityItem.State.SUCCESS;
+            case "failed" -> PullRequestActivityItem.State.FAILURE;
+            case "running", "pending", "created", "waiting_for_resource", "preparing" ->
+                PullRequestActivityItem.State.PENDING;
+            case "canceled", "skipped", "manual" -> PullRequestActivityItem.State.SKIPPED;
+            default -> PullRequestActivityItem.State.PENDING;
+        };
     }
 
     private PullRequestSnapshot toPullRequestSnapshot(JsonNode node) {
@@ -301,14 +567,10 @@ public class GitLabApiService {
         String headBranch = node.path("source_branch").asText("");
         String baseBranch = node.path("target_branch").asText("");
         String headSha = node.path("sha").asText("");
-        Instant mergedAt =
-                state == PullRequestSnapshot.PullRequestState.MERGED ? parseInstant(node, "merged_at") : null;
+        Instant mergedAt = state == PullRequestSnapshot.PullRequestState.MERGED
+                ? PullRequestActivity.parseInstant(node, "merged_at")
+                : null;
         return new PullRequestSnapshot(number, state, url, headBranch, baseBranch, headSha, mergedAt);
-    }
-
-    private static Instant parseInstant(JsonNode node, String field) {
-        String value = node.path(field).asText("");
-        return value.isBlank() ? null : OffsetDateTime.parse(value).toInstant();
     }
 
     private JsonNode parse(ResponseEntity<String> response) {

@@ -533,6 +533,8 @@ public class SandboxExecutionPublishService {
         changeSet.setManifestDigest(manifestDigestForChangeSet(executionId, currentCaps));
         changeSetRepository.save(changeSet);
         chatRepository.touchUpdatedAt(chatId, Instant.now());
+        eventPublisher.publishEvent(
+                new ExecutionStatusChangedEvent(execution.getChat().getTeam().getId(), chatId, executionId));
 
         String commitSha = pushResult.commitSha();
         String actionId = "pub:cs:" + executionId + ":" + changeSet.getSeq();
@@ -680,6 +682,8 @@ public class SandboxExecutionPublishService {
             changeSet.setPrStatus(PublishedPrStatus.OPEN);
             changeSetRepository.save(changeSet);
             chatRepository.touchUpdatedAt(chatId, Instant.now());
+            eventPublisher.publishEvent(new ExecutionStatusChangedEvent(
+                    execution.getChat().getTeam().getId(), chatId, executionId));
 
             String actionId = "pub:cs:" + executionId + ":" + changeSet.getSeq();
             String description = "Published changes: Updated Pull Request #" + prNumber + " on branch " + headBranch;
@@ -721,6 +725,8 @@ public class SandboxExecutionPublishService {
         changeSet.setPrStatus(PublishedPrStatus.OPEN);
         changeSetRepository.save(changeSet);
         chatRepository.touchUpdatedAt(chatId, Instant.now());
+        eventPublisher.publishEvent(
+                new ExecutionStatusChangedEvent(execution.getChat().getTeam().getId(), chatId, executionId));
 
         String actionId = "pub:cs:" + executionId + ":" + changeSet.getSeq();
         String description = "Published changes: Pull Request #" + result.prNumber() + " created to merge "

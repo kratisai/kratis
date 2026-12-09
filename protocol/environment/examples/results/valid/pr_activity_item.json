@@ -1,0 +1,30 @@
+{
+  "type": "env_pr_activity_item",
+  "prNumber": 42,
+  "item": {
+    "id": "check:3001",
+    "author": "github-actions",
+    "updatedAt": "2026-12-08T10:15:00Z",
+    "createdAt": "2026-12-08T10:10:00Z",
+    "state": "FAILURE",
+    "title": "build",
+    "url": "https://ci.example/3001",
+    "outdated": false,
+    "replyGeneral": false,
+    "replyCount": 0,
+    "bodyLength": 96,
+    "preview": "Compilation failed: missing symbol FooBar",
+    "body": "Compilation failed: missing symbol FooBar at line 42 in src/App.java. See annotations for details.",
+    "logExcerpt": "error: cannot find symbol\n  symbol: class FooBar\n  location: class src/App.java\n",
+    "replies": [],
+    "annotations": [
+      {
+        "level": "failure",
+        "path": "src/App.java",
+        "line": 42,
+        "title": "Missing symbol",
+        "message": "cannot find symbol: class FooBar"
+      }
+    ]
+  }
+}

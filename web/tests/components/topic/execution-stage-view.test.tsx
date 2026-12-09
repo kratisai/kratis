@@ -40,6 +40,7 @@ vi.mock('@/hooks/use-executions', () => ({
     refetch: vi.fn(),
   })),
   useHaltExecution: vi.fn(() => ({ isPending: false, mutate: vi.fn() })),
+  useInvestigateCiFailure: vi.fn(() => ({ isPending: false, mutate: vi.fn() })),
 }))
 
 vi.mock('@/lib/activity-log-export', () => ({

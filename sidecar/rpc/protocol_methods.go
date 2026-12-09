@@ -36,6 +36,8 @@ var EnvironmentMethods = []MethodDef{
 	{Name: "env.sidecar_error", MessageKind: Notification, Direction: ConnectorToControlPlane, Params: &SidecarErrorParams{}},
 	{Name: "env.preview", MessageKind: Request, Direction: ConnectorToControlPlane, Params: &PreviewParams{}, Result: &PreviewResult{}},
 	{Name: "env.attachment", MessageKind: Request, Direction: ConnectorToControlPlane, Params: &AttachmentParams{}, Result: &AttachmentResult{}},
+	{Name: "env.pr_activity", MessageKind: Request, Direction: ConnectorToControlPlane, Params: &PrActivityParams{}, Result: &PrActivityResult{}},
+	{Name: "env.pr_activity_item", MessageKind: Request, Direction: ConnectorToControlPlane, Params: &PrActivityItemParams{}, Result: &PrActivityItemResult{}},
 	{Name: "env.diff_manifest", MessageKind: Request, Direction: ConnectorToControlPlane, Params: &DiffManifestParams{}, Result: &DiffManifestResult{}},
 	{Name: "env.diff_sections", MessageKind: Request, Direction: ConnectorToControlPlane, Params: &DiffSectionsParams{}, Result: &DiffSectionsResult{}},
 	{Name: "env.activity", MessageKind: Notification, Direction: ConnectorToControlPlane, Params: &ActivityParams{}},

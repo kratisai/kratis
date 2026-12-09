@@ -134,6 +134,9 @@ public class SandboxProperties {
 
         private Duration settleWindow = Duration.ofMinutes(2);
 
+        /** Extra idle hold while an open pull request has running CI or review checks. */
+        private Duration ciGraceHold = Duration.ofMinutes(20);
+
         private Duration startupGrace = Duration.ofSeconds(30);
 
         private Duration retentionPeriod = Duration.ofDays(30);
@@ -184,6 +187,14 @@ public class SandboxProperties {
 
         public void setSettleWindow(Duration settleWindow) {
             this.settleWindow = settleWindow;
+        }
+
+        public Duration getCiGraceHold() {
+            return ciGraceHold;
+        }
+
+        public void setCiGraceHold(Duration ciGraceHold) {
+            this.ciGraceHold = ciGraceHold;
         }
 
         public Duration getStartupGrace() {

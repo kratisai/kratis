@@ -87,6 +87,47 @@ public class GitLabRepoProvider implements RepoProvider {
     }
 
     @Override
+    public List<PullRequestActivityItem> listPullRequestActivity(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, boolean checksOnly) {
+        return gitLabApiService.listPullRequestActivity(
+                GitLabApiService.extractProjectPath(repo.getUrl()),
+                prNumber,
+                headSha,
+                requireToken(auth, "GitLab merge request activity"),
+                resolveBaseUrl(repo),
+                checksOnly);
+    }
+
+    @Override
+    public PullRequestActivityItem getPullRequestActivityItem(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId, boolean includeLogs) {
+        String token = requireToken(auth, "GitLab merge request activity");
+        return gitLabApiService.getPullRequestActivityItem(
+                GitLabApiService.extractProjectPath(repo.getUrl()),
+                prNumber,
+                headSha,
+                token,
+                resolveBaseUrl(repo),
+                itemId,
+                includeLogs);
+    }
+
+    @Override
+    public PullRequestReplyResult replyToPullRequestComment(
+            Repository repo, GitAuthMaterial auth, PostPullRequestReplyCommand command) {
+        return gitLabApiService.replyToPullRequestComment(
+                GitLabApiService.extractProjectPath(repo.getUrl()),
+                requireToken(auth, "GitLab merge request reply"),
+                resolveBaseUrl(repo),
+                command);
+    }
+
+    private static String requireToken(GitAuthMaterial auth, String operation) {
+        return auth.maybeToken()
+                .orElseThrow(() -> new IllegalStateException(operation + " requires a token, but none resolved"));
+    }
+
+    @Override
     public boolean supportsRepositoryCreation() {
         return true;
     }

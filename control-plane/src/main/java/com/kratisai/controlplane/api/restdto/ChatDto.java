@@ -7,6 +7,7 @@ public record ChatDto(
         UUID id,
         String title,
         boolean allowAllPermissions,
+        boolean autoSteerCiFailures,
         TopicStatus status,
         Instant lastActivityAt,
         LastActivityType lastActivityType,

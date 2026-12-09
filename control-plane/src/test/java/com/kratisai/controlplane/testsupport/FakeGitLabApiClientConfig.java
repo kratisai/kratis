@@ -107,6 +107,84 @@ public class FakeGitLabApiClientConfig {
         }
 
         @Override
+        public ResponseEntity<String> getDiscussions(
+                UriBuilderFactory baseUri, String project, long iid, int perPage, int page, String privateToken) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok("[{\"id\": \"disc-1\", \"notes\": [{\"id\": 11,"
+                    + " \"author\": {\"name\": \"reviewer\"}, \"body\": \"Fix this\","
+                    + " \"position\": {\"new_path\": \"src/App.java\", \"new_line\": 5, \"head_sha\": \"sha1\"},"
+                    + " \"resolved\": false, \"created_at\": \"2024-01-01T00:00:00Z\"}]}]");
+        }
+
+        @Override
+        public ResponseEntity<String> getMergeRequestPipelines(
+                UriBuilderFactory baseUri, String project, long iid, int perPage, int page, String privateToken) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            if (page > 1) {
+                return ResponseEntity.ok("[]");
+            }
+            return ResponseEntity.ok("[{\"id\": 5001, \"sha\": \"sha1\", \"status\": \"failed\"}]");
+        }
+
+        @Override
+        public ResponseEntity<String> getPipelineJobs(
+                UriBuilderFactory baseUri,
+                String project,
+                long pipelineId,
+                int perPage,
+                int page,
+                String privateToken) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            if (page > 1) {
+                return ResponseEntity.ok("[]");
+            }
+            return ResponseEntity.ok("[{\"id\": 6001, \"name\": \"test\", \"status\": \"failed\","
+                    + " \"web_url\": \"https://gitlab.com/jobs/6001\"}]");
+        }
+
+        @Override
+        public ResponseEntity<String> getJobTrace(
+                UriBuilderFactory baseUri, String project, long jobId, String privateToken) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok("line one\nline two: failure");
+        }
+
+        @Override
+        public ResponseEntity<String> replyToDiscussion(
+                UriBuilderFactory baseUri,
+                String project,
+                long iid,
+                String discussionId,
+                java.util.Map<String, Object> body,
+                String privateToken) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.status(201).body("{\"id\": 7001, \"created_at\": \"2024-01-02T00:00:00Z\"}");
+        }
+
+        @Override
+        public ResponseEntity<String> createMergeRequestNote(
+                UriBuilderFactory baseUri,
+                String project,
+                long iid,
+                java.util.Map<String, Object> body,
+                String privateToken) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.status(201).body("{\"id\": 7002, \"created_at\": \"2024-01-02T00:00:00Z\"}");
+        }
+
+        @Override
         public ResponseEntity<String> createMergeRequest(
                 UriBuilderFactory baseUri, String project, java.util.Map<String, Object> body, String privateToken) {
             if (shouldThrow) {

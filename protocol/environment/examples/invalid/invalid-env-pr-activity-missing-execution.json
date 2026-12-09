@@ -1,0 +1,7 @@
+{
+  "jsonrpc": "2.0",
+  "method": "env.pr_activity",
+  "params": {
+    "prNumber": 42
+  }
+}

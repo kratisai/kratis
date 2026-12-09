@@ -96,6 +96,46 @@ public class GitHubRepoProvider implements RepoProvider {
     }
 
     @Override
+    public List<PullRequestActivityItem> listPullRequestActivity(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, boolean checksOnly) {
+        return gitHubApiService.listPullRequestActivity(
+                extractOwner(repo.getUrl()),
+                extractRepoName(repo.getUrl()),
+                prNumber,
+                headSha,
+                requireToken(auth, "GitHub pull request activity"),
+                checksOnly);
+    }
+
+    @Override
+    public PullRequestActivityItem getPullRequestActivityItem(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId, boolean includeLogs) {
+        return gitHubApiService.getPullRequestActivityItem(
+                extractOwner(repo.getUrl()),
+                extractRepoName(repo.getUrl()),
+                prNumber,
+                headSha,
+                itemId,
+                includeLogs,
+                requireToken(auth, "GitHub pull request activity"));
+    }
+
+    @Override
+    public PullRequestReplyResult replyToPullRequestComment(
+            Repository repo, GitAuthMaterial auth, PostPullRequestReplyCommand command) {
+        return gitHubApiService.replyToPullRequestComment(
+                extractOwner(repo.getUrl()),
+                extractRepoName(repo.getUrl()),
+                command,
+                requireToken(auth, "GitHub pull request reply"));
+    }
+
+    private static String requireToken(GitAuthMaterial auth, String operation) {
+        return auth.maybeToken()
+                .orElseThrow(() -> new IllegalStateException(operation + " requires a token, but none resolved"));
+    }
+
+    @Override
     public RemoteRepositoryDto createRepository(
             RepoCredential credential, GitAuthMaterial auth, CreateRepositoryCommand command) {
         String token = auth.maybeToken()

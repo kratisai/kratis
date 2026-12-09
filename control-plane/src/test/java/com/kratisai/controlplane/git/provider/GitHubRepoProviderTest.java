@@ -286,4 +286,57 @@ class GitHubRepoProviderTest {
 
         assertThat(result).contains(snapshot);
     }
+
+    @Test
+    void listPullRequestActivity_delegatesToService() {
+        PullRequestActivityItem item = sampleActivityItem();
+        when(gitHubApiService.listPullRequestActivity("test-owner", "test-repo", 7L, "sha", "tok", false))
+                .thenReturn(List.of(item));
+
+        List<PullRequestActivityItem> result =
+                provider.listPullRequestActivity(testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", false);
+
+        assertThat(result).containsExactly(item);
+    }
+
+    @Test
+    void getPullRequestActivityItem_delegatesToService() {
+        PullRequestActivityItem item = sampleActivityItem();
+        when(gitHubApiService.getPullRequestActivityItem(
+                        "test-owner", "test-repo", 7L, "sha", "comment:1", true, "tok"))
+                .thenReturn(item);
+
+        assertThat(provider.getPullRequestActivityItem(
+                        testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", "comment:1", true))
+                .isSameAs(item);
+    }
+
+    @Test
+    void replyToPullRequestCommentWithoutToken_throws() {
+        PostPullRequestReplyCommand command = new PostPullRequestReplyCommand(7L, null, "c1", false, "reply");
+        assertThatThrownBy(() -> provider.replyToPullRequestComment(testRepo, GitAuthMaterial.none(), command))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    private static PullRequestActivityItem sampleActivityItem() {
+        return new PullRequestActivityItem(
+                "comment:1",
+                "author",
+                java.time.Instant.parse("2026-12-08T10:00:00Z"),
+                java.time.Instant.parse("2026-12-08T09:00:00Z"),
+                null,
+                null,
+                "https://example.invalid/pr/1#discussion",
+                null,
+                null,
+                false,
+                new PullRequestActivityItem.ReplyTarget(null, null, true),
+                0,
+                4,
+                "body",
+                "body",
+                List.of(),
+                null,
+                List.of());
+    }
 }

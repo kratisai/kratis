@@ -19,6 +19,8 @@ import { SteeringBar } from '@/components/session/diff/steering-bar'
 import { ExecutionActivityLog } from '@/components/session/execution-activity-log'
 import { ExecutionUsageSummary } from '@/components/session/execution-usage-summary'
 import { AllowAllPermissionsToggle } from '@/components/topic/allow-all-permissions-toggle'
+import { CiSteeringToggle } from '@/components/topic/ci-steering-toggle'
+import { PrCiStatus } from '@/components/topic/pr-ci-status'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -150,9 +152,13 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
       className="flex h-full w-full min-w-0 flex-col md:overflow-hidden"
       data-testid="execution-stage-view"
     >
-      <div className="border-border/60 bg-muted/20 hidden h-9.5 items-center justify-end border-b px-3 backdrop-blur-xs select-none md:flex">
-        <div className="flex items-center gap-1.5 sm:gap-2">
+      <div className="border-border/60 bg-muted/20 hidden min-h-9.5 items-center justify-between gap-2 border-b px-3 py-1.5 backdrop-blur-xs select-none md:flex">
+        <div className="min-w-0">
+          {execution && <PrCiStatus chatId={chatId} executionId={execution.id} />}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <AllowAllPermissionsToggle chatId={chatId} />
+          <CiSteeringToggle chatId={chatId} />
 
           <div className="hidden sm:block">
             <ExecutionUsageSummary chatId={chatId} executionId={executionId} />
@@ -228,6 +234,16 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
           </DropdownMenu>
         </div>
       </div>
+
+      {execution?.latestPullRequest?.prNumber &&
+        execution.latestPullRequest.prStatus !== 'MERGED' &&
+        execution.latestPullRequest.prStatus !== 'CLOSED' &&
+        execution.status !== 'COMPLETED' &&
+        execution.environmentStatus !== 'TERMINATED' && (
+          <div className="border-border/60 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 md:hidden">
+            <PrCiStatus chatId={chatId} executionId={execution.id} />
+          </div>
+        )}
 
       {isEnvironmentSleeping && (
         <div

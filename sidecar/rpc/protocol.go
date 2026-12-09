@@ -744,3 +744,118 @@ type AttachmentResult struct {
 	AttachmentID string               `json:"attachmentId,omitempty"`
 	ViewURL      string               `json:"viewUrl,omitempty"`
 }
+
+// PrActivityParams is the parameters payload for env.pr_activity. The sidecar
+// asks the control plane to list the open pull request's activity feed, most
+// recent first, paginated.
+type PrActivityParams struct {
+	ExecutionID     string  `json:"executionId"`
+	PrNumber        *int    `json:"prNumber,omitempty"`
+	Cursor          *string `json:"cursor,omitempty"`
+	Limit           *int    `json:"limit,omitempty"`
+	UnresolvedOnly  *bool   `json:"unresolvedOnly,omitempty"`
+	IncludeOutdated *bool   `json:"includeOutdated,omitempty"`
+	FailedOnly      *bool   `json:"failedOnly,omitempty"`
+}
+
+// PrActivityResultType is the wire "type" of an env.pr_activity result.
+type PrActivityResultType string
+
+const PrActivityResultTypeEnvPrActivity PrActivityResultType = "env_pr_activity"
+
+// ChecksOverallState is the closed set of overall CI check states.
+type ChecksOverallState string
+
+const (
+	ChecksOverallStateNone    ChecksOverallState = "NONE"
+	ChecksOverallStatePending ChecksOverallState = "PENDING"
+	ChecksOverallStatePassed  ChecksOverallState = "PASSED"
+	ChecksOverallStateFailed  ChecksOverallState = "FAILED"
+)
+
+// PrActivityItemState is the closed set of per-item states on the activity feed.
+type PrActivityItemState string
+
+const (
+	PrActivityItemStateSuccess  PrActivityItemState = "SUCCESS"
+	PrActivityItemStateFailure  PrActivityItemState = "FAILURE"
+	PrActivityItemStatePending  PrActivityItemState = "PENDING"
+	PrActivityItemStateSkipped  PrActivityItemState = "SKIPPED"
+	PrActivityItemStateResolved PrActivityItemState = "RESOLVED"
+)
+
+// PrActivityAnnotation is one finding attached to a CI check.
+type PrActivityAnnotation struct {
+	Level   string `json:"level,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Line    *int   `json:"line,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// PrActivityReply is one reply within a discussion thread.
+type PrActivityReply struct {
+	Author    string `json:"author,omitempty"`
+	CreatedAt string `json:"createdAt,omitempty"`
+	Body      string `json:"body,omitempty"`
+}
+
+// PrActivityItem is one normalized entry in the pull request activity feed.
+// Body is populated only on the env.pr_activity_item detail call.
+type PrActivityItem struct {
+	ID             string                 `json:"id"`
+	Author         string                 `json:"author,omitempty"`
+	UpdatedAt      string                 `json:"updatedAt,omitempty"`
+	CreatedAt      string                 `json:"createdAt,omitempty"`
+	State          *PrActivityItemState   `json:"state,omitempty"`
+	Title          string                 `json:"title,omitempty"`
+	URL            string                 `json:"url,omitempty"`
+	Path           string                 `json:"path,omitempty"`
+	Line           *int                   `json:"line,omitempty"`
+	Outdated       bool                   `json:"outdated"`
+	ReplyThreadID  string                 `json:"replyThreadId,omitempty"`
+	ReplyCommentID string                 `json:"replyCommentId,omitempty"`
+	ReplyGeneral   bool                   `json:"replyGeneral"`
+	ReplyCount     int                    `json:"replyCount"`
+	BodyLength     int                    `json:"bodyLength"`
+	Preview        string                 `json:"preview,omitempty"`
+	Body           string                 `json:"body,omitempty"`
+	Replies        []PrActivityReply      `json:"replies,omitempty"`
+	LogExcerpt     string                 `json:"logExcerpt,omitempty"`
+	Annotations    []PrActivityAnnotation `json:"annotations,omitempty"`
+}
+
+// PrActivityResult is the success response payload for env.pr_activity.
+type PrActivityResult struct {
+	Type         PrActivityResultType `json:"type"`
+	PrNumber     int                  `json:"prNumber,omitempty"`
+	State        string               `json:"state,omitempty"`
+	URL          string               `json:"url,omitempty"`
+	HeadBranch   string               `json:"headBranch,omitempty"`
+	BaseBranch   string               `json:"baseBranch,omitempty"`
+	HeadSHA      string               `json:"headSha,omitempty"`
+	OverallState ChecksOverallState   `json:"checksState"`
+	TotalItems   int                  `json:"totalItems,omitempty"`
+	NextCursor   string               `json:"nextCursor,omitempty"`
+	Items        []PrActivityItem     `json:"items"`
+}
+
+// PrActivityItemParams is the parameters payload for env.pr_activity_item.
+type PrActivityItemParams struct {
+	ExecutionID string `json:"executionId"`
+	PrNumber    *int   `json:"prNumber,omitempty"`
+	ItemID      string `json:"itemId"`
+	IncludeLogs *bool  `json:"includeLogs,omitempty"`
+}
+
+// PrActivityItemResultType is the wire "type" of an env.pr_activity_item result.
+type PrActivityItemResultType string
+
+const PrActivityItemResultTypeEnvPrActivityItem PrActivityItemResultType = "env_pr_activity_item"
+
+// PrActivityItemResult is the success response payload for env.pr_activity_item.
+type PrActivityItemResult struct {
+	Type     PrActivityItemResultType `json:"type"`
+	PrNumber int                      `json:"prNumber,omitempty"`
+	Item     PrActivityItem           `json:"item"`
+}

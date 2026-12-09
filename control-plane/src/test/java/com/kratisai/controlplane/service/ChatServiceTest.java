@@ -823,6 +823,11 @@ class ChatServiceTest {
         }
 
         @Override
+        public boolean isAutoSteerCiFailures() {
+            return false;
+        }
+
+        @Override
         public Instant getUpdatedAt() {
             return updatedAt;
         }
@@ -846,5 +851,37 @@ class ChatServiceTest {
         public boolean isPendingHitl() {
             return pendingHitl;
         }
+    }
+
+    @Test
+    void setAutoSteerCiFailures_updatesTopicForMember() {
+        UUID chatId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        Team team = new Team();
+        team.setId(UUID.randomUUID());
+        ChatEntity chat = new ChatEntity(team, null, "Topic");
+        chat.setId(chatId);
+        when(chatRepository.findById(chatId)).thenReturn(Optional.of(chat));
+        when(teamMemberRepository.existsByTeamIdAndUserId(team.getId(), userId)).thenReturn(true);
+
+        chatService.setAutoSteerCiFailures(chatId, userId, true);
+
+        verify(chatRepository).updateAutoSteerCiFailures(chatId, true);
+    }
+
+    @Test
+    void setAutoSteerCiFailures_rejectsNonMember() {
+        UUID chatId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        Team team = new Team();
+        team.setId(UUID.randomUUID());
+        ChatEntity chat = new ChatEntity(team, null, "Topic");
+        chat.setId(chatId);
+        when(chatRepository.findById(chatId)).thenReturn(Optional.of(chat));
+        when(teamMemberRepository.existsByTeamIdAndUserId(team.getId(), userId)).thenReturn(false);
+
+        assertThatThrownBy(() -> chatService.setAutoSteerCiFailures(chatId, userId, true))
+                .isInstanceOf(ResponseStatusException.class);
+        verify(chatRepository, never()).updateAutoSteerCiFailures(any(), anyBoolean());
     }
 }

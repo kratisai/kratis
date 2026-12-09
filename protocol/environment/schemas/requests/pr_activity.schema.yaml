@@ -1,0 +1,30 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: PrActivityParams
+type: object
+required:
+- executionId
+properties:
+  executionId:
+    type: string
+    description: "Execution whose published pull request is inspected."
+  prNumber:
+    type: integer
+    description: "Optional pull request number. Defaults to the latest published change set."
+  cursor:
+    type: string
+    description: "Opaque pagination cursor returned as nextCursor by a previous call."
+  limit:
+    type: integer
+    minimum: 1
+    maximum: 100
+    description: "Maximum items to return (default 25, max 100)."
+  unresolvedOnly:
+    type: boolean
+    description: "Omit items whose thread/review is resolved."
+  includeOutdated:
+    type: boolean
+    description: "Include review threads whose diff position no longer exists at the head commit."
+  failedOnly:
+    type: boolean
+    description: "Only return failing CI checks/statuses (applied before pagination)."
+additionalProperties: false

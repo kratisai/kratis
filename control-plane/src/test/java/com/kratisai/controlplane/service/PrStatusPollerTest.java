@@ -1,6 +1,7 @@
 package com.kratisai.controlplane.service;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -9,8 +10,10 @@ import static org.mockito.Mockito.when;
 
 import com.kratisai.controlplane.config.PullRequestStatusProperties;
 import com.kratisai.controlplane.git.credential.GitAuthMaterial;
+import com.kratisai.controlplane.git.provider.PullRequestActivityItem;
 import com.kratisai.controlplane.git.provider.PullRequestSnapshot;
 import com.kratisai.controlplane.git.provider.RepoProvider;
+import com.kratisai.controlplane.model.PrChecksState;
 import com.kratisai.controlplane.model.PublishedPrStatus;
 import com.kratisai.controlplane.model.Repository;
 import java.time.Instant;
@@ -30,9 +33,11 @@ class PrStatusPollerTest {
 
     private PrStatusPoller poller;
 
+    private final CiFailureSteeringService ciFailureSteeringService = mock(CiFailureSteeringService.class);
+
     @BeforeEach
     void setUp() {
-        poller = new PrStatusPoller(refresher, new PullRequestStatusProperties());
+        poller = new PrStatusPoller(refresher, new PullRequestStatusProperties(), ciFailureSteeringService);
         when(refresher.findCandidateIds(any(Instant.class))).thenReturn(List.of(changeSetId));
         when(provider.supportsPullRequests()).thenReturn(true);
     }
@@ -45,6 +50,17 @@ class PrStatusPollerTest {
 
         poller.pollOpenPullRequests();
 
+        verify(refresher, never()).apply(any(), any(), any());
+    }
+
+    @Test
+    void returnsWhenProviderNoLongerFindsThePullRequest() {
+        when(refresher.load(changeSetId)).thenReturn(Optional.of(target(PublishedPrStatus.OPEN)));
+        when(provider.getPullRequest(repository, auth, 42L)).thenReturn(null);
+
+        poller.refresh(changeSetId);
+
+        verify(provider, never()).listPullRequestActivity(any(), any(), eq(42L), any(), anyBoolean());
         verify(refresher, never()).apply(any(), any(), any());
     }
 
@@ -76,6 +92,54 @@ class PrStatusPollerTest {
         poller.pollOpenPullRequests();
 
         verify(refresher).apply(changeSetId, PublishedPrStatus.MERGED, mergedAt);
+    }
+
+    @Test
+    void appliesChecksAndRequestsSteeringWhenTransitionedToFailed() {
+        when(refresher.load(changeSetId)).thenReturn(Optional.of(target(PublishedPrStatus.OPEN)));
+        when(provider.getPullRequest(repository, auth, 42L))
+                .thenReturn(snapshot(PullRequestSnapshot.PullRequestState.OPEN));
+        PullRequestActivityItem failedCheck = failedCheckItem("check:1", "build");
+        when(provider.listPullRequestActivity(repository, auth, 42L, "sha", true))
+                .thenReturn(List.of(failedCheck));
+        when(refresher.applyChecks(changeSetId, PrChecksState.FAILED)).thenReturn(true);
+
+        poller.pollOpenPullRequests();
+
+        verify(ciFailureSteeringService).handleDetectedFailures(changeSetId, List.of(failedCheck));
+    }
+
+    @Test
+    void doesNotSteerWhenAlreadyFailed() {
+        when(refresher.load(changeSetId)).thenReturn(Optional.of(target(PublishedPrStatus.OPEN)));
+        when(provider.getPullRequest(repository, auth, 42L))
+                .thenReturn(snapshot(PullRequestSnapshot.PullRequestState.OPEN));
+        PullRequestActivityItem passedCheck = new PullRequestActivityItem(
+                "check:1",
+                "ci",
+                Instant.EPOCH,
+                Instant.EPOCH,
+                PullRequestActivityItem.State.SUCCESS,
+                "build",
+                null,
+                null,
+                null,
+                false,
+                null,
+                0,
+                0,
+                "",
+                "",
+                List.of(),
+                null,
+                List.of());
+        when(provider.listPullRequestActivity(repository, auth, 42L, "sha", true))
+                .thenReturn(List.of(passedCheck));
+        when(refresher.applyChecks(changeSetId, PrChecksState.PASSED)).thenReturn(false);
+
+        poller.pollOpenPullRequests();
+
+        verify(ciFailureSteeringService, never()).handleDetectedFailures(any(), any());
     }
 
     @Test
@@ -114,6 +178,28 @@ class PrStatusPollerTest {
 
         verify(provider, never()).getPullRequest(any(), any(), eq(42L));
         verify(refresher, never()).apply(any(), any(), any());
+    }
+
+    private static PullRequestActivityItem failedCheckItem(String id, String name) {
+        return new PullRequestActivityItem(
+                id,
+                "ci",
+                Instant.parse("2026-12-08T10:00:00Z"),
+                Instant.parse("2026-12-08T10:00:00Z"),
+                PullRequestActivityItem.State.FAILURE,
+                name,
+                null,
+                null,
+                null,
+                false,
+                null,
+                0,
+                0,
+                "boom",
+                "boom",
+                List.of(),
+                null,
+                List.of());
     }
 
     private PrStatusRefresher.PollTarget target(PublishedPrStatus status) {
