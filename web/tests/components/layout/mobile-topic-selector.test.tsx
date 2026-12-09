@@ -279,6 +279,11 @@ describe('MobileTopicSelector', () => {
       name: /auto approve permission requests/i,
     })
     expect(checkbox).toHaveAttribute('aria-checked', 'false')
+
+    const ciCheckbox = await screen.findByRole('menuitemcheckbox', {
+      name: /auto-steer on ci failures/i,
+    })
+    expect(ciCheckbox).toHaveAttribute('aria-checked', 'false')
   })
 
   it('shows the sleeping icon for a run whose environment is asleep', async () => {

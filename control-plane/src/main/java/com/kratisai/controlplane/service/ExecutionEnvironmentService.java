@@ -374,7 +374,20 @@ public class ExecutionEnvironmentService {
     @Transactional
     public ExecutionEnvironmentDto resumeEnvironment(UUID userId, UUID teamId, UUID envId) {
         requireTeamMembership(userId, teamId);
+        return doResumeEnvironment(teamId, envId, false);
+    }
 
+    /**
+     * Resumes a sleeping environment on behalf of the system (for example CI failure steering)
+     * without a user membership check. Idempotent when another caller already started waking or
+     * connected the sandbox.
+     */
+    @Transactional
+    public ExecutionEnvironmentDto resumeEnvironmentSystem(UUID teamId, UUID envId) {
+        return doResumeEnvironment(teamId, envId, true);
+    }
+
+    private ExecutionEnvironmentDto doResumeEnvironment(UUID teamId, UUID envId, boolean idempotentIfWaking) {
         ExecutionEnvironment env = executionEnvironmentRepository
                 .findByTeamIdAndId(teamId, envId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Environment not found"));
@@ -382,6 +395,12 @@ public class ExecutionEnvironmentService {
         if (env.getStatus() == EnvironmentStatus.TERMINATED) {
             throw new ResponseStatusException(
                     HttpStatus.GONE, "Environment was terminated after its suspend snapshot expired");
+        }
+        if (idempotentIfWaking
+                && env.getType() == ExecutionEnvironmentType.SANDBOX
+                && (env.getStatus() == EnvironmentStatus.PENDING_CONNECT
+                        || env.getStatus() == EnvironmentStatus.CONNECTED)) {
+            return toDto(env);
         }
         if (env.getType() != ExecutionEnvironmentType.SANDBOX || env.getStatus() != EnvironmentStatus.SLEEPING) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Environment is not sleeping");

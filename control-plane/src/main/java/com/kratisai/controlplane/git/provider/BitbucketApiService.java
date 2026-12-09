@@ -9,10 +9,11 @@ import com.kratisai.controlplane.model.RepositoryVisibility;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -226,6 +227,10 @@ public class BitbucketApiService {
             if (e.getStatusCode().value() == 404) {
                 return null;
             }
+            if (e.getStatusCode().value() == 403) {
+                throw ProviderUnavailableException.permissionDenied(
+                        "Bitbucket", "the Pull requests read permission", e);
+            }
             throw new ProviderUnavailableException("Bitbucket getPullRequest failed: " + e.getMessage(), e);
         } catch (Exception e) {
             throw new ProviderUnavailableException("Bitbucket getPullRequest failed: " + e.getMessage(), e);
@@ -236,7 +241,8 @@ public class BitbucketApiService {
             String workspace, String repoSlug, String headBranch, String token) {
         requireToken(token);
         try {
-            String query = String.format("source.branch.name = \"%s\" AND state = \"OPEN\"", headBranch);
+            String escapedBranch = headBranch.replace("\\", "\\\\").replace("\"", "\\\"");
+            String query = String.format("source.branch.name = \"%s\" AND state = \"OPEN\"", escapedBranch);
             ResponseEntity<String> response =
                     bitbucketApiClient.listPullRequests(workspace, repoSlug, query, bearer(token));
             JsonNode root = parse(response);
@@ -249,10 +255,200 @@ public class BitbucketApiService {
             if (e.getStatusCode().value() == 404) {
                 return Optional.empty();
             }
+            if (e.getStatusCode().value() == 403) {
+                throw ProviderUnavailableException.permissionDenied(
+                        "Bitbucket", "the Pull requests read permission", e);
+            }
             throw new ProviderUnavailableException("Bitbucket findOpenPullRequestForHead failed: " + e.getMessage(), e);
         } catch (Exception e) {
             throw new ProviderUnavailableException("Bitbucket findOpenPullRequestForHead failed: " + e.getMessage(), e);
         }
+    }
+
+    public List<PullRequestActivityItem> listPullRequestActivity(
+            String workspace, String repoSlug, long id, String token, boolean checksOnly) {
+        try {
+            List<PullRequestActivityItem> items = new ArrayList<>();
+            List<JsonNode> commentNodes = checksOnly
+                    ? List.of()
+                    : fetchAllPages(page -> parse(bitbucketApiClient.getPullRequestComments(
+                            workspace, repoSlug, id, 100, page, bearer(token))));
+            Map<String, String> parentById = new HashMap<>();
+            for (JsonNode node : commentNodes) {
+                JsonNode parent = node.path("parent");
+                if (parent.isObject() && parent.path("id").isNumber()) {
+                    parentById.put(node.path("id").asText(""), parent.path("id").asText());
+                }
+            }
+            Map<String, List<JsonNode>> repliesByRoot = new HashMap<>();
+            List<JsonNode> roots = new ArrayList<>();
+            for (JsonNode node : commentNodes) {
+                String nodeId = node.path("id").asText("");
+                String rootId = parentById.get(nodeId);
+                if (rootId == null) {
+                    roots.add(node);
+                    continue;
+                }
+                for (int depth = 0; depth < 32 && parentById.containsKey(rootId); depth++) {
+                    rootId = parentById.get(rootId);
+                }
+                repliesByRoot.computeIfAbsent(rootId, k -> new ArrayList<>()).add(node);
+            }
+            for (JsonNode root : roots) {
+                items.add(bitbucketItem(
+                        root, repliesByRoot.getOrDefault(root.path("id").asText(""), List.of())));
+            }
+            List<JsonNode> statusValues = fetchAllPages(page -> parse(
+                    bitbucketApiClient.getPullRequestStatuses(workspace, repoSlug, id, 100, page, bearer(token))));
+            Map<String, JsonNode> latestByKey = new LinkedHashMap<>();
+            for (JsonNode node : statusValues) {
+                String key = node.path("key").asText("");
+                JsonNode existing = latestByKey.get(key);
+                if (existing == null || newestInstant(node).isAfter(newestInstant(existing))) {
+                    latestByKey.put(key, node);
+                }
+            }
+            for (JsonNode node : latestByKey.values()) {
+                Instant created = PullRequestActivity.parseInstant(node, "created_on");
+                Instant updated = PullRequestActivity.parseInstant(node, "updated_on");
+                items.add(PullRequestActivity.item(
+                        "status:" + node.path("key").asText(""),
+                        null,
+                        created,
+                        updated != null ? updated : created,
+                        bitbucketStatusState(node.path("state").asText("")),
+                        node.path("name").asText(node.path("key").asText("status")),
+                        node.path("url").asText(null),
+                        null,
+                        null,
+                        false,
+                        null,
+                        0,
+                        node.path("description").asText(""),
+                        List.of(),
+                        null,
+                        List.of()));
+            }
+            return items;
+        } catch (Exception e) {
+            if (ProviderUnavailableException.isForbidden(e)) {
+                throw ProviderUnavailableException.permissionDenied(
+                        "Bitbucket", "the Pull requests read permission", e);
+            }
+            throw new ProviderUnavailableException("Bitbucket listPullRequestActivity failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static Instant newestInstant(JsonNode node) {
+        Instant updated = PullRequestActivity.parseInstant(node, "updated_on");
+        if (updated != null) {
+            return updated;
+        }
+        Instant created = PullRequestActivity.parseInstant(node, "created_on");
+        return created != null ? created : Instant.EPOCH;
+    }
+
+    private PullRequestActivityItem bitbucketItem(JsonNode root, List<JsonNode> replies) {
+        JsonNode inline = root.path("inline");
+        boolean review = inline.isObject() && !inline.isEmpty();
+        boolean resolved =
+                root.path("resolution").isObject() && !root.path("resolution").isEmpty();
+        Instant created = PullRequestActivity.parseInstant(root, "created_on");
+        Instant updated = replies.stream()
+                .map(reply -> PullRequestActivity.parseInstant(reply, "updated_on"))
+                .filter(Objects::nonNull)
+                .reduce(
+                        PullRequestActivity.parseInstant(root, "updated_on"),
+                        (a, b) -> a == null || b.isAfter(a) ? b : a);
+        List<PullRequestActivityItem.Reply> replyItems = replies.stream()
+                .sorted(java.util.Comparator.comparing(
+                        reply -> PullRequestActivity.parseInstant(reply, "created_on"),
+                        java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
+                .map(reply -> new PullRequestActivityItem.Reply(
+                        reply.path("user")
+                                .path("display_name")
+                                .asText(reply.path("user").path("nickname").asText("unknown")),
+                        PullRequestActivity.parseInstant(reply, "created_on"),
+                        reply.path("content").path("raw").asText("")))
+                .toList();
+        String author = root.path("user")
+                .path("display_name")
+                .asText(root.path("user").path("nickname").asText("unknown"));
+        String rootId = root.path("id").asText("");
+        String url = root.path("links").path("html").path("href").asText(null);
+        return PullRequestActivity.item(
+                (review ? "thread:" : "comment:") + rootId,
+                author,
+                created,
+                updated != null ? updated : created,
+                resolved ? PullRequestActivityItem.State.RESOLVED : null,
+                null,
+                url,
+                review ? inline.path("path").asText(null) : null,
+                review && inline.path("to").isNumber() ? inline.path("to").asInt() : null,
+                false,
+                review
+                        ? new PullRequestActivityItem.ReplyTarget(rootId, null, false)
+                        : new PullRequestActivityItem.ReplyTarget(null, null, true),
+                replyItems.size(),
+                root.path("content").path("raw").asText(""),
+                replyItems,
+                null,
+                List.of());
+    }
+
+    public PullRequestReplyResult replyToPullRequestComment(
+            String workspace, String repoSlug, String token, PostPullRequestReplyCommand command) {
+        try {
+            Map<String, Object> body = new HashMap<>();
+            body.put("content", Map.of("raw", command.body()));
+            if (!command.generalComment()) {
+                String parentId = command.commentId() != null ? command.commentId() : command.threadId();
+                body.put("parent", Map.of("id", Long.parseLong(parentId)));
+            }
+            ResponseEntity<String> response = bitbucketApiClient.createPullRequestComment(
+                    workspace, repoSlug, command.prNumber(), body, bearer(token));
+            if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+                throw new ProviderUnavailableException(
+                        "Bitbucket reply failed with status: " + response.getStatusCode());
+            }
+            JsonNode root = objectMapper.readTree(response.getBody());
+            return new PullRequestReplyResult(
+                    root.path("id").asText(""), null, PullRequestActivity.parseInstant(root, "created_on"));
+        } catch (Exception e) {
+            if (ProviderUnavailableException.isForbidden(e)) {
+                throw ProviderUnavailableException.permissionDenied(
+                        "Bitbucket", "the Pull requests write permission", e);
+            }
+            throw new ProviderUnavailableException("Bitbucket reply failed: " + e.getMessage(), e);
+        }
+    }
+
+    /** Bitbucket returns `{values, page, pagelen, size, next?}`; follows `next` until absent. */
+    private List<JsonNode> fetchAllPages(java.util.function.IntFunction<JsonNode> fetch) {
+        List<JsonNode> all = new ArrayList<>();
+        for (int page = 1; page <= 25; page++) {
+            JsonNode root = fetch.apply(page);
+            JsonNode values = root.path("values");
+            if (values.isArray()) {
+                values.forEach(all::add);
+            }
+            JsonNode next = root.path("next");
+            if (!next.isTextual() || next.asText().isBlank() || !values.isArray()) {
+                break;
+            }
+        }
+        return all;
+    }
+
+    private static PullRequestActivityItem.State bitbucketStatusState(String state) {
+        return switch (state.toUpperCase(Locale.ROOT)) {
+            case "SUCCESSFUL" -> PullRequestActivityItem.State.SUCCESS;
+            case "FAILED" -> PullRequestActivityItem.State.FAILURE;
+            case "INPROGRESS", "PENDING" -> PullRequestActivityItem.State.PENDING;
+            case "STOPPED" -> PullRequestActivityItem.State.SKIPPED;
+            default -> PullRequestActivityItem.State.PENDING;
+        };
     }
 
     private PullRequestSnapshot toPullRequestSnapshot(JsonNode node) {
@@ -271,14 +467,10 @@ public class BitbucketApiService {
         String baseBranch = node.path("destination").path("branch").path("name").asText("");
         String headSha = node.path("source").path("commit").path("hash").asText("");
         // Bitbucket Cloud exposes no dedicated merge timestamp; updated_on can include later activity.
-        Instant mergedAt =
-                state == PullRequestSnapshot.PullRequestState.MERGED ? parseInstant(node, "updated_on") : null;
+        Instant mergedAt = state == PullRequestSnapshot.PullRequestState.MERGED
+                ? PullRequestActivity.parseInstant(node, "updated_on")
+                : null;
         return new PullRequestSnapshot(number, state, url, headBranch, baseBranch, headSha, mergedAt);
-    }
-
-    private static Instant parseInstant(JsonNode node, String field) {
-        String value = node.path(field).asText("");
-        return value.isBlank() ? null : OffsetDateTime.parse(value).toInstant();
     }
 
     private Integer extractPageNumber(String url) {

@@ -3,7 +3,10 @@ package com.kratisai.controlplane.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.when;
 
+import com.kratisai.controlplane.model.PrChecksState;
+import com.kratisai.controlplane.model.PublishedPrStatus;
 import com.kratisai.controlplane.model.SandboxExecutionStatus;
+import com.kratisai.controlplane.repository.ChangeSetRepository;
 import com.kratisai.controlplane.repository.SandboxExecutionActivityRepository;
 import com.kratisai.controlplane.repository.SandboxExecutionRepository;
 import java.util.UUID;
@@ -24,11 +27,14 @@ class ExecutionLifecycleServiceTest {
     @Mock
     private SandboxExecutionActivityRepository activityRepository;
 
+    @Mock
+    private ChangeSetRepository changeSetRepository;
+
     private ExecutionLifecycleService service;
 
     @BeforeEach
     void setUp() {
-        service = new ExecutionLifecycleService(sandboxExecutionRepository, activityRepository);
+        service = new ExecutionLifecycleService(sandboxExecutionRepository, activityRepository, changeSetRepository);
     }
 
     @Test
@@ -50,5 +56,18 @@ class ExecutionLifecycleServiceTest {
 
         assertThat(service.hasRunningExecutions(ENV_ID)).isTrue();
         assertThat(service.hasRunningExecutions(null)).isFalse();
+    }
+
+    @Test
+    void hasActiveCiOrReviewChecks_delegatesToRepository() {
+        when(changeSetRepository.existsActivePendingChecks(
+                        ENV_ID,
+                        PublishedPrStatus.OPEN,
+                        PrChecksState.PENDING,
+                        java.util.List.of(SandboxExecutionStatus.RUNNING, SandboxExecutionStatus.IDLE)))
+                .thenReturn(true);
+
+        assertThat(service.hasActiveCiOrReviewChecks(ENV_ID)).isTrue();
+        assertThat(service.hasActiveCiOrReviewChecks(null)).isFalse();
     }
 }

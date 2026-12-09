@@ -5,10 +5,12 @@ import static org.springframework.transaction.support.TransactionSynchronization
 import static org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization;
 
 import com.kratisai.controlplane.api.restdto.CreateSandboxExecutionRequest;
+import com.kratisai.controlplane.api.restdto.LatestPullRequestStatusDto;
 import com.kratisai.controlplane.api.restdto.SandboxExecutionDto;
 import com.kratisai.controlplane.api.restdto.SteerCommentDto;
 import com.kratisai.controlplane.api.restdto.SteerExecutionRequest;
 import com.kratisai.controlplane.api.wsdto.EnvironmentConnectorResult;
+import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
 import com.kratisai.controlplane.api.wsdto.HitlResolver;
 import com.kratisai.controlplane.api.wsdto.PromptStatus;
@@ -40,7 +42,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -75,6 +76,7 @@ public class SandboxExecutionService {
     private final ExecutionActivityPersistenceService activityPersistenceService;
     private final SandboxOrchestratorService sandboxOrchestratorService;
     private final SandboxProperties sandboxProperties;
+    private final ObjectProvider<PullRequestAgentService> pullRequestAgentServiceProvider;
     // Provider breaks the constructor cycle with ExecutionEnvironmentService; resolved lazily
     // because every call site already holds a transaction.
     private final ObjectProvider<ExecutionEnvironmentService> executionEnvironmentServiceProvider;
@@ -120,6 +122,7 @@ public class SandboxExecutionService {
             ExecutionActivityPersistenceService activityPersistenceService,
             SandboxOrchestratorService sandboxOrchestratorService,
             SandboxProperties sandboxProperties,
+            ObjectProvider<PullRequestAgentService> pullRequestAgentServiceProvider,
             ObjectProvider<ExecutionEnvironmentService> executionEnvironmentServiceProvider) {
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.requiresNewTransactionTemplate = new TransactionTemplate(transactionManager);
@@ -141,6 +144,7 @@ public class SandboxExecutionService {
         this.activityPersistenceService = activityPersistenceService;
         this.sandboxOrchestratorService = sandboxOrchestratorService;
         this.sandboxProperties = sandboxProperties;
+        this.pullRequestAgentServiceProvider = pullRequestAgentServiceProvider;
         this.executionEnvironmentServiceProvider = executionEnvironmentServiceProvider;
     }
 
@@ -344,7 +348,7 @@ public class SandboxExecutionService {
         });
     }
 
-    private void runDispatch(UUID executionId, boolean launchOnly) {
+    private boolean runDispatch(UUID executionId, boolean launchOnly) {
         UUID environmentId = null;
         try {
             SandboxExecution managed = transactionTemplate.execute(status -> {
@@ -366,6 +370,7 @@ public class SandboxExecutionService {
                     dispatchAcpPrompt(managed);
                 }
             }
+            return true;
         } catch (Exception e) {
             handleExecutionError(
                     executionId,
@@ -373,6 +378,7 @@ public class SandboxExecutionService {
                     launchOnly ? "Failed to launch agent after checkout" : "Failed to dispatch execution",
                     e);
             sleepSandboxAfterLaunchFailure(environmentId);
+            return false;
         }
     }
 
@@ -542,11 +548,92 @@ public class SandboxExecutionService {
                     HttpStatus.BAD_REQUEST, "Completed executions cannot be steered; start a new execution");
         }
 
+        String compiledPrompt = compileSteeringPrompt(request);
+        beginAndDispatchTurn(execution, compiledPrompt);
+    }
+
+    public void dispatchSystemSteering(UUID executionId, String promptText) {
+        requiresNewTransactionTemplate.executeWithoutResult(status -> {
+            SandboxExecution execution =
+                    sandboxExecutionRepository.findById(executionId).orElse(null);
+            if (execution == null || execution.getEnvironment() == null) {
+                logger.warn(
+                        "Cannot dispatch system steering: execution {} not found or has no environment", executionId);
+                return;
+            }
+            if (execution.getStatus() != SandboxExecutionStatus.RUNNING
+                    && execution.getStatus() != SandboxExecutionStatus.IDLE) {
+                logger.info(
+                        "Skipping system steering for execution {} in state {}", executionId, execution.getStatus());
+                return;
+            }
+
+            beginAndDispatchTurn(execution, promptText);
+        });
+    }
+
+    /**
+     * Row-locks the execution to avoid racing {@link #consumePendingSystemSteering(UUID)} while
+     * dispatching (CONNECTED) or queuing and waking (SLEEPING / PENDING_CONNECT).
+     *
+     * @return whether a steering prompt was dispatched or queued, or SKIPPED when the execution or
+     *     its environment cannot accept one right now (terminal or transiently unavailable)
+     */
+    public SteerOutcome steerOrWakeExecution(UUID executionId, String promptText) {
+        SteerOutcome[] outcome = {SteerOutcome.SKIPPED};
+        WakeTarget wakeTarget = requiresNewTransactionTemplate.execute(status -> {
+            SandboxExecution execution =
+                    sandboxExecutionRepository.findByIdForUpdate(executionId).orElse(null);
+            if (execution == null || execution.getEnvironment() == null) {
+                logger.warn("Cannot steer or wake execution {}: not found or has no environment", executionId);
+                return null;
+            }
+            if (execution.getStatus() != SandboxExecutionStatus.RUNNING
+                    && execution.getStatus() != SandboxExecutionStatus.IDLE) {
+                logger.info(
+                        "Skipping system steering for execution {} in state {}", executionId, execution.getStatus());
+                return null;
+            }
+            ExecutionEnvironment environment = execution.getEnvironment();
+            EnvironmentStatus envStatus = environment.getStatus();
+            if (envStatus == EnvironmentStatus.CONNECTED) {
+                beginAndDispatchTurn(execution, promptText);
+                outcome[0] = SteerOutcome.DISPATCHED;
+                return null;
+            }
+            if (envStatus == EnvironmentStatus.SLEEPING || envStatus == EnvironmentStatus.PENDING_CONNECT) {
+                String merged = mergeSteeringPrompt(execution.getPendingSystemSteerPrompt(), promptText);
+                execution.setPendingSystemSteerPrompt(merged);
+                sandboxExecutionRepository.save(execution);
+                outcome[0] = SteerOutcome.QUEUED;
+                if (envStatus == EnvironmentStatus.SLEEPING) {
+                    return new WakeTarget(execution.getChat().getTeam().getId(), environment.getId());
+                }
+                return null;
+            }
+            logger.debug(
+                    "Skipping system steering for execution {}: environment {} is {}",
+                    executionId,
+                    environment.getId(),
+                    envStatus);
+            return null;
+        });
+        if (wakeTarget != null) {
+            executionEnvironmentServiceProvider.ifAvailable(
+                    service -> service.resumeEnvironmentSystem(wakeTarget.teamId(), wakeTarget.environmentId()));
+        }
+        return outcome[0];
+    }
+
+    private void beginAndDispatchTurn(SandboxExecution execution, String promptText) {
+        UUID executionId = execution.getId();
+        ExecutionEnvironment environment = execution.getEnvironment();
+        ChatEntity chat = execution.getChat();
+
         touchExecutionGraph(execution);
         try {
             executionEnvironmentServiceProvider.getObject().touchActiveEnvironment(environment.getId());
         } catch (Exception e) {
-            // Best-effort: a failed liveness stamp must never fail the steering it accompanies.
             logger.warn("Failed to record user activity on environment {}: {}", environment.getId(), e.getMessage());
         }
         boolean wasRunning = execution.getStatus() == SandboxExecutionStatus.RUNNING;
@@ -555,37 +642,111 @@ public class SandboxExecutionService {
         execution.setExitCode(null);
         sandboxExecutionRepository.save(execution);
         eventPublisher.publishEvent(
-                new ExecutionStatusChangedEvent(chat.getTeam().getId(), chatId, executionId));
-
-        String compiledPrompt = compileSteeringPrompt(request);
-        String promptId = UUID.randomUUID().toString();
-        activityPersistenceService.recordSteeringUserMessage(executionId, compiledPrompt, promptId);
-        dispatchAcpPrompt(execution, compiledPrompt, !wasRunning, wasRunning, promptId);
-    }
-
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void dispatchSystemSteering(UUID executionId, String promptText) {
-        SandboxExecution execution =
-                sandboxExecutionRepository.findById(executionId).orElse(null);
-        if (execution == null || execution.getEnvironment() == null) {
-            logger.warn("Cannot dispatch system steering: execution {} not found or has no environment", executionId);
-            return;
-        }
-        if (execution.getStatus() != SandboxExecutionStatus.RUNNING
-                && execution.getStatus() != SandboxExecutionStatus.IDLE) {
-            logger.info("Skipping system steering for execution {} in state {}", executionId, execution.getStatus());
-            return;
-        }
-
-        touchExecutionGraph(execution);
-        execution.setStatus(SandboxExecutionStatus.RUNNING);
-        sandboxExecutionRepository.save(execution);
-        eventPublisher.publishEvent(new ExecutionStatusChangedEvent(
-                execution.getChat().getTeam().getId(), execution.getChat().getId(), executionId));
+                new ExecutionStatusChangedEvent(chat.getTeam().getId(), chat.getId(), executionId));
 
         String promptId = UUID.randomUUID().toString();
         activityPersistenceService.recordSteeringUserMessage(executionId, promptText, promptId);
-        dispatchSteeringPrompt(execution, promptText, promptId);
+        dispatchAcpPrompt(execution, promptText, !wasRunning, wasRunning, promptId);
+    }
+
+    /**
+     * Manually investigate CI failures for an execution: resume a sleeping sandbox, then steer the
+     * agent. Authorization matches the other chat execution endpoints.
+     */
+    public void investigateCiFailure(UUID userId, UUID chatId, UUID executionId) {
+        transactionTemplate.executeWithoutResult(status -> {
+            SandboxExecution execution = sandboxExecutionRepository
+                    .findById(executionId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found"));
+            if (!execution.getChat().getId().equals(chatId) || execution.getEnvironment() == null) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found");
+            }
+            requireTeamMembership(userId, execution.getChat().getTeam().getId());
+            if (execution.getStatus() == SandboxExecutionStatus.COMPLETED) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Execution has already halted");
+            }
+            EnvironmentStatus envStatus = execution.getEnvironment().getStatus();
+            if (envStatus != EnvironmentStatus.CONNECTED
+                    && envStatus != EnvironmentStatus.SLEEPING
+                    && envStatus != EnvironmentStatus.PENDING_CONNECT) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Environment is not connected or sleeping");
+            }
+        });
+        List<CiSteeringPrompt.Failure> failedChecks = fetchFailedChecksBestEffort(executionId);
+        String prompt = CiSteeringPrompt.build(failedChecks);
+        SteerOutcome outcome = steerOrWakeExecution(executionId, prompt);
+        if (outcome == SteerOutcome.SKIPPED) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Execution is no longer in a state that can be steered");
+        }
+    }
+
+    private List<CiSteeringPrompt.Failure> fetchFailedChecksBestEffort(UUID executionId) {
+        PullRequestAgentService service = pullRequestAgentServiceProvider.getIfAvailable();
+        if (service == null) {
+            return List.of();
+        }
+        try {
+            EnvironmentResponsePayload.PrActivityResult result =
+                    service.listActivity(executionId, null, null, 100, false, true, true);
+            if (result.items() == null) {
+                return List.of();
+            }
+            return result.items().stream()
+                    .map(item ->
+                            new CiSteeringPrompt.Failure(item.title() != null ? item.title() : item.id(), item.url()))
+                    .toList();
+        } catch (Exception e) {
+            logger.debug("Could not fetch live failed checks for execution {}: {}", executionId, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private record WakeTarget(UUID teamId, UUID environmentId) {}
+
+    public enum SteerOutcome {
+        DISPATCHED,
+        QUEUED,
+        SKIPPED
+    }
+
+    /** Consumes and dispatches a queued steering prompt once the resumed agent is connected. */
+    public void consumePendingSystemSteering(UUID executionId) {
+        String prompt = transactionTemplate.execute(status -> {
+            SandboxExecution execution =
+                    sandboxExecutionRepository.findByIdForUpdate(executionId).orElse(null);
+            if (execution == null) {
+                return null;
+            }
+            if (execution.getEnvironment() == null
+                    || execution.getEnvironment().getStatus() != EnvironmentStatus.CONNECTED) {
+                // Leave the prompt queued while the sandbox reconnects; an idle transition during a
+                // failed launch must not dequeue a prompt the agent cannot receive yet.
+                return null;
+            }
+            String pending = execution.getPendingSystemSteerPrompt();
+            if (pending == null || pending.isBlank()) {
+                return null;
+            }
+            execution.setPendingSystemSteerPrompt(null);
+            sandboxExecutionRepository.save(execution);
+            return pending;
+        });
+        if (prompt != null) {
+            dispatchSystemSteering(executionId, prompt);
+        }
+    }
+
+    static String mergeSteeringPrompt(String existing, String promptText) {
+        if (existing == null || existing.isBlank()) {
+            return promptText;
+        }
+        for (String segment : existing.split("\n\n---\n\n")) {
+            if (segment.equals(promptText)) {
+                return existing;
+            }
+        }
+        return existing + "\n\n---\n\n" + promptText;
     }
 
     public static String compileSteeringPrompt(SteerExecutionRequest request) {
@@ -813,7 +974,20 @@ public class SandboxExecutionService {
                 execution.getTotalSpend(),
                 execution.getUsageLastUpdatedAt(),
                 execution.getEnvironment() != null ? execution.getEnvironment().getId() : null,
-                execution.getEnvironment() != null ? execution.getEnvironment().getStatus() : null);
+                execution.getEnvironment() != null ? execution.getEnvironment().getStatus() : null,
+                execution.getLatestPullRequestChangeSet() != null
+                        ? latestPullRequestStatus(execution.getLatestPullRequestChangeSet())
+                        : null);
+    }
+
+    private static LatestPullRequestStatusDto latestPullRequestStatus(ChangeSet changeSet) {
+        return new LatestPullRequestStatusDto(
+                changeSet.getPrNumber(),
+                changeSet.getPrStatus(),
+                changeSet.getPrUrl(),
+                changeSet.getBranchName(),
+                changeSet.getBaseBranch(),
+                changeSet.getPrChecksState());
     }
 
     /** Drops prompt-id correlation once an execution is terminal so the map stays bounded. */
@@ -881,6 +1055,20 @@ public class SandboxExecutionService {
                     executionId,
                     stopReason != null ? stopReason.getValue() : null);
         }
+
+        // Drain any steering prompt queued while this turn was RUNNING (including on REFUSAL,
+        // which also transitions the execution to IDLE).
+        Runnable consumeWork = () -> dispatchExecutor.execute(() -> consumePendingSystemSteering(executionId));
+        if (isSynchronizationActive()) {
+            registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    consumeWork.run();
+                }
+            });
+        } else {
+            consumeWork.run();
+        }
     }
 
     @Transactional
@@ -933,7 +1121,9 @@ public class SandboxExecutionService {
             // the agent is launched here so a later prompt only sends the turn.
             dispatchExecutor.execute(() -> {
                 reestablishGitCredentials(event.environmentId());
-                runDispatch(latest.getId(), true);
+                if (runDispatch(latest.getId(), true)) {
+                    consumePendingSystemSteering(latest.getId());
+                }
             });
             return;
         }
@@ -986,6 +1176,7 @@ public class SandboxExecutionService {
                 return;
             }
             UUID environmentId = null;
+            boolean relaunched = false;
             try {
                 SandboxExecution managed = transactionTemplate.execute(status -> {
                     SandboxExecution reloaded = sandboxExecutionRepository
@@ -1009,6 +1200,7 @@ public class SandboxExecutionService {
                 }
                 sandboxProvisioningService.launchAgent(managed);
                 markEnvironmentConnected(environmentId);
+                relaunched = true;
                 logger.info(
                         "Relaunched ACP agent for execution {} after process exit (attempt {}/{})",
                         executionId,
@@ -1021,6 +1213,9 @@ public class SandboxExecutionService {
                 sleepSandboxAfterLaunchFailure(environmentId);
             } finally {
                 automaticRelaunchInFlight.remove(executionId);
+            }
+            if (relaunched) {
+                consumePendingSystemSteering(executionId);
             }
         });
         if (isSynchronizationActive()) {
@@ -1123,6 +1318,9 @@ public class SandboxExecutionService {
                 && execution.getEnvironment().getStatus() == EnvironmentStatus.PENDING_CONNECT) {
             sleepSandboxAfterLaunchFailure(execution.getEnvironment().getId());
         }
+        // The agent is idle; deliver any steering prompt queued while it was busy or reconnecting.
+        UUID executionId = execution.getId();
+        dispatchExecutor.execute(() -> consumePendingSystemSteering(executionId));
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)

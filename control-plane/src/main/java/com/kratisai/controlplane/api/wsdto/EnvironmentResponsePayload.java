@@ -17,7 +17,9 @@ public sealed interface EnvironmentResponsePayload
                 EnvironmentResponsePayload.HitlActivityResult,
                 EnvironmentResponsePayload.GitTokenResult,
                 EnvironmentResponsePayload.PreviewResult,
-                EnvironmentResponsePayload.AttachmentResult {
+                EnvironmentResponsePayload.AttachmentResult,
+                EnvironmentResponsePayload.PrActivityResult,
+                EnvironmentResponsePayload.PrActivityItemResult {
 
     record EnvironmentRegisterResult(EnvironmentResultType type, EnvironmentRegisterStatus status, String environmentId)
             implements EnvironmentResponsePayload {
@@ -167,5 +169,93 @@ public sealed interface EnvironmentResponsePayload
         public AttachmentResult(String attachmentId, String viewUrl) {
             this(EnvironmentResultType.ENV_ATTACHMENT, AttachmentStatus.PUBLISHED, attachmentId, viewUrl);
         }
+    }
+
+    record PrActivityItem(
+            @JsonProperty("id") String id,
+            @JsonProperty("author") String author,
+            @JsonProperty("updatedAt") String updatedAt,
+            @JsonProperty("createdAt") String createdAt,
+            @JsonProperty("state") ActivityItemState state,
+            @JsonProperty("title") String title,
+            @JsonProperty("url") String url,
+            @JsonProperty("path") String path,
+            @JsonProperty("line") Integer line,
+            @JsonProperty("outdated") boolean outdated,
+            @JsonProperty("replyThreadId") String replyThreadId,
+            @JsonProperty("replyCommentId") String replyCommentId,
+            @JsonProperty("replyGeneral") boolean replyGeneral,
+            @JsonProperty("replyCount") int replyCount,
+            @JsonProperty("bodyLength") int bodyLength,
+            @JsonProperty("preview") String preview,
+            @JsonProperty("body") String body,
+            @JsonProperty("replies") List<PrActivityReply> replies,
+            @JsonProperty("logExcerpt") String logExcerpt,
+            @JsonProperty("annotations") List<PrActivityAnnotation> annotations) {
+        public PrActivityItem {
+            Objects.requireNonNull(id, "id is required");
+            replies = replies == null ? List.of() : List.copyOf(replies);
+            annotations = annotations == null ? List.of() : List.copyOf(annotations);
+        }
+    }
+
+    record PrActivityReply(
+            @JsonProperty("author") String author,
+            @JsonProperty("createdAt") String createdAt,
+            @JsonProperty("body") String body) {}
+
+    record PrActivityAnnotation(
+            @JsonProperty("level") String level,
+            @JsonProperty("path") String path,
+            @JsonProperty("line") Integer line,
+            @JsonProperty("title") String title,
+            @JsonProperty("message") String message) {}
+
+    /** Execution outcome of a check/status (SUCCESS/FAILURE/...) or RESOLVED for a thread. */
+    enum ActivityItemState {
+        SUCCESS,
+        FAILURE,
+        PENDING,
+        SKIPPED,
+        RESOLVED
+    }
+
+    record PrActivityResult(
+            @JsonProperty("type") EnvironmentResultType type,
+            @JsonProperty("prNumber") long prNumber,
+            @JsonProperty("state") String state,
+            @JsonProperty("url") String url,
+            @JsonProperty("headBranch") String headBranch,
+            @JsonProperty("baseBranch") String baseBranch,
+            @JsonProperty("headSha") String headSha,
+            @JsonProperty("checksState") ChecksOverallState checksState,
+            @JsonProperty("totalItems") int totalItems,
+            @JsonProperty("nextCursor") String nextCursor,
+            @JsonProperty("items") List<PrActivityItem> items)
+            implements EnvironmentResponsePayload {
+        public PrActivityResult {
+            Objects.requireNonNull(type, "type is required");
+            Objects.requireNonNull(checksState, "checksState is required");
+            Objects.requireNonNull(items, "items is required");
+            items = List.copyOf(items);
+        }
+    }
+
+    record PrActivityItemResult(
+            @JsonProperty("type") EnvironmentResultType type,
+            @JsonProperty("prNumber") long prNumber,
+            @JsonProperty("item") PrActivityItem item)
+            implements EnvironmentResponsePayload {
+        public PrActivityItemResult {
+            Objects.requireNonNull(type, "type is required");
+            Objects.requireNonNull(item, "item is required");
+        }
+    }
+
+    enum ChecksOverallState {
+        NONE,
+        PENDING,
+        PASSED,
+        FAILED
     }
 }

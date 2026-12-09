@@ -1,0 +1,47 @@
+{
+  "type": "env_pr_activity",
+  "prNumber": 42,
+  "state": "OPEN",
+  "url": "https://github.com/acme/repo/pull/42",
+  "headBranch": "feat",
+  "baseBranch": "main",
+  "headSha": "abc123",
+  "checksState": "FAILED",
+  "totalItems": 2,
+  "nextCursor": "bzoyNQ",
+  "items": [
+    {
+      "id": "check:3001",
+      "author": "github-actions",
+      "updatedAt": "2026-12-08T10:15:00Z",
+      "createdAt": "2026-12-08T10:10:00Z",
+      "state": "FAILURE",
+      "title": "build",
+      "url": "https://ci.example/3001",
+      "outdated": false,
+      "replyGeneral": false,
+      "replyCount": 0,
+      "bodyLength": 64,
+      "preview": "Compilation failed: missing symbol FooBar",
+      "replies": [],
+      "annotations": []
+    },
+    {
+      "id": "thread:9876",
+      "author": "octocat",
+      "updatedAt": "2026-12-08T09:30:00Z",
+      "createdAt": "2026-12-08T09:00:00Z",
+      "url": "https://github.com/acme/repo/pull/42#discussion_r9876",
+      "path": "src/App.java",
+      "line": 42,
+      "outdated": false,
+      "replyCommentId": "9876",
+      "replyGeneral": false,
+      "replyCount": 1,
+      "bodyLength": 58,
+      "preview": "This null check races with the retry path, can we narrow it?",
+      "replies": [],
+      "annotations": []
+    }
+  ]
+}

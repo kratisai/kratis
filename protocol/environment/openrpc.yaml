@@ -90,6 +90,34 @@ methods:
     name: result
     schema:
       $ref: ./schemas/results/attachment.schema.yaml
+- name: env.pr_activity
+  summary: List the pull request activity feed
+  description: The sidecar asks the control plane to list the normalized pull request activity feed (review threads, discussion comments, reviews, CI checks and commit statuses), most recent first, paginated. Credentials stay in the control plane; bodies are excluded (use env.pr_activity_item for the full body).
+  x-kratis-direction: connector-to-control-plane
+  x-kratis-message-kind: request
+  params:
+  - name: params
+    required: true
+    schema:
+      $ref: ./schemas/requests/pr_activity.schema.yaml
+  result:
+    name: result
+    schema:
+      $ref: ./schemas/results/pr_activity.schema.yaml
+- name: env.pr_activity_item
+  summary: Fetch one pull request activity item with its full body
+  description: The sidecar asks the control plane for the full content of one activity item listed by env.pr_activity, including check annotations and, when requested, a bounded log tail for failed checks.
+  x-kratis-direction: connector-to-control-plane
+  x-kratis-message-kind: request
+  params:
+  - name: params
+    required: true
+    schema:
+      $ref: ./schemas/requests/pr_activity_item.schema.yaml
+  result:
+    name: result
+    schema:
+      $ref: ./schemas/results/pr_activity_item.schema.yaml
 - name: env.diff_manifest
   summary: Submit a git diff manifest with per-file SHA hashes and check for missing sections
   description: The sidecar sends the manifest containing all changed files and their section SHAs. The control plane returns whether it is already committed or incomplete with a list of missing section SHAs.

@@ -2,6 +2,7 @@ package com.kratisai.controlplane.git.provider;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.kratisai.controlplane.api.restdto.PullRequestResultDto;
 import com.kratisai.controlplane.api.restdto.RemoteRepositoryDto;
 import com.kratisai.controlplane.client.GitHubApiClient;
@@ -25,12 +26,15 @@ import java.security.Signature;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.RSAPrivateCrtKeySpec;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -545,6 +549,13 @@ public class GitHubApiService {
             if (e.getStatusCode().value() == 404) {
                 return null;
             }
+            if (ProviderUnavailableException.isRateLimit(e)) {
+                throw ProviderUnavailableException.rateLimited("GitHub", e);
+            }
+            if (e.getStatusCode().value() == 403) {
+                throw ProviderUnavailableException.forbidden(
+                        "GitHub", "the Pull Requests or Checks read permission", e);
+            }
             throw new ProviderUnavailableException("GitHub getPullRequest failed: " + e.getMessage(), e);
         } catch (Exception e) {
             throw new ProviderUnavailableException("GitHub getPullRequest failed: " + e.getMessage(), e);
@@ -565,6 +576,13 @@ public class GitHubApiService {
         } catch (HttpClientErrorException e) {
             if (e.getStatusCode().value() == 404) {
                 return Optional.empty();
+            }
+            if (ProviderUnavailableException.isRateLimit(e)) {
+                throw ProviderUnavailableException.rateLimited("GitHub", e);
+            }
+            if (e.getStatusCode().value() == 403) {
+                throw ProviderUnavailableException.forbidden(
+                        "GitHub", "the Pull Requests or Checks read permission", e);
             }
             throw new ProviderUnavailableException("GitHub findOpenPullRequestForHead failed: " + e.getMessage(), e);
         } catch (Exception e) {
@@ -589,6 +607,582 @@ public class GitHubApiService {
         return toRemoteRepositoryDto(parse(response));
     }
 
+    public List<PullRequestActivityItem> listPullRequestActivity(
+            String owner, String repo, long pullNumber, String headSha, String token, boolean checksOnly) {
+        try {
+            List<PullRequestActivityItem> items = new ArrayList<>();
+            if (!checksOnly) {
+                items.addAll(listReviewThreads(owner, repo, pullNumber, token));
+                items.addAll(listIssueComments(owner, repo, pullNumber, token));
+                items.addAll(listReviews(owner, repo, pullNumber, token));
+            }
+            items.addAll(listCheckItems(owner, repo, headSha, token, false, false));
+            items.addAll(listStatusItems(owner, repo, headSha, token));
+            return items;
+        } catch (Exception e) {
+            if (ProviderUnavailableException.isRateLimit(e)) {
+                throw ProviderUnavailableException.rateLimited("GitHub", e);
+            }
+            if (ProviderUnavailableException.isForbidden(e)) {
+                throw ProviderUnavailableException.forbidden(
+                        "GitHub", "the Pull Requests, Checks and Commit statuses read permissions", e);
+            }
+            throw new ProviderUnavailableException("GitHub listPullRequestActivity failed: " + e.getMessage(), e);
+        }
+    }
+
+    public PullRequestActivityItem getPullRequestActivityItem(
+            String owner,
+            String repo,
+            long pullNumber,
+            String headSha,
+            String itemId,
+            boolean includeLogs,
+            String token) {
+        try {
+            if (itemId.startsWith("check:")) {
+                long checkRunId;
+                try {
+                    checkRunId = Long.parseLong(itemId.substring("check:".length()));
+                } catch (NumberFormatException e) {
+                    throw new ProviderUnavailableException("Malformed activity item id: " + itemId, e);
+                }
+                JsonNode full = parse(gitHubApiClient.getCheckRun(owner, repo, checkRunId, "Bearer " + token));
+                if (full == null || !full.isObject() || full.isEmpty()) {
+                    throw new ProviderUnavailableException("Check run not found: " + checkRunId);
+                }
+                return checkRunItem(owner, repo, full, includeLogs, token, true);
+            }
+            return listPullRequestActivity(owner, repo, pullNumber, headSha, token, false).stream()
+                    .filter(item -> item.id().equals(itemId))
+                    .findFirst()
+                    .orElseThrow(() -> new ProviderUnavailableException("Activity item not found: " + itemId));
+        } catch (ProviderUnavailableException e) {
+            throw e;
+        } catch (Exception e) {
+            if (ProviderUnavailableException.isRateLimit(e)) {
+                throw ProviderUnavailableException.rateLimited("GitHub", e);
+            }
+            if (ProviderUnavailableException.isForbidden(e)) {
+                throw ProviderUnavailableException.forbidden(
+                        "GitHub", "the Pull Requests, Checks and Commit statuses read permissions", e);
+            }
+            throw new ProviderUnavailableException("GitHub getPullRequestActivityItem failed: " + e.getMessage(), e);
+        }
+    }
+
+    private List<PullRequestActivityItem> listReviewThreads(String owner, String repo, long pullNumber, String token) {
+        JsonNode reviewComments = fetchAllPages(page -> gitHubApiClient.listPullRequestReviewComments(
+                owner, repo, pullNumber, PAGE_SIZE, page, "Bearer " + token));
+        Map<String, String> parentById = new HashMap<>();
+        List<JsonNode> roots = new ArrayList<>();
+        Map<String, List<JsonNode>> repliesByRoot = new LinkedHashMap<>();
+        for (JsonNode node : reviewComments) {
+            String id = node.path("id").asText("");
+            String replyTo = node.path("in_reply_to_id").isNumber()
+                    ? node.path("in_reply_to_id").asText()
+                    : null;
+            if (replyTo != null && !replyTo.isBlank()) {
+                parentById.put(id, replyTo);
+            } else {
+                roots.add(node);
+            }
+        }
+        for (JsonNode node : reviewComments) {
+            String replyTo = node.path("in_reply_to_id").isNumber()
+                    ? node.path("in_reply_to_id").asText()
+                    : null;
+            if (replyTo == null || replyTo.isBlank()) {
+                continue;
+            }
+            String rootId = replyTo;
+            for (int i = 0; i < 32 && parentById.containsKey(rootId); i++) {
+                rootId = parentById.get(rootId);
+            }
+            repliesByRoot.computeIfAbsent(rootId, k -> new ArrayList<>()).add(node);
+        }
+        List<PullRequestActivityItem> items = new ArrayList<>();
+        for (JsonNode root : roots) {
+            String rootId = root.path("id").asText("");
+            List<JsonNode> replies = repliesByRoot.getOrDefault(rootId, List.of());
+            replies = new ArrayList<>(replies);
+            replies.sort(Comparator.comparing(
+                    node -> PullRequestActivity.parseInstant(node, "created_at"),
+                    Comparator.nullsLast(Comparator.naturalOrder())));
+            boolean fileLevel =
+                    "file".equalsIgnoreCase(root.path("subject_type").asText(""));
+            boolean outdated = !fileLevel
+                    && (root.path("position").isNull() || root.path("position").isMissingNode());
+            Integer line = null;
+            if (root.path("line").isNumber()) {
+                line = root.path("line").asInt();
+            } else if (root.path("original_line").isNumber()) {
+                line = root.path("original_line").asInt();
+            }
+            Instant created = PullRequestActivity.parseInstant(root, "created_at");
+            Instant updated = replies.stream()
+                    .map(reply -> PullRequestActivity.parseInstant(reply, "updated_at"))
+                    .filter(Objects::nonNull)
+                    .reduce(
+                            PullRequestActivity.parseInstant(root, "updated_at"),
+                            (a, b) -> a == null || b.isAfter(a) ? b : a);
+            List<PullRequestActivityItem.Reply> replyItems = replies.stream()
+                    .map(reply -> new PullRequestActivityItem.Reply(
+                            reply.path("user").path("login").asText("unknown"),
+                            PullRequestActivity.parseInstant(reply, "created_at"),
+                            reply.path("body").asText("")))
+                    .toList();
+            String body = root.path("body").asText("");
+            items.add(PullRequestActivity.item(
+                    "thread:" + rootId,
+                    root.path("user").path("login").asText("unknown"),
+                    created,
+                    updated != null ? updated : created,
+                    null,
+                    null,
+                    root.path("html_url").asText(null),
+                    root.path("path").asText(null),
+                    line,
+                    outdated,
+                    new PullRequestActivityItem.ReplyTarget(null, rootId, false),
+                    replyItems.size(),
+                    body,
+                    replyItems,
+                    null,
+                    List.of()));
+        }
+        return items;
+    }
+
+    private List<PullRequestActivityItem> listIssueComments(String owner, String repo, long pullNumber, String token) {
+        JsonNode issueComments = fetchAllPages(
+                page -> gitHubApiClient.listIssueComments(owner, repo, pullNumber, PAGE_SIZE, page, "Bearer " + token));
+        List<PullRequestActivityItem> items = new ArrayList<>();
+        for (JsonNode node : issueComments) {
+            Instant created = PullRequestActivity.parseInstant(node, "created_at");
+            Instant updated = PullRequestActivity.parseInstant(node, "updated_at");
+            String body = node.path("body").asText("");
+            items.add(PullRequestActivity.item(
+                    "comment:" + node.path("id").asText(""),
+                    node.path("user").path("login").asText("unknown"),
+                    created,
+                    updated != null ? updated : created,
+                    null,
+                    null,
+                    node.path("html_url").asText(null),
+                    null,
+                    null,
+                    false,
+                    new PullRequestActivityItem.ReplyTarget(null, null, true),
+                    0,
+                    body,
+                    List.of(),
+                    null,
+                    List.of()));
+        }
+        return items;
+    }
+
+    private List<PullRequestActivityItem> listReviews(String owner, String repo, long pullNumber, String token) {
+        JsonNode reviews = fetchAllPages(page ->
+                gitHubApiClient.listPullRequestReviews(owner, repo, pullNumber, PAGE_SIZE, page, "Bearer " + token));
+        List<PullRequestActivityItem> items = new ArrayList<>();
+        for (JsonNode node : reviews) {
+            String body = node.path("body").asText("");
+            if (body.isBlank()) {
+                continue;
+            }
+            Instant submitted = PullRequestActivity.parseInstant(node, "submitted_at");
+            items.add(PullRequestActivity.item(
+                    "review:" + node.path("id").asText(""),
+                    node.path("user").path("login").asText("unknown"),
+                    submitted,
+                    submitted,
+                    null,
+                    null,
+                    node.path("html_url").asText(null),
+                    null,
+                    null,
+                    false,
+                    new PullRequestActivityItem.ReplyTarget(null, null, true),
+                    0,
+                    body,
+                    List.of(),
+                    null,
+                    List.of()));
+        }
+        return items;
+    }
+
+    private List<PullRequestActivityItem> listCheckItems(
+            String owner, String repo, String headSha, String token, boolean includeLogs, boolean detail) {
+        JsonNode checkRuns = fetchCheckRunPages(
+                page -> gitHubApiClient.listCheckRuns(owner, repo, headSha, PAGE_SIZE, page, "Bearer " + token));
+        List<PullRequestActivityItem> items = new ArrayList<>();
+        for (JsonNode node : checkRuns.path("check_runs")) {
+            items.add(checkRunItem(owner, repo, node, includeLogs, token, detail));
+        }
+        return items;
+    }
+
+    private PullRequestActivityItem checkRunItem(
+            String owner, String repo, JsonNode node, boolean includeLogs, String token, boolean detail) {
+        PullRequestActivityItem.State state = githubCheckState(node);
+        String name = node.path("name").asText("check");
+        String title = node.path("output").path("title").asText("");
+        String summary = node.path("output").path("summary").asText("");
+        String text = node.path("output").path("text").asText("");
+        List<String> parts = new ArrayList<>();
+        if (!summary.isBlank()) {
+            parts.add(summary);
+        }
+        if (!text.isBlank()) {
+            parts.add(text);
+        }
+        String body = String.join("\n\n", parts);
+        if (body.isBlank() && !title.isBlank()) {
+            body = title;
+        }
+        String logExcerpt = null;
+        if (detail && includeLogs && state == PullRequestActivityItem.State.FAILURE) {
+            if (!text.isBlank()) {
+                logExcerpt = boundedTail(text, 120);
+            } else {
+                Long jobId = actionsJobId(node);
+                if (jobId != null) {
+                    logExcerpt = fetchActionsJobLogTail(owner, repo, jobId, token);
+                }
+            }
+        }
+        List<PullRequestActivityItem.Annotation> annotations =
+                detail ? fetchCheckRunAnnotations(owner, repo, node, token) : List.of();
+        Instant updated = PullRequestActivity.firstNonNull(
+                PullRequestActivity.parseInstant(node, "completed_at"),
+                PullRequestActivity.parseInstant(node, "started_at"),
+                PullRequestActivity.parseInstant(node, "created_at"));
+        return PullRequestActivity.item(
+                "check:" + node.path("id").asText(""),
+                node.path("app").path("slug").asText(null),
+                PullRequestActivity.parseInstant(node, "started_at"),
+                updated,
+                state,
+                name,
+                node.path("details_url").asText(null),
+                null,
+                null,
+                false,
+                null,
+                0,
+                body,
+                List.of(),
+                logExcerpt,
+                annotations);
+    }
+
+    private List<PullRequestActivityItem> listStatusItems(String owner, String repo, String headSha, String token) {
+        JsonNode statusesRoot = fetchStatusPages(
+                page -> gitHubApiClient.getCombinedStatus(owner, repo, headSha, PAGE_SIZE, page, "Bearer " + token));
+        List<PullRequestActivityItem> items = new ArrayList<>();
+        for (JsonNode node : statusesRoot.path("statuses")) {
+            String context = node.path("context").asText("status");
+            Instant updated = PullRequestActivity.parseInstant(node, "updated_at");
+            String description = node.path("description").asText("");
+            String statusId = node.path("id").asText("");
+            items.add(PullRequestActivity.item(
+                    statusId.isBlank() ? "status:" + context : "status:" + statusId,
+                    node.path("creator").path("login").asText(null),
+                    PullRequestActivity.parseInstant(node, "created_at"),
+                    updated,
+                    githubStatusState(node.path("state").asText("")),
+                    context,
+                    node.path("target_url").asText(null),
+                    null,
+                    null,
+                    false,
+                    null,
+                    0,
+                    description,
+                    List.of(),
+                    null,
+                    List.of()));
+        }
+        return items;
+    }
+
+    public PullRequestReplyResult replyToPullRequestComment(
+            String owner, String repo, PostPullRequestReplyCommand command, String token) {
+        try {
+            Map<String, Object> body = new HashMap<>();
+            body.put("body", command.body());
+            ResponseEntity<String> response;
+            if (command.generalComment()) {
+                response = gitHubApiClient.createIssueComment(owner, repo, command.prNumber(), body, "Bearer " + token);
+            } else {
+                String commentId = command.commentId() != null ? command.commentId() : command.threadId();
+                if (commentId == null || commentId.isBlank()) {
+                    throw new ProviderUnavailableException(
+                            "GitHub review comment reply requires commentId or threadId; use generalComment=true for PR discussion comments");
+                }
+                response = gitHubApiClient.replyToReviewComment(
+                        owner, repo, command.prNumber(), Long.parseLong(commentId), body, "Bearer " + token);
+            }
+            if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+                throw new ProviderUnavailableException("GitHub reply failed with status: " + response.getStatusCode());
+            }
+            JsonNode root = objectMapper.readTree(response.getBody());
+            return new PullRequestReplyResult(
+                    root.path("id").asText(""),
+                    root.path("html_url").asText(""),
+                    PullRequestActivity.parseInstant(root, "created_at"));
+        } catch (HttpClientErrorException e) {
+            if (ProviderUnavailableException.isRateLimit(e)) {
+                throw ProviderUnavailableException.rateLimited("GitHub", e);
+            }
+            if (e.getStatusCode().value() == 403 || e.getStatusCode().value() == 429) {
+                throw ProviderUnavailableException.forbidden("GitHub", "the Pull requests read & write permission", e);
+            }
+            if (e.getStatusCode().value() == 404 && !command.generalComment()) {
+                throw new ProviderUnavailableException(
+                        "GitHub review comment not found (if replying to a top-level PR discussion comment, set generalComment=true)",
+                        e);
+            }
+            throw new ProviderUnavailableException("GitHub reply failed: " + e.getMessage(), e);
+        } catch (Exception e) {
+            throw new ProviderUnavailableException("GitHub reply failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static final java.util.regex.Pattern ACTIONS_JOB_URL =
+            java.util.regex.Pattern.compile("/actions/runs/\\d+/job/(\\d+)");
+
+    /**
+     * GitHub Actions job ids differ from check-run ids. The job id is only recoverable from the
+     * check's details/html URL ({@code .../actions/runs/{run}/job/{job}}); third-party checks have
+     * no Actions logs.
+     */
+    private static Long actionsJobId(JsonNode node) {
+        for (String field : List.of("details_url", "html_url")) {
+            String url = node.path(field).asText("");
+            java.util.regex.Matcher matcher = ACTIONS_JOB_URL.matcher(url);
+            if (matcher.find()) {
+                try {
+                    return Long.parseLong(matcher.group(1));
+                } catch (NumberFormatException ignored) {
+                    // fall through to the next URL field
+                }
+            }
+        }
+        return null;
+    }
+
+    private String fetchActionsJobLogTail(String owner, String repo, long jobId, String token) {
+        try {
+            ResponseEntity<String> logResponse =
+                    gitHubApiClient.getActionsJobLogs(owner, repo, jobId, "Bearer " + token);
+            if (logResponse.getStatusCode().is2xxSuccessful() && logResponse.getBody() != null) {
+                String tail = boundedTail(logResponse.getBody(), 120);
+                return tail != null && !tail.isBlank() ? tail : null;
+            }
+        } catch (Exception e) {
+            logger.debug("No GitHub Actions job logs available for job {}: {}", jobId, e.getMessage());
+        }
+        return null;
+    }
+
+    static String boundedTail(String text, int maxLines) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        String[] lines = text.split("\\R");
+        int start = Math.max(0, lines.length - maxLines);
+        String joined = String.join("\n", java.util.Arrays.copyOfRange(lines, start, lines.length));
+        return joined.length() > 16_000 ? joined.substring(0, 16_000) : joined;
+    }
+
+    private static PullRequestActivityItem.State githubCheckState(JsonNode node) {
+        String status = node.path("status").asText("");
+        String conclusion = node.path("conclusion").asText("");
+        if (!"completed".equalsIgnoreCase(status)) {
+            return PullRequestActivityItem.State.PENDING;
+        }
+        return switch (conclusion.toLowerCase(Locale.ROOT)) {
+            case "success" -> PullRequestActivityItem.State.SUCCESS;
+            case "skipped", "neutral", "stale" -> PullRequestActivityItem.State.SKIPPED;
+            case "failure", "timed_out", "cancelled", "action_required", "startup_failure" ->
+                PullRequestActivityItem.State.FAILURE;
+            default -> PullRequestActivityItem.State.PENDING;
+        };
+    }
+
+    private static PullRequestActivityItem.State githubStatusState(String state) {
+        return switch (state.toLowerCase(Locale.ROOT)) {
+            case "success" -> PullRequestActivityItem.State.SUCCESS;
+            case "failure", "error" -> PullRequestActivityItem.State.FAILURE;
+            case "pending" -> PullRequestActivityItem.State.PENDING;
+            default -> PullRequestActivityItem.State.PENDING;
+        };
+    }
+
+    private static final int PAGE_SIZE = 100;
+    private static final int MAX_PAGES = 25;
+    private static final int MAX_ANNOTATIONS_PER_CHECK = 100;
+    private static final int MAX_ANNOTATION_TITLE_CHARS = 200;
+    private static final int MAX_ANNOTATION_MESSAGE_CHARS = 2000;
+
+    /**
+     * Fetches every page of a paginated GitHub list endpoint and returns them as a single array.
+     * Stops at a short page or after MAX_PAGES pages as a safety bound.
+     */
+    private JsonNode fetchAllPages(java.util.function.IntFunction<ResponseEntity<String>> page) {
+        ArrayNode combined = objectMapper.createArrayNode();
+        for (int pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber++) {
+            ResponseEntity<String> response = page.apply(pageNumber);
+            JsonNode parsed = parse(response);
+            if (!parsed.isArray()) {
+                return combined;
+            }
+            parsed.forEach(combined::add);
+            if (parsed.size() < PAGE_SIZE) {
+                break;
+            }
+            if (pageNumber == MAX_PAGES) {
+                logger.warn("GitHub list endpoint exceeded {} pages; activity may be incomplete", MAX_PAGES);
+            }
+        }
+        return combined;
+    }
+
+    /**
+     * Fetches check-run annotations (non-replyable review findings shown on the PR's diff), bounded to
+     * the first page worth of items so a chatty bot cannot flood the result.
+     */
+    private List<PullRequestActivityItem.Annotation> fetchCheckRunAnnotations(
+            String owner, String repo, JsonNode checkRun, String token) {
+        if (!checkRun.path("id").canConvertToLong()
+                || checkRun.path("output").path("annotations_count").asInt(0) <= 0) {
+            return List.of();
+        }
+        try {
+            return fetchAnnotationsPage(owner, repo, checkRun.path("id").asLong(), token);
+        } catch (Exception e) {
+            // Annotation reads can be denied per check-run owner; degrade to no annotations instead of
+            // failing the whole detail fetch.
+            logger.debug(
+                    "No GitHub check annotations available for check run {}: {}",
+                    checkRun.path("id").asText("?"),
+                    e.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<PullRequestActivityItem.Annotation> fetchAnnotationsPage(
+            String owner, String repo, long checkRunId, String token) {
+        List<PullRequestActivityItem.Annotation> annotations = new ArrayList<>();
+        int pages = 0;
+        int page = 1;
+        do {
+            JsonNode batch = parse(gitHubApiClient.listCheckRunAnnotations(
+                    owner, repo, checkRunId, PAGE_SIZE, page, "Bearer " + token));
+            if (!batch.isArray() || batch.isEmpty()) {
+                break;
+            }
+            for (JsonNode node : batch) {
+                Integer line = null;
+                JsonNode startLine = node.path("start_line");
+                JsonNode endLine = node.path("end_line");
+                if (startLine.isNumber()) {
+                    line = Integer.valueOf(startLine.asInt());
+                } else if (endLine.isNumber()) {
+                    line = Integer.valueOf(endLine.asInt());
+                }
+                annotations.add(new PullRequestActivityItem.Annotation(
+                        node.path("annotation_level").asText(null),
+                        node.path("path").asText(null),
+                        line,
+                        truncateHead(node.path("title").asText(null), MAX_ANNOTATION_TITLE_CHARS),
+                        truncateHead(node.path("message").asText(null), MAX_ANNOTATION_MESSAGE_CHARS)));
+                if (annotations.size() >= MAX_ANNOTATIONS_PER_CHECK) {
+                    return annotations;
+                }
+            }
+            page++;
+            if (batch.size() < PAGE_SIZE) {
+                break;
+            }
+            pages++;
+        } while (pages < MAX_PAGES);
+        return annotations;
+    }
+
+    /** Aggregates check runs across pages into a synthetic object with a flattened check_runs array. */
+    private JsonNode fetchCheckRunPages(java.util.function.IntFunction<ResponseEntity<String>> page) {
+        com.fasterxml.jackson.databind.node.ObjectNode wrapper = objectMapper.createObjectNode();
+        ArrayNode combined = objectMapper.createArrayNode();
+        long total = 0;
+        for (int pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber++) {
+            JsonNode parsed = parse(page.apply(pageNumber));
+            JsonNode runs = parsed.path("check_runs");
+            if (pageNumber == 1) {
+                total = parsed.path("total_count").asLong(0);
+            }
+            if (runs instanceof ArrayNode runArray) {
+                combined.addAll(runArray);
+                if (runArray.size() < PAGE_SIZE) {
+                    break;
+                }
+                if (pageNumber == MAX_PAGES) {
+                    logger.warn("GitHub check-runs exceeded {} pages; CI state may be incomplete", MAX_PAGES);
+                }
+            } else {
+                break;
+            }
+        }
+        wrapper.set("check_runs", combined);
+        wrapper.put("total_count", Math.max(total, combined.size()));
+        return wrapper;
+    }
+
+    private JsonNode fetchStatusPages(java.util.function.IntFunction<ResponseEntity<String>> page) {
+        ArrayNode combined = objectMapper.createArrayNode();
+        com.fasterxml.jackson.databind.node.ObjectNode wrapper = objectMapper.createObjectNode();
+        String state = "";
+        String sha = "";
+        long total = 0;
+        for (int pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber++) {
+            ResponseEntity<String> response = page.apply(pageNumber);
+            JsonNode parsed = parse(response);
+            JsonNode statuses = parsed.path("statuses");
+            if (pageNumber == 1) {
+                state = parsed.path("state").asText("");
+                sha = parsed.path("sha").asText("");
+                total = parsed.path("total_count").asLong(0);
+            }
+            if (statuses instanceof ArrayNode statusArray) {
+                combined.addAll(statusArray);
+                if (statusArray.size() < PAGE_SIZE) {
+                    break;
+                }
+                if (pageNumber == MAX_PAGES) {
+                    logger.warn("GitHub commit statuses exceeded {} pages; CI state may be incomplete", MAX_PAGES);
+                }
+            } else {
+                break;
+            }
+        }
+        wrapper.put("state", state);
+        wrapper.put("sha", sha);
+        wrapper.put("total_count", total);
+        wrapper.set("statuses", combined);
+        return wrapper;
+    }
+
+    private static String truncateHead(String text, int maxChars) {
+        if (text == null || text.isEmpty()) {
+            return null;
+        }
+        return text.length() <= maxChars ? text : text.substring(0, maxChars);
+    }
+
     private PullRequestSnapshot toPullRequestSnapshot(JsonNode node) {
         long number = node.path("number").asLong();
         String stateStr = node.path("state").asText("");
@@ -607,13 +1201,8 @@ public class GitHubApiService {
         String headBranch = node.path("head").path("ref").asText("");
         String baseBranch = node.path("base").path("ref").asText("");
         String headSha = node.path("head").path("sha").asText("");
-        Instant mergedAt = merged ? parseInstant(node, "merged_at") : null;
+        Instant mergedAt = merged ? PullRequestActivity.parseInstant(node, "merged_at") : null;
         return new PullRequestSnapshot(number, state, url, headBranch, baseBranch, headSha, mergedAt);
-    }
-
-    private static Instant parseInstant(JsonNode node, String field) {
-        String value = node.path(field).asText("");
-        return value.isBlank() ? null : OffsetDateTime.parse(value).toInstant();
     }
 
     private JsonNode parse(ResponseEntity<String> response) {

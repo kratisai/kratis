@@ -207,4 +207,60 @@ class GitLabRepoProviderTest {
                 .isInstanceOf(RemoteRepositoryExistsException.class)
                 .hasMessageContaining("already exists and is not empty");
     }
+
+    @Test
+    void listPullRequestActivity_delegatesToService() {
+        PullRequestActivityItem item = sampleActivityItem();
+        when(gitLabApiService.listPullRequestActivity(
+                        org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.eq(7L),
+                        org.mockito.ArgumentMatchers.eq("sha"),
+                        org.mockito.ArgumentMatchers.eq("tok"),
+                        org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.eq(false)))
+                .thenReturn(List.of(item));
+
+        assertThat(provider.listPullRequestActivity(testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", false))
+                .containsExactly(item);
+    }
+
+    @Test
+    void getPullRequestActivityItem_delegatesToService() {
+        PullRequestActivityItem item = sampleActivityItem();
+        when(gitLabApiService.getPullRequestActivityItem(
+                        org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.eq(7L),
+                        org.mockito.ArgumentMatchers.eq("sha"),
+                        org.mockito.ArgumentMatchers.eq("tok"),
+                        org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.eq("check:1"),
+                        org.mockito.ArgumentMatchers.eq(true)))
+                .thenReturn(item);
+
+        assertThat(provider.getPullRequestActivityItem(
+                        testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", "check:1", true))
+                .isSameAs(item);
+    }
+
+    private static PullRequestActivityItem sampleActivityItem() {
+        return new PullRequestActivityItem(
+                "comment:1",
+                "author",
+                java.time.Instant.parse("2026-12-08T10:00:00Z"),
+                java.time.Instant.parse("2026-12-08T09:00:00Z"),
+                null,
+                null,
+                "https://example.invalid/pr/1#discussion",
+                null,
+                null,
+                false,
+                new PullRequestActivityItem.ReplyTarget(null, null, true),
+                0,
+                4,
+                "body",
+                "body",
+                List.of(),
+                null,
+                List.of());
+    }
 }

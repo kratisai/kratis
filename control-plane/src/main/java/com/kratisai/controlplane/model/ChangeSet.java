@@ -12,12 +12,18 @@ import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.UuidGenerator;
 
 /**
  * Minimal immutable audit record of a single publish action from an execution.
+ *
+ * <p>{@code @DynamicUpdate} keeps full-column writes from clobbering concurrently claimed
+ * {@code pr_checks_state} transitions (bulk {@code UPDATE} statements bypass the persistence
+ * context).
  */
 @Entity
+@DynamicUpdate
 @Table(name = "change_sets")
 public class ChangeSet {
 
@@ -64,6 +70,13 @@ public class ChangeSet {
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
+
+    @Column(name = "ci_auto_steer_count", nullable = false)
+    private int ciAutoSteerCount = 0;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "pr_checks_state", length = 32)
+    private PrChecksState prChecksState;
 
     protected ChangeSet() {}
 
@@ -150,5 +163,13 @@ public class ChangeSet {
 
     public void setPrMergedAt(Instant prMergedAt) {
         this.prMergedAt = prMergedAt;
+    }
+
+    public PrChecksState getPrChecksState() {
+        return prChecksState;
+    }
+
+    public void setPrChecksState(PrChecksState prChecksState) {
+        this.prChecksState = prChecksState;
     }
 }

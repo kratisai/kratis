@@ -307,6 +307,14 @@ func TestShareShim_WrittenAndIncludedInAgentEnv(t *testing.T) {
 		t.Errorf("unexpected shim contents: %s", shim)
 	}
 
+	prShimBytes, err := os.ReadFile(c.prShimPath())
+	if err != nil {
+		t.Fatalf("read pr shim: %v", err)
+	}
+	if !strings.Contains(string(prShimBytes), "pr --socket") || !strings.Contains(string(prShimBytes), c.cliSocket) {
+		t.Errorf("unexpected pr shim contents: %s", string(prShimBytes))
+	}
+
 	env := c.prepareAgentEnv()
 	var pathVal, sockVal, prSockVal string
 	for _, entry := range env {
@@ -333,6 +341,9 @@ func TestShareShim_WrittenAndIncludedInAgentEnv(t *testing.T) {
 	c.closeCliServer()
 	if _, err := os.Stat(c.shareShimPath()); !os.IsNotExist(err) {
 		t.Errorf("expected share shim to be removed on closeCliServer, stat err=%v", err)
+	}
+	if _, err := os.Stat(c.prShimPath()); !os.IsNotExist(err) {
+		t.Errorf("expected pr shim to be removed on closeCliServer, stat err=%v", err)
 	}
 }
 

@@ -7,14 +7,16 @@ import com.kratisai.controlplane.api.restdto.RemoteRepositoryDto;
 import com.kratisai.controlplane.client.AzureDevOpsApiClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -213,6 +215,24 @@ public class AzureDevOpsApiService {
         return new DefaultUriBuilderFactory(stripTrailingSlash(apiBaseUrl));
     }
 
+    /** Azure DevOps signals more pages via an x-ms-continuationtoken response header. */
+    private List<JsonNode> fetchAllPages(Function<String, ResponseEntity<String>> fetch) {
+        List<JsonNode> all = new ArrayList<>();
+        String token = null;
+        int pages = 0;
+        do {
+            ResponseEntity<String> response = fetch.apply(token);
+            JsonNode values = parseBody(response).path("value");
+            values.forEach(all::add);
+            token = response.getHeaders().getFirst("x-ms-continuationtoken");
+            if (token != null && token.isBlank()) {
+                token = null;
+            }
+            pages++;
+        } while (token != null && pages < 25);
+        return all;
+    }
+
     private JsonNode parseBody(ResponseEntity<String> response) {
         try {
             if (response.getBody() == null) {
@@ -307,6 +327,9 @@ public class AzureDevOpsApiService {
             if (e.getStatusCode().value() == 404) {
                 return null;
             }
+            if (e.getStatusCode().value() == 403) {
+                throw ProviderUnavailableException.permissionDenied("Azure DevOps", "the Code (Read) permission", e);
+            }
             throw new ProviderUnavailableException("Azure DevOps getPullRequest failed: " + e.getMessage(), e);
         } catch (Exception e) {
             throw new ProviderUnavailableException("Azure DevOps getPullRequest failed: " + e.getMessage(), e);
@@ -331,12 +354,212 @@ public class AzureDevOpsApiService {
             if (e.getStatusCode().value() == 404) {
                 return Optional.empty();
             }
+            if (e.getStatusCode().value() == 403) {
+                throw ProviderUnavailableException.permissionDenied("Azure DevOps", "the Code (Read) permission", e);
+            }
             throw new ProviderUnavailableException(
                     "Azure DevOps findOpenPullRequestForHead failed: " + e.getMessage(), e);
         } catch (Exception e) {
             throw new ProviderUnavailableException(
                     "Azure DevOps findOpenPullRequestForHead failed: " + e.getMessage(), e);
         }
+    }
+
+    public List<PullRequestActivityItem> listPullRequestActivity(
+            Coordinates coords, long pullRequestId, String token, boolean checksOnly) {
+        try {
+            List<JsonNode> threadNodes = checksOnly
+                    ? List.of()
+                    : fetchAllPages(continuation -> azureDevOpsApiClient.getPullRequestThreads(
+                            baseUriFactory(coords.apiBaseUrl()),
+                            coords.project(),
+                            coords.repository(),
+                            pullRequestId,
+                            API_VERSION,
+                            continuation,
+                            basic(token)));
+            List<PullRequestActivityItem> items = new ArrayList<>();
+            for (JsonNode thread : threadNodes) {
+                JsonNode comments = thread.path("comments");
+                if (!comments.isArray() || comments.isEmpty()) {
+                    continue;
+                }
+                JsonNode context = thread.path("threadContext");
+                boolean review = context.isObject() && !context.isEmpty();
+                JsonNode first = comments.get(0);
+                String status = thread.path("status").asText("");
+                boolean resolved = "fixed".equalsIgnoreCase(status)
+                        || "wontFix".equalsIgnoreCase(status)
+                        || "closed".equalsIgnoreCase(status)
+                        || "byDesign".equalsIgnoreCase(status)
+                        || "abandoned".equalsIgnoreCase(status);
+                Integer line = context.path("rightFileStart").path("line").isNumber()
+                        ? context.path("rightFileStart").path("line").asInt()
+                        : null;
+                List<PullRequestActivityItem.Reply> replies = new ArrayList<>();
+                for (int i = 1; i < comments.size(); i++) {
+                    JsonNode comment = comments.get(i);
+                    replies.add(new PullRequestActivityItem.Reply(
+                            comment.path("author").path("displayName").asText("unknown"),
+                            PullRequestActivity.parseInstant(comment, "publishedDate"),
+                            comment.path("content").asText("")));
+                }
+                Instant created = PullRequestActivity.parseInstant(first, "publishedDate");
+                Instant updated = PullRequestActivity.parseInstant(thread, "lastUpdatedDate");
+                if (updated == null) {
+                    updated = replies.stream()
+                            .map(PullRequestActivityItem.Reply::createdAt)
+                            .filter(java.util.Objects::nonNull)
+                            .reduce(created, (a, b) -> a == null || b.isAfter(a) ? b : a);
+                }
+                String threadId = thread.path("id").asText("");
+                items.add(PullRequestActivity.item(
+                        (review ? "thread:" : "comment:") + threadId,
+                        first.path("author").path("displayName").asText("unknown"),
+                        created,
+                        updated,
+                        resolved ? PullRequestActivityItem.State.RESOLVED : null,
+                        null,
+                        null,
+                        review ? context.path("filePath").asText(null) : null,
+                        line,
+                        false,
+                        new PullRequestActivityItem.ReplyTarget(threadId, null, false),
+                        replies.size(),
+                        first.path("content").asText(""),
+                        replies,
+                        null,
+                        List.of()));
+            }
+            List<JsonNode> statusValues = fetchAllPages(continuation -> azureDevOpsApiClient.getPullRequestStatuses(
+                    baseUriFactory(coords.apiBaseUrl()),
+                    coords.project(),
+                    coords.repository(),
+                    pullRequestId,
+                    API_VERSION,
+                    continuation,
+                    basic(token)));
+            Map<String, JsonNode> latestByContext = new LinkedHashMap<>();
+            for (JsonNode node : statusValues) {
+                String contextName = node.path("context")
+                        .path("name")
+                        .asText(node.path("context").path("genre").asText("status"));
+                String contextKey = node.path("context").path("genre").asText("") + ":" + contextName;
+                JsonNode existing = latestByContext.get(contextKey);
+                if (existing == null
+                        || node.path("id").asLong(0) >= existing.path("id").asLong(0)) {
+                    latestByContext.put(contextKey, node);
+                }
+            }
+            for (JsonNode node : latestByContext.values()) {
+                String contextName = node.path("context")
+                        .path("name")
+                        .asText(node.path("context").path("genre").asText("status"));
+                String genre = node.path("context").path("genre").asText("");
+                Instant created = PullRequestActivity.firstNonNull(
+                        PullRequestActivity.parseInstant(node, "creationDate"),
+                        PullRequestActivity.parseInstant(node, "createdDate"),
+                        null);
+                items.add(PullRequestActivity.item(
+                        "status:" + genre + ":" + contextName,
+                        node.path("createdBy").path("displayName").asText(null),
+                        created,
+                        created,
+                        azureStatusState(node.path("state").asText("")),
+                        contextName,
+                        node.path("targetUrl").asText(null),
+                        null,
+                        null,
+                        false,
+                        null,
+                        0,
+                        node.path("description").asText(""),
+                        List.of(),
+                        null,
+                        List.of()));
+            }
+            return items;
+        } catch (Exception e) {
+            if (ProviderUnavailableException.isForbidden(e)) {
+                throw ProviderUnavailableException.permissionDenied("Azure DevOps", "the Code (Read) permission", e);
+            }
+            throw new ProviderUnavailableException("Azure DevOps listPullRequestActivity failed: " + e.getMessage(), e);
+        }
+    }
+
+    public PullRequestReplyResult replyToPullRequestComment(
+            Coordinates coords, String token, PostPullRequestReplyCommand command) {
+        try {
+            Map<String, Object> comment = new HashMap<>();
+            comment.put("content", command.body());
+            comment.put("commentType", 1);
+            ResponseEntity<String> response;
+            if (command.generalComment()) {
+                Map<String, Object> thread = new HashMap<>();
+                thread.put("comments", List.of(comment));
+                thread.put("status", "active");
+                response = azureDevOpsApiClient.createThread(
+                        baseUriFactory(coords.apiBaseUrl()),
+                        coords.project(),
+                        coords.repository(),
+                        command.prNumber(),
+                        API_VERSION,
+                        thread,
+                        basic(token));
+            } else {
+                long threadId = parseAzureThreadId(command);
+                response = azureDevOpsApiClient.replyToThread(
+                        baseUriFactory(coords.apiBaseUrl()),
+                        coords.project(),
+                        coords.repository(),
+                        command.prNumber(),
+                        threadId,
+                        API_VERSION,
+                        comment,
+                        basic(token));
+            }
+            if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+                throw new ProviderUnavailableException(
+                        "Azure DevOps reply failed with status: " + response.getStatusCode());
+            }
+            JsonNode root = parseBody(response);
+            JsonNode created =
+                    root.path("comments").isArray() ? root.path("comments").get(0) : root;
+            return new PullRequestReplyResult(
+                    created.path("id").asText(""), null, PullRequestActivity.parseInstant(created, "publishedDate"));
+        } catch (Exception e) {
+            if (ProviderUnavailableException.isForbidden(e)) {
+                throw ProviderUnavailableException.permissionDenied(
+                        "Azure DevOps", "the Pull Request Threads (Read & Write) permission", e);
+            }
+            throw new ProviderUnavailableException("Azure DevOps reply failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static long parseAzureThreadId(PostPullRequestReplyCommand command) {
+        String raw =
+                command.threadId() != null && !command.threadId().isBlank() ? command.threadId() : command.commentId();
+        if (raw == null || raw.isBlank()) {
+            throw new ProviderUnavailableException("Azure DevOps thread reply requires threadId or commentId");
+        }
+        String trimmed = raw.trim();
+        int colon = trimmed.indexOf(':');
+        String candidate = colon >= 0 ? trimmed.substring(0, colon) : trimmed;
+        try {
+            return Long.parseLong(candidate);
+        } catch (NumberFormatException e) {
+            throw new ProviderUnavailableException("Invalid Azure DevOps thread id: " + raw, e);
+        }
+    }
+
+    private static PullRequestActivityItem.State azureStatusState(String state) {
+        return switch (state.toLowerCase(Locale.ROOT)) {
+            case "succeeded", "succeededwithissues" -> PullRequestActivityItem.State.SUCCESS;
+            case "failed", "error" -> PullRequestActivityItem.State.FAILURE;
+            case "pending" -> PullRequestActivityItem.State.PENDING;
+            case "notapplicable", "notset" -> PullRequestActivityItem.State.SKIPPED;
+            default -> PullRequestActivityItem.State.PENDING;
+        };
     }
 
     private PullRequestSnapshot toPullRequestSnapshot(JsonNode node) {
@@ -364,13 +587,9 @@ public class AzureDevOpsApiService {
             baseBranch = baseBranch.substring("refs/heads/".length());
         }
         String headSha = node.path("lastMergeSourceCommit").path("commitId").asText("");
-        Instant mergedAt =
-                state == PullRequestSnapshot.PullRequestState.MERGED ? parseInstant(node, "closedDate") : null;
+        Instant mergedAt = state == PullRequestSnapshot.PullRequestState.MERGED
+                ? PullRequestActivity.parseInstant(node, "closedDate")
+                : null;
         return new PullRequestSnapshot(number, state, url, headBranch, baseBranch, headSha, mergedAt);
-    }
-
-    private static Instant parseInstant(JsonNode node, String field) {
-        String value = node.path(field).asText("");
-        return value.isBlank() ? null : OffsetDateTime.parse(value).toInstant();
     }
 }

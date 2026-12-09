@@ -116,6 +116,10 @@ public class SandboxExecution {
     @Column(name = "target_branch", length = 255)
     private String targetBranch;
 
+    /** Durable system steering prompt to dispatch once a resumed agent is connected. */
+    @Column(name = "pending_system_steer_prompt", columnDefinition = "TEXT")
+    private String pendingSystemSteerPrompt;
+
     @OneToMany(mappedBy = "execution", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
     @OrderBy("seq ASC")
     private List<ChangeSet> changeSets = new ArrayList<>();
@@ -271,6 +275,14 @@ public class SandboxExecution {
         this.harness = harness;
     }
 
+    public String getPendingSystemSteerPrompt() {
+        return pendingSystemSteerPrompt;
+    }
+
+    public void setPendingSystemSteerPrompt(String pendingSystemSteerPrompt) {
+        this.pendingSystemSteerPrompt = pendingSystemSteerPrompt;
+    }
+
     public String getTaskPrompt() {
         return taskPrompt;
     }
@@ -385,6 +397,16 @@ public class SandboxExecution {
 
     public ChangeSet getLatestChangeSet() {
         return changeSets.isEmpty() ? null : changeSets.getLast();
+    }
+
+    public ChangeSet getLatestPullRequestChangeSet() {
+        for (int i = changeSets.size() - 1; i >= 0; i--) {
+            ChangeSet changeSet = changeSets.get(i);
+            if (changeSet.getPrNumber() != null) {
+                return changeSet;
+            }
+        }
+        return null;
     }
 
     public void addChangeSet(ChangeSet changeSet) {

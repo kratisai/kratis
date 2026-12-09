@@ -1,0 +1,6 @@
+{
+  "type": "env_pr_activity",
+  "headSha": "abc123",
+  "checksState": "NOT_A_STATE",
+  "items": []
+}

@@ -141,4 +141,17 @@ class GitProtocolRepoProviderTest {
                 .isInstanceOf(UnsupportedOperationException.class)
                 .hasMessageContaining("do not support upstream Pull Request creation");
     }
+
+    @Test
+    void pullRequestInspectionIsUnsupported() {
+        Repository repo = new Repository("repo", "git@example.com:acme/repo.git", "main", RepositoryType.GENERIC);
+        GitAuthMaterial auth = GitAuthMaterial.ofToken("tok");
+        assertThatThrownBy(() -> provider.listPullRequestActivity(repo, auth, 1L, "sha", false))
+                .isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> provider.getPullRequestActivityItem(repo, auth, 1L, "sha", "check:1", true))
+                .isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> provider.replyToPullRequestComment(
+                        repo, auth, new PostPullRequestReplyCommand(1L, null, "c1", false, "body")))
+                .isInstanceOf(UnsupportedOperationException.class);
+    }
 }

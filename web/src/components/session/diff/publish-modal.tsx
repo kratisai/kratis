@@ -97,6 +97,7 @@ export function PublishModal({
   // The sandbox's own answer after a successful publish is the truth worth showing.
   const revalidateCapabilities = () => {
     void queryClient.invalidateQueries({ queryKey: [...capabilitiesQueryKey] })
+    void queryClient.invalidateQueries({ queryKey: ['chat-executions', chatId] })
   }
 
   // Publishing reads live git state from the sandbox; without it the control plane answers

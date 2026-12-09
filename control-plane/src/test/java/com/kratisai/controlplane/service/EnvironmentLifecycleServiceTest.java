@@ -275,6 +275,42 @@ class EnvironmentLifecycleServiceTest {
     }
 
     @Test
+    void sweepPendingCiChecksHoldSleepPastIdleTimeoutUpToCiGraceHold() {
+        ExecutionEnvironment env = sandbox(EnvironmentStatus.CONNECTED);
+        env.setLastActivityAt(Instant.now().minus(Duration.ofMinutes(21)));
+        givenEnvironments(EnvironmentStatus.CONNECTED, env);
+        when(executionLifecycleService.hasActiveCiOrReviewChecks(ENV_ID)).thenReturn(true);
+
+        lifecycleService.sweep();
+
+        verify(executionEnvironmentService, never()).sleepEnvironmentInternal(any());
+    }
+
+    @Test
+    void sweepPendingCiChecksStillSuspendAfterIdleTimeoutPlusCiGraceHold() {
+        ExecutionEnvironment env = sandbox(EnvironmentStatus.CONNECTED);
+        env.setLastActivityAt(Instant.now().minus(Duration.ofMinutes(41)));
+        givenEnvironments(EnvironmentStatus.CONNECTED, env);
+        when(executionLifecycleService.hasActiveCiOrReviewChecks(ENV_ID)).thenReturn(true);
+
+        lifecycleService.sweep();
+
+        verify(executionEnvironmentService).sleepEnvironmentInternal(env);
+    }
+
+    @Test
+    void sweepSettledCiChecksSuspendAfterNormalIdleTimeout() {
+        ExecutionEnvironment env = sandbox(EnvironmentStatus.CONNECTED);
+        env.setLastActivityAt(Instant.now().minus(Duration.ofMinutes(21)));
+        givenEnvironments(EnvironmentStatus.CONNECTED, env);
+        when(executionLifecycleService.hasActiveCiOrReviewChecks(ENV_ID)).thenReturn(false);
+
+        lifecycleService.sweep();
+
+        verify(executionEnvironmentService).sleepEnvironmentInternal(env);
+    }
+
+    @Test
     void sweep_expiresSnapshotsPastRetention() {
         ExecutionEnvironment env = sandbox(EnvironmentStatus.SLEEPING);
         when(environmentRepository.findExpiredSleeping(any())).thenReturn(List.of(env));
