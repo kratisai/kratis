@@ -55,6 +55,36 @@ const planEntrySchema = z
   })
   .passthrough()
 
+const hitlReplyTargetSchema = z
+  .object({
+    body: z.string().optional(),
+    commentId: z.string().optional(),
+    generalComment: z.boolean().optional(),
+    prNumber: z.number().int().optional(),
+    threadId: z.string().optional(),
+  })
+  .strict()
+
+const hitlQuestionOptionSchema = z
+  .object({
+    description: z.string().optional(),
+    id: z.string(),
+    kind: z.enum(['decision', 'reply', 'custom']),
+    label: z.string(),
+    reply: hitlReplyTargetSchema.optional(),
+  })
+  .strict()
+
+const hitlQuestionSchema = z
+  .object({
+    description: z.string().optional(),
+    id: z.string(),
+    options: z.array(hitlQuestionOptionSchema),
+    required: z.boolean().optional(),
+    title: z.string(),
+  })
+  .strict()
+
 const hitlSchema = z
   .object({
     commandSegments: z.array(commandSegment).optional(),
@@ -66,6 +96,7 @@ const hitlSchema = z
     optionId: z.string().optional(),
     options: z.array(permissionOption).optional(),
     parseWarning: z.string().optional(),
+    questions: z.array(hitlQuestionSchema).optional(),
     resolvedBy: hitlResolver,
     response: hitlResponse.optional(),
     state: hitlState.optional(),

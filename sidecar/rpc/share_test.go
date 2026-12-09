@@ -99,7 +99,7 @@ func TestShareCLI_PreviewSendsPreviewRequestAndPrintsURL(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := RunShareCLI([]string{
 		"preview",
-		"--socket", c.shareSocket,
+		"--socket", c.cliSocket,
 		"--port", "3000",
 		"--label", "Web app",
 		"--path", "/health",
@@ -137,7 +137,7 @@ func TestShareCLI_AttachmentInfersKindAndTypeAndPrintsURL(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := RunShareCLI([]string{
 		"attachment",
-		"--socket", c.shareSocket,
+		"--socket", c.cliSocket,
 		"--file", imgPath,
 		"--title", "Checkout — screenshot",
 		"--summary", "Rendered bubble",
@@ -168,7 +168,7 @@ func TestShareCLI_AttachmentInfersKindAndTypeAndPrintsURL(t *testing.T) {
 func TestShareCLI_MarkdownViaEnvSocket(t *testing.T) {
 	srv, frames := startShareTestServer(t, "")
 	c := startShareClient(t, srv)
-	t.Setenv(ShareSocketEnvVar, c.shareSocket)
+	t.Setenv(ShareSocketEnvVar, c.cliSocket)
 
 	mdPath := filepath.Join(t.TempDir(), "report.md")
 	if err := os.WriteFile(mdPath, []byte("# Report\n\nAll passed.\n"), 0o600); err != nil {
@@ -225,7 +225,7 @@ func TestShareCLI_RejectsOversizedUnsupportedAndMissingFile(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := RunShareCLI([]string{
 				"attachment",
-				"--socket", c.shareSocket,
+				"--socket", c.cliSocket,
 				"--file", tc.file,
 				"--title", "Test",
 			}, &stdout, &stderr)
@@ -252,7 +252,7 @@ func TestShareCLI_RejectsWithoutActiveExecution(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := RunShareCLI([]string{
 		"preview",
-		"--socket", c.shareSocket,
+		"--socket", c.cliSocket,
 		"--port", "3000",
 		"--label", "Web app",
 	}, &stdout, &stderr)
@@ -279,7 +279,7 @@ func TestShareCLI_SurfacesControlPlaneError(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := RunShareCLI([]string{
 		"attachment",
-		"--socket", c.shareSocket,
+		"--socket", c.cliSocket,
 		"--file", imgPath,
 		"--title", "Shot",
 		"--id", "../bad",
@@ -294,21 +294,21 @@ func TestShareCLI_SurfacesControlPlaneError(t *testing.T) {
 
 func TestShareShim_WrittenAndIncludedInAgentEnv(t *testing.T) {
 	c := newTestClient(t, t.TempDir())
-	c.startShareServer()
+	c.startCliServer()
 	t.Cleanup(c.Close)
 
-	c.ensureShareShim()
+	c.ensureCliShims(c.cliSocket)
 	shimBytes, err := os.ReadFile(c.shareShimPath())
 	if err != nil {
 		t.Fatalf("read shim: %v", err)
 	}
 	shim := string(shimBytes)
-	if !strings.Contains(shim, "share \"$@\" --socket") || !strings.Contains(shim, c.shareSocket) {
+	if !strings.Contains(shim, "share --socket") || !strings.Contains(shim, c.cliSocket) {
 		t.Errorf("unexpected shim contents: %s", shim)
 	}
 
-	env := c.agentEnv()
-	var pathVal, sockVal string
+	env := c.prepareAgentEnv()
+	var pathVal, sockVal, prSockVal string
 	for _, entry := range env {
 		if strings.HasPrefix(entry, "PATH=") {
 			pathVal = strings.TrimPrefix(entry, "PATH=")
@@ -316,12 +316,23 @@ func TestShareShim_WrittenAndIncludedInAgentEnv(t *testing.T) {
 		if strings.HasPrefix(entry, ShareSocketEnvVar+"=") {
 			sockVal = strings.TrimPrefix(entry, ShareSocketEnvVar+"=")
 		}
+		if strings.HasPrefix(entry, PrSocketEnvVar+"=") {
+			prSockVal = strings.TrimPrefix(entry, PrSocketEnvVar+"=")
+		}
 	}
-	if !strings.HasPrefix(pathVal, c.shareBinDir()) {
-		t.Errorf("PATH = %q, want prefix %q", pathVal, c.shareBinDir())
+	if !strings.HasPrefix(pathVal, c.cliBinDir()) {
+		t.Errorf("PATH = %q, want prefix %q", pathVal, c.cliBinDir())
 	}
-	if sockVal != c.shareSocket {
-		t.Errorf("%s = %q, want %q", ShareSocketEnvVar, sockVal, c.shareSocket)
+	if sockVal != c.cliSocket {
+		t.Errorf("%s = %q, want %q", ShareSocketEnvVar, sockVal, c.cliSocket)
+	}
+	if prSockVal != c.cliSocket {
+		t.Errorf("%s = %q, want %q", PrSocketEnvVar, prSockVal, c.cliSocket)
+	}
+
+	c.closeCliServer()
+	if _, err := os.Stat(c.shareShimPath()); !os.IsNotExist(err) {
+		t.Errorf("expected share shim to be removed on closeCliServer, stat err=%v", err)
 	}
 }
 
@@ -335,7 +346,7 @@ func TestShareCLI_SocketBeforeAndAfterSubcommand(t *testing.T) {
 		"preview",
 		"--port", "3000",
 		"--label", "Web app",
-		"--socket", c.shareSocket,
+		"--socket", c.cliSocket,
 	}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("after-subcommand exit code = %d, stderr = %s", code, stderr.String())
@@ -348,7 +359,7 @@ func TestShareCLI_SocketBeforeAndAfterSubcommand(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = RunShareCLI([]string{
-		"--socket", c.shareSocket,
+		"--socket", c.cliSocket,
 		"preview",
 		"--port", "3000",
 		"--label", "Web app",
@@ -360,7 +371,7 @@ func TestShareCLI_SocketBeforeAndAfterSubcommand(t *testing.T) {
 	// Help with trailing --socket (e.g. kratis-share --help via shim)
 	stdout.Reset()
 	stderr.Reset()
-	code = RunShareCLI([]string{"--help", "--socket", c.shareSocket}, &stdout, &stderr)
+	code = RunShareCLI([]string{"--help", "--socket", c.cliSocket}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("help exit code = %d, stderr = %s", code, stderr.String())
 	}
@@ -368,7 +379,7 @@ func TestShareCLI_SocketBeforeAndAfterSubcommand(t *testing.T) {
 	// No subcommand with trailing --socket (e.g. kratis-share via shim)
 	stdout.Reset()
 	stderr.Reset()
-	code = RunShareCLI([]string{"--socket", c.shareSocket}, &stdout, &stderr)
+	code = RunShareCLI([]string{"--socket", c.cliSocket}, &stdout, &stderr)
 	if code != 2 {
 		t.Fatalf("missing-subcommand exit code = %d, want 2", code)
 	}

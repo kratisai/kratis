@@ -1,5 +1,7 @@
 package com.kratisai.controlplane.api.wsdto;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -19,6 +21,6 @@ public record HitlResolution(
         Objects.requireNonNull(kind, "kind is required");
         Objects.requireNonNull(response, "response is required");
         Objects.requireNonNull(resolvedBy, "resolvedBy is required");
-        content = content != null ? Map.copyOf(content) : null;
+        content = content != null ? Collections.unmodifiableMap(new LinkedHashMap<>(content)) : null;
     }
 }

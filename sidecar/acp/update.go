@@ -62,6 +62,11 @@ func (h *Handler) gateSuggestionLocked(info *ToolCallInfo, u ToolCallUpdateMsg, 
 		return false
 	}
 	if info.SuggestionDelivered {
+		if info.Status == ActivityCompleted || info.Status == ActivityFailed {
+			h.debugf("[ACP][TERM] toolCallId=%q suppressed status regression %s → %s (terminal is absorbing)",
+				u.ToolCallID, info.Status, newStatus)
+			return true
+		}
 		info.Status = newStatus
 		if terminal {
 			h.relayToolCallOutputLocked(info, u, newStatus)
@@ -85,6 +90,55 @@ func (h *Handler) gateSuggestionLocked(info *ToolCallInfo, u ToolCallUpdateMsg, 
 		ActionID: info.ToolCallID,
 		Message:  sug.Question,
 		Form:     suggestionFormSchema(sug),
+	})
+	return true
+}
+
+// gateQuestionLocked translates a question-shaped kind-other tool call (Kilo's
+// `question`) into a HITL question instead of a command activity, and reports
+// whether the normal tool-call path must be skipped. The shell row is deferred
+// while no signature has arrived (Kilo announces the call with an empty
+// rawInput and carries the payload on the in_progress update) and is
+// suppressed entirely once delivered, so the question row is the single
+// record; the harness's own terminal output still reaches the terminal relay.
+// Suspect calls that never grow a signature fall back to the plain relay at a
+// terminal status so no data is lost. The SuggestionDelivered latch is shared
+// with the suggestion gate: both translations are one-shot per tool call.
+func (h *Handler) gateQuestionLocked(info *ToolCallInfo, u ToolCallUpdateMsg, newStatus ActivityStatus) bool {
+	terminal := newStatus == ActivityCompleted || newStatus == ActivityFailed
+	if !isQuestionToolSuspect(info.Kind, info.Title) {
+		return false
+	}
+	if info.SuggestionDelivered {
+		if info.Status == ActivityCompleted || info.Status == ActivityFailed {
+			h.debugf("[ACP][TERM] toolCallId=%q suppressed status regression %s → %s (terminal is absorbing)",
+				u.ToolCallID, info.Status, newStatus)
+			return true
+		}
+		info.Status = newStatus
+		if terminal {
+			h.relayToolCallOutputLocked(info, u, newStatus)
+		}
+		return true
+	}
+	entries := parseQuestionTool(info.RawInputMap)
+	if entries == nil {
+		if terminal {
+			return false
+		}
+		info.Status = newStatus
+		return true
+	}
+	info.SuggestionDelivered = true
+	info.Status = newStatus
+	h.debugf("[ACP][QUESTION] toolCallId=%q translated to env.hitl_activity question (questions=%d)",
+		info.ToolCallID, len(entries))
+	h.sink.SendOutput("[Question] "+questionMessage(entries), "stdout")
+	h.sink.DeliverQuestion(QuestionRequest{
+		ActionID:  info.ToolCallID,
+		Message:   questionMessage(entries),
+		Form:      questionFormSchema(),
+		Questions: questionEntries(entries),
 	})
 	return true
 }
@@ -138,6 +192,9 @@ func (h *Handler) handleToolCallUpdate(u ToolCallUpdateMsg, _ map[string]any) {
 	}
 
 	if h.gateSuggestionLocked(info, u, newStatus) {
+		return
+	}
+	if h.gateQuestionLocked(info, u, newStatus) {
 		return
 	}
 

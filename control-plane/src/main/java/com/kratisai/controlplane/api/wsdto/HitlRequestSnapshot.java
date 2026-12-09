@@ -18,6 +18,7 @@ public record HitlRequestSnapshot(
         List<PermissionOption> options,
         ActivityDiff diff,
         Map<String, Object> form,
+        List<HitlQuestion> questions,
         List<ActivityLocation> locations) {
 
     public HitlRequestSnapshot {
@@ -28,6 +29,7 @@ public record HitlRequestSnapshot(
         commandSegments = commandSegments != null ? List.copyOf(commandSegments) : null;
         options = options != null ? List.copyOf(options) : null;
         form = form != null ? Map.copyOf(form) : null;
+        questions = questions != null ? List.copyOf(questions) : null;
         locations = locations != null ? List.copyOf(locations) : null;
     }
 }

@@ -153,7 +153,8 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
             @JsonProperty("options") List<PermissionOption> options,
             @JsonProperty("diff") ActivityDiff diff,
             @JsonProperty("locations") List<ActivityLocation> locations,
-            @JsonProperty("form") Map<String, Object> form)
+            @JsonProperty("form") Map<String, Object> form,
+            @JsonProperty("questions") List<HitlQuestion> questions)
             implements InboundRequestPayload {
         public static final String METHOD = "env.hitl_activity";
 
@@ -162,43 +163,12 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
             return METHOD;
         }
 
-        public HitlActivity(
-                String actionId,
-                String message,
-                HitlKind kind,
-                String executionId,
-                String command,
-                String title,
-                String toolKind,
-                List<PermissionOption> options,
-                ActivityDiff diff,
-                Map<String, Object> form) {
-            this(actionId, message, kind, executionId, command, title, toolKind, options, diff, null, form);
-        }
-
-        public HitlActivity(
-                String actionId,
-                String message,
-                HitlKind kind,
-                String executionId,
-                String command,
-                String title,
-                String toolKind,
-                List<PermissionOption> options,
-                ActivityDiff diff,
-                List<ActivityLocation> locations,
-                Map<String, Object> form) {
-            this.actionId = Objects.requireNonNull(actionId, "actionId is required");
-            this.message = Objects.requireNonNull(message, "message is required");
-            this.kind = Objects.requireNonNull(kind, "kind is required");
-            this.executionId = Objects.requireNonNull(executionId, "executionId is required");
-            this.command = command;
-            this.title = title;
-            this.toolKind = toolKind;
-            this.options = options;
-            this.diff = diff;
-            this.locations = locations;
-            this.form = form;
+        public HitlActivity {
+            Objects.requireNonNull(actionId, "actionId is required");
+            Objects.requireNonNull(message, "message is required");
+            Objects.requireNonNull(kind, "kind is required");
+            Objects.requireNonNull(executionId, "executionId is required");
+            questions = questions != null ? List.copyOf(questions) : null;
         }
     }
 

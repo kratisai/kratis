@@ -6,12 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 const (
@@ -19,12 +16,6 @@ const (
 	// envelope adds overhead, so 6 MB decodes to ~8 MB base64, which stays comfortably under the
 	// 12 MB outbound frame limit (and the control plane's inbound limit).
 	maxAttachmentBytes = 6 * 1024 * 1024
-
-	shareSocketTimeout = 30 * time.Second
-
-	// ShareSocketEnvVar is set in the agent environment as a fallback when kratis-share is invoked
-	// without --socket.
-	ShareSocketEnvVar = "KRATIS_SHARE_SOCKET"
 )
 
 // ShareRequest is the newline-delimited JSON request sent by kratis-share to the sidecar socket.
@@ -42,7 +33,7 @@ type ShareRequest struct {
 	Description  string `json:"description,omitempty"`
 }
 
-// ShareResponse is the newline-delimited JSON response returned by the sidecar socket.
+// ShareResponse is the response returned for share commands.
 type ShareResponse struct {
 	OK           bool   `json:"ok"`
 	URL          string `json:"url,omitempty"`
@@ -50,171 +41,14 @@ type ShareResponse struct {
 	Error        string `json:"error,omitempty"`
 }
 
-func (c *Client) startShareServer() {
-	if c == nil {
-		return
-	}
-	dir, err := os.MkdirTemp("", "kratis-share-*")
-	if err != nil {
-		log.Printf("[SHARE] failed to create socket directory: %v", err)
-		return
-	}
-	socketPath := filepath.Join(dir, "share.sock")
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		log.Printf("[SHARE] failed to listen on %s: %v", socketPath, err)
-		return
-	}
-	_ = os.Chmod(socketPath, 0o600)
-
-	c.mu.Lock()
-	c.shareSocket = socketPath
-	c.shareListener = listener
-	c.shareSockDir = dir
-	c.mu.Unlock()
-
-	go func() {
-		for {
-			conn, err := listener.AcceptUnix()
-			if err != nil {
-				return
-			}
-			go c.handleShareConnection(conn)
-		}
-	}()
-}
-
-func (c *Client) closeShareServer() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	listener := c.shareListener
-	dir := c.shareSockDir
-	c.shareListener = nil
-	c.shareSocket = ""
-	c.shareSockDir = ""
-	c.mu.Unlock()
-
-	if listener != nil {
-		_ = listener.Close()
-	}
-	if dir != "" {
-		_ = os.RemoveAll(dir)
-	}
-}
-
-// shareBinDir returns the state-root bin directory prepended to the agent PATH.
-func (c *Client) shareBinDir() string {
-	return c.statePath("bin")
-}
-
-// shareShimPath returns the generated kratis-share executable shim path.
-func (c *Client) shareShimPath() string {
-	return filepath.Join(c.shareBinDir(), "kratis-share")
-}
-
-// ensureShareShim writes the kratis-share wrapper script pointing at this connector binary and
-// its process-private Unix socket.
-func (c *Client) ensureShareShim() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	socketPath := c.shareSocket
-	c.mu.Unlock()
-	if socketPath == "" {
-		return
-	}
-	exe, err := os.Executable()
-	if err != nil || exe == "" {
-		exe = "kratis-connector"
-	}
-	binDir := c.shareBinDir()
-	if err := os.MkdirAll(binDir, 0o750); err != nil {
-		log.Printf("[SHARE] failed to create bin dir %s: %v", binDir, err)
-		return
-	}
-	shim := fmt.Sprintf("#!/bin/sh\nexec %s share \"$@\" --socket %s\n",
-		shellSingleQuote(exe), shellSingleQuote(socketPath))
-	// 0700: owner-executable shim; owner-only keeps the private socket path restricted.
-	if err := os.WriteFile(c.shareShimPath(), []byte(shim), 0o700); err != nil { //nolint:gosec // G306: executable CLI shim
-		log.Printf("[SHARE] failed to write shim %s: %v", c.shareShimPath(), err)
-	}
-}
-
-// agentEnv returns the environment for the ACP agent and its terminals with the kratis-share
-// shim directory prepended to PATH and KRATIS_SHARE_SOCKET set.
-func (c *Client) agentEnv() []string {
-	env := os.Environ()
-	binDir := c.shareBinDir()
-	c.mu.Lock()
-	socketPath := c.shareSocket
-	c.mu.Unlock()
-
-	out := make([]string, 0, len(env)+2)
-	sawPath := false
-	for _, entry := range env {
-		switch {
-		case strings.HasPrefix(entry, "PATH="):
-			current := strings.TrimPrefix(entry, "PATH=")
-			if current == "" {
-				out = append(out, "PATH="+binDir)
-			} else {
-				out = append(out, "PATH="+binDir+string(os.PathListSeparator)+current)
-			}
-			sawPath = true
-		case socketPath != "" && strings.HasPrefix(entry, ShareSocketEnvVar+"="):
-			// Replaced below so only one value exists.
-		default:
-			out = append(out, entry)
-		}
-	}
-	if !sawPath {
-		out = append(out, "PATH="+binDir)
-	}
-	if socketPath != "" {
-		out = append(out, ShareSocketEnvVar+"="+socketPath)
-	}
-	return out
-}
-
-func shellSingleQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
-}
-
-func (c *Client) handleShareConnection(conn *net.UnixConn) {
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(shareSocketTimeout))
-
-	var req ShareRequest
-	if err := json.NewDecoder(conn).Decode(&req); err != nil {
-		c.writeShareResponse(conn, ShareResponse{OK: false, Error: "invalid share request: " + err.Error()})
-		return
-	}
-
-	var resp ShareResponse
+func (c *Client) handleShareRequest(req ShareRequest) ShareResponse {
 	switch req.Type {
 	case "attachment":
-		resp = c.handleShareAttachment(req)
+		return c.handleShareAttachment(req)
 	case "preview":
-		resp = c.handleSharePreview(req)
+		return c.handleSharePreview(req)
 	default:
-		resp = ShareResponse{OK: false, Error: fmt.Sprintf("unknown share request type %q", req.Type)}
-	}
-
-	if resp.OK {
-		log.Printf("[SHARE] %s shared: %s", req.Type, resp.URL)
-	} else {
-		log.Printf("[SHARE] %s failed: %s", req.Type, resp.Error)
-	}
-	c.writeShareResponse(conn, resp)
-}
-
-func (c *Client) writeShareResponse(conn *net.UnixConn, resp ShareResponse) {
-	if err := json.NewEncoder(conn).Encode(resp); err != nil {
-		log.Printf("[SHARE] failed to write response: %v", err)
+		return ShareResponse{OK: false, Error: fmt.Sprintf("unknown share request type %q", req.Type)}
 	}
 }
 
@@ -396,7 +230,7 @@ func (c *Client) currentExecutionIDString() string {
 // RunShareCLI executes the kratis-share CLI subcommands ("attachment" or "preview") and returns
 // the process exit code.
 func RunShareCLI(args []string, stdout, stderr io.Writer) int {
-	subcmd, rest, fallbackSocket := splitShareSubcommand(args)
+	subcmd, rest, fallbackSocket := splitCliSubcommand(args)
 	if subcmd == "" || subcmd == "-h" || subcmd == "--help" || subcmd == "help" {
 		printShareUsage(stderr)
 		if subcmd == "" {
@@ -419,27 +253,6 @@ func RunShareCLI(args []string, stdout, stderr io.Writer) int {
 		printShareUsage(stderr)
 		return 2
 	}
-}
-
-// splitShareSubcommand extracts a leading --socket flag (if placed before the subcommand) so
-// callers work regardless of whether --socket precedes or follows the subcommand.
-func splitShareSubcommand(args []string) (subcmd string, rest []string, socketPath string) {
-	i := 0
-	for i < len(args) {
-		arg := args[i]
-		if arg == "--socket" && i+1 < len(args) {
-			socketPath = args[i+1]
-			i += 2
-			continue
-		}
-		if strings.HasPrefix(arg, "--socket=") {
-			socketPath = strings.TrimPrefix(arg, "--socket=")
-			i++
-			continue
-		}
-		return arg, args[i+1:], socketPath
-	}
-	return "", nil, socketPath
 }
 
 func printShareUsage(w io.Writer) {
@@ -500,21 +313,24 @@ func runShareAttachmentCLI(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	socketPath := resolveShareSocket(*socketFlag)
+	socketPath := resolveCliSocket(*socketFlag, ShareSocketEnvVar)
 	if socketPath == "" {
-		_, _ = fmt.Fprintf(stderr, "kratis-share attachment: sidecar socket not configured (%s is empty)\n", ShareSocketEnvVar)
+		printSocketMissingError(stderr, "kratis-share attachment", ShareSocketEnvVar)
 		return 1
 	}
 
-	resp, err := sendShareSocketRequest(socketPath, ShareRequest{
-		Type:         "attachment",
-		File:         absFile,
-		Kind:         string(kind),
-		Title:        *titleFlag,
-		ContentType:  contentType,
-		AttachmentID: *idFlag,
-		Summary:      *summaryFlag,
-	})
+	resp, err := sendCliSocketRequest(socketPath, CliSocketRequest{
+		Domain: "share",
+		Share: &ShareRequest{
+			Type:         "attachment",
+			File:         absFile,
+			Kind:         string(kind),
+			Title:        *titleFlag,
+			ContentType:  contentType,
+			AttachmentID: *idFlag,
+			Summary:      *summaryFlag,
+		},
+	}, cliSocketTimeout)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "kratis-share attachment: %v\n", err)
 		return 1
@@ -548,19 +364,22 @@ func runSharePreviewCLI(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	socketPath := resolveShareSocket(*socketFlag)
+	socketPath := resolveCliSocket(*socketFlag, ShareSocketEnvVar)
 	if socketPath == "" {
-		_, _ = fmt.Fprintf(stderr, "kratis-share preview: sidecar socket not configured (%s is empty)\n", ShareSocketEnvVar)
+		printSocketMissingError(stderr, "kratis-share preview", ShareSocketEnvVar)
 		return 1
 	}
 
-	resp, err := sendShareSocketRequest(socketPath, ShareRequest{
-		Type:        "preview",
-		Port:        *portFlag,
-		Label:       *labelFlag,
-		Path:        *pathFlag,
-		Description: *descFlag,
-	})
+	resp, err := sendCliSocketRequest(socketPath, CliSocketRequest{
+		Domain: "share",
+		Share: &ShareRequest{
+			Type:        "preview",
+			Port:        *portFlag,
+			Label:       *labelFlag,
+			Path:        *pathFlag,
+			Description: *descFlag,
+		},
+	}, cliSocketTimeout)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "kratis-share preview: %v\n", err)
 		return 1
@@ -571,29 +390,4 @@ func runSharePreviewCLI(args []string, stdout, stderr io.Writer) int {
 	}
 	_, _ = fmt.Fprintln(stdout, resp.URL)
 	return 0
-}
-
-func resolveShareSocket(flagVal string) string {
-	if trimmed := strings.TrimSpace(flagVal); trimmed != "" {
-		return trimmed
-	}
-	return strings.TrimSpace(os.Getenv(ShareSocketEnvVar))
-}
-
-func sendShareSocketRequest(socketPath string, req ShareRequest) (*ShareResponse, error) {
-	conn, err := net.DialTimeout("unix", socketPath, 5*time.Second)
-	if err != nil {
-		return nil, fmt.Errorf("failed to connect to sidecar socket %s: %w", socketPath, err)
-	}
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(shareSocketTimeout))
-
-	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		return nil, fmt.Errorf("failed to send share request: %w", err)
-	}
-	var resp ShareResponse
-	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
-		return nil, fmt.Errorf("failed to read share response: %w", err)
-	}
-	return &resp, nil
 }

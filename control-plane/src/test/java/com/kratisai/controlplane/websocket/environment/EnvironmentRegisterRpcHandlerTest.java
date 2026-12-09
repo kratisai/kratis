@@ -462,6 +462,7 @@ class EnvironmentRegisterRpcHandlerTest {
                 null,
                 null,
                 null,
+                null,
                 HitlResponse.CANCELLED,
                 null,
                 null,

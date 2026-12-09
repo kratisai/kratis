@@ -339,6 +339,7 @@ class ExecutionActivityPersistenceServiceTest {
                 null,
                 null,
                 null,
+                null,
                 HitlResponse.APPROVED,
                 "allow",
                 null,
@@ -671,6 +672,7 @@ class ExecutionActivityPersistenceServiceTest {
                 null,
                 null,
                 null,
+                null,
                 HitlResponse.APPROVED,
                 "allow",
                 null,
@@ -702,6 +704,7 @@ class ExecutionActivityPersistenceServiceTest {
                 "Approve",
                 "execute",
                 List.of(),
+                null,
                 null,
                 null,
                 null);
@@ -812,6 +815,7 @@ class ExecutionActivityPersistenceServiceTest {
                         null,
                         null,
                         null,
+                        null,
                         null)));
 
         assertThat(existing.getStatus()).isEqualTo(ActivityStatus.PENDING);
@@ -840,6 +844,7 @@ class ExecutionActivityPersistenceServiceTest {
                         null,
                         "Remove",
                         "execute",
+                        null,
                         null,
                         null,
                         null,
@@ -873,6 +878,7 @@ class ExecutionActivityPersistenceServiceTest {
                         null,
                         null,
                         null,
+                        null,
                         List.of(new ActivityLocation("/kratis/workspace/foo.txt", null)))));
 
         SandboxExecutionActivity saved = capturedSave();
@@ -898,6 +904,7 @@ class ExecutionActivityPersistenceServiceTest {
                         null,
                         "Write",
                         "edit",
+                        null,
                         null,
                         null,
                         null,
@@ -929,6 +936,7 @@ class ExecutionActivityPersistenceServiceTest {
                         null,
                         null,
                         Map.of("type", "object"),
+                        null,
                         null)));
 
         SandboxExecutionActivity saved = capturedSave();
@@ -1051,6 +1059,7 @@ class ExecutionActivityPersistenceServiceTest {
                 null,
                 null,
                 null,
+                null,
                 null);
     }
 
@@ -1099,6 +1108,7 @@ class ExecutionActivityPersistenceServiceTest {
                         null,
                         null,
                         Map.of("type", "object"),
+                        null,
                         null)));
 
         SandboxExecutionActivityEvent event = publishedActivity();
@@ -1499,6 +1509,7 @@ class ExecutionActivityPersistenceServiceTest {
                 "Confirm command",
                 "execute",
                 List.of(new PermissionOption("accept", "Yes", ApprovalOptionKind.ALLOW_ONCE)),
+                null,
                 null,
                 null,
                 null);

@@ -29,7 +29,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class PendingHitlTimeoutService {
 
     private static final Logger logger = LoggerFactory.getLogger(PendingHitlTimeoutService.class);
-    private static final Duration TIMEOUT = Duration.ofMinutes(30);
+    public static final Duration TIMEOUT = Duration.ofMinutes(30);
 
     private final SandboxExecutionActivityRepository activityRepository;
     private final SandboxExecutionRepository executionRepository;
@@ -54,11 +54,12 @@ public class PendingHitlTimeoutService {
     @Transactional
     public void cleanupExpiredHitl() {
         Instant cutoff = Instant.now().minus(TIMEOUT);
+        releaseStaleResolutionClaims(cutoff);
         List<SandboxExecutionActivity> expired =
-                activityRepository.findByStatusAndCreatedAtBefore(ActivityStatus.PENDING, cutoff);
+                activityRepository.findByStatusAndUpdatedAtBefore(ActivityStatus.PENDING, cutoff);
 
         for (SandboxExecutionActivity activity : expired) {
-            ActivityDetail detail = activityPersistenceService.detailOf(activity);
+            ActivityDetail detail = activityPersistenceService.detailOrNull(activity);
             if (detail == null || detail.hitl() == null || detail.hitl().state() != HitlState.AWAITING_HUMAN) {
                 continue;
             }
@@ -95,18 +96,60 @@ public class PendingHitlTimeoutService {
                             null,
                             HitlResolver.timeout())));
 
-            String prompt = timeoutPrompt(kind, message);
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    try {
-                        sandboxExecutionService.dispatchSystemSteering(executionId, prompt);
-                    } catch (Exception e) {
-                        logger.warn("Failed to dispatch timeout steering for execution {}", executionId, e);
+            if (shouldSteerOnTimeout(detail.hitl())) {
+                String prompt = timeoutPrompt(kind, message);
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        try {
+                            sandboxExecutionService.dispatchSystemSteering(executionId, prompt);
+                        } catch (Exception e) {
+                            logger.warn("Failed to dispatch timeout steering for execution {}", executionId, e);
+                        }
                     }
-                }
-            });
+                });
+            }
         }
+    }
+
+    /**
+     * Releases resolution claims abandoned by a crashed or failed resolve. Only structured-question
+     * activities awaiting a human are claimed this way, so an IN_PROGRESS question whose
+     * {@code updated_at} is older than the timeout can safely return to PENDING for retry.
+     */
+    private void releaseStaleResolutionClaims(Instant cutoff) {
+        for (SandboxExecutionActivity activity :
+                activityRepository.findByStatusAndUpdatedAtBefore(ActivityStatus.IN_PROGRESS, cutoff)) {
+            ActivityDetail detail = activityPersistenceService.detailOrNull(activity);
+            if (detail == null
+                    || detail.hitl() == null
+                    || detail.hitl().kind() != HitlKind.QUESTION
+                    || detail.hitl().state() != HitlState.AWAITING_HUMAN) {
+                continue;
+            }
+            int released = activityRepository.releaseStaleClaim(
+                    activity.getId(), ActivityStatus.IN_PROGRESS, ActivityStatus.PENDING, Instant.now(), cutoff);
+            if (released == 1) {
+                logger.warn(
+                        "Released stale HITL resolution claim for execution {} (actionId='{}')",
+                        activity.getExecutionId(),
+                        activity.getActionId());
+            }
+        }
+    }
+
+    private static boolean shouldSteerOnTimeout(ActivityHitl hitl) {
+        if (hitl.kind() != HitlKind.QUESTION) {
+            return true;
+        }
+        boolean isSuggestion =
+                hitl.form() != null && Boolean.TRUE.equals(hitl.form().get("x-kratis-suggestion"));
+        if (isSuggestion) {
+            return true;
+        }
+        // In-band structured questions unblock synchronously via env.hitl_resolved(CANCELLED);
+        // out-of-band steering would race session/cancel on the active turn.
+        return hitl.questions() == null || hitl.questions().isEmpty();
     }
 
     static String timeoutPrompt(HitlKind kind, String message) {

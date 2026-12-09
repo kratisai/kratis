@@ -3,6 +3,7 @@ package com.kratisai.controlplane.repository;
 import com.kratisai.controlplane.api.wsdto.ActivityStatus;
 import com.kratisai.controlplane.api.wsdto.ActivityType;
 import com.kratisai.controlplane.model.SandboxExecutionActivity;
+import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
@@ -10,6 +11,8 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -32,6 +35,31 @@ public interface SandboxExecutionActivityRepository extends JpaRepository<Sandbo
     List<SandboxExecutionActivity> findPreviewsByEnvironment(
             @Param("environmentId") UUID environmentId, @Param("activityType") ActivityType activityType);
 
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update SandboxExecutionActivity a set a.status = :next, a.updatedAt = :now"
+            + " where a.executionId = :executionId and a.actionId = :actionId and a.status = :expected")
+    int transitionStatus(
+            @Param("executionId") UUID executionId,
+            @Param("actionId") String actionId,
+            @Param("expected") ActivityStatus expected,
+            @Param("next") ActivityStatus next,
+            @Param("now") Instant now);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update SandboxExecutionActivity a set a.status = :next, a.updatedAt = :now"
+            + " where a.id = :id and a.status = :expected and a.updatedAt < :cutoff")
+    int releaseStaleClaim(
+            @Param("id") UUID id,
+            @Param("expected") ActivityStatus expected,
+            @Param("next") ActivityStatus next,
+            @Param("now") Instant now,
+            @Param("cutoff") Instant cutoff);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from SandboxExecutionActivity a where a.executionId = :executionId and a.actionId = :actionId")
+    Optional<SandboxExecutionActivity> findByExecutionIdAndActionIdForUpdate(
+            @Param("executionId") UUID executionId, @Param("actionId") String actionId);
+
     Optional<SandboxExecutionActivity> findFirstByExecutionIdAndActionIdOrderBySequenceDesc(
             UUID executionId, String actionId);
 
@@ -46,7 +74,7 @@ public interface SandboxExecutionActivityRepository extends JpaRepository<Sandbo
 
     List<SandboxExecutionActivity> findByExecutionIdAndStatus(UUID executionId, ActivityStatus status);
 
-    List<SandboxExecutionActivity> findByStatusAndCreatedAtBefore(ActivityStatus status, Instant cutoff);
+    List<SandboxExecutionActivity> findByStatusAndUpdatedAtBefore(ActivityStatus status, Instant cutoff);
 
     @Query("SELECT a FROM SandboxExecutionActivity a JOIN SandboxExecution e ON a.executionId = e.id"
             + " WHERE e.environment.id = :environmentId AND a.status = :status")

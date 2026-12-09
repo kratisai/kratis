@@ -1,0 +1,42 @@
+{
+  "jsonrpc": "2.0",
+  "method": "env.hitl_activity",
+  "params": {
+    "actionId": "el-02",
+    "message": "How should we handle the PR review comments?",
+    "kind": "question",
+    "executionId": "123e4567-e89b-12d3-a456-426614174000",
+    "questions": [
+      {
+        "id": "null_check",
+        "title": "Add null check in FooService?",
+        "description": "Reviewer requested validation on input.",
+        "required": true,
+        "options": [
+          {
+            "id": "guard",
+            "label": "Add Objects.requireNonNull",
+            "description": "Fail fast at boundary",
+            "kind": "decision"
+          },
+          {
+            "id": "reply_intentional",
+            "label": "Reply explaining non-null contract",
+            "kind": "reply",
+            "reply": {
+              "prNumber": 42,
+              "threadId": "9001",
+              "body": "Callers guarantee non-null; documented on the interface."
+            }
+          },
+          {
+            "id": "custom",
+            "label": "Other (type your own answer)",
+            "kind": "custom"
+          }
+        ]
+      }
+    ]
+  },
+  "id": 44
+}
