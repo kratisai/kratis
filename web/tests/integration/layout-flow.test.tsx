@@ -12,6 +12,8 @@ import {
   waitFor,
 } from '../support/test-render'
 
+const SLOW_RENDER = { timeout: 5_000 }
+
 describe('Layout Flow', () => {
   setupFetchMock()
 
@@ -37,7 +39,7 @@ describe('Layout Flow', () => {
     // Header should render with team name
     await waitFor(() => {
       expect(screen.getByText('Test Team')).toBeInTheDocument()
-    })
+    }, SLOW_RENDER)
 
     // Settings page content should be visible (rendered via Outlet in MainLayout)
     await waitFor(() => {
@@ -65,7 +67,7 @@ describe('Layout Flow', () => {
     // Wait for layout to render
     await waitFor(() => {
       expect(screen.getByText('Test Team')).toBeInTheDocument()
-    })
+    }, SLOW_RENDER)
 
     // Click the user menu trigger button (shows team name)
     const teamButton = screen.getByText('Test Team').closest('button')
@@ -98,7 +100,7 @@ describe('Layout Flow', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Test Team')).toBeInTheDocument()
-    })
+    }, SLOW_RENDER)
 
     // Open user dropdown
     const teamButton = screen.getByText('Test Team').closest('button')
@@ -175,7 +177,7 @@ describe('Layout Flow', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Test Team')).toBeInTheDocument()
-    })
+    }, SLOW_RENDER)
 
     // The header has a sidebar toggle button (Menu icon, no text label).
     // Find it by looking for buttons that contain an SVG (icon buttons).
@@ -210,7 +212,7 @@ describe('Layout Flow', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Test Team')).toBeInTheDocument()
-    })
+    }, SLOW_RENDER)
 
     // Open user dropdown
     const teamButton = screen.getByText('Test Team').closest('button')

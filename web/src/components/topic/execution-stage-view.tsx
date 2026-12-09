@@ -29,7 +29,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useResumeEnvironment } from '@/hooks/use-environments'
 import { useChatExecutions, useHaltExecution } from '@/hooks/use-executions'
-import { useIsMobile } from '@/hooks/use-is-mobile'
+import { useIsBelowXl, useIsMobile } from '@/hooks/use-is-mobile'
 import { downloadActivityLog } from '@/lib/activity-log-export'
 import { downloadPatchFile } from '@/lib/publish-api'
 import { useActivityStore } from '@/store/activity-store'
@@ -53,6 +53,7 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
   const [isAutoHidden, setIsAutoHidden] = useState(false)
   const lastScrollTopRef = useRef(0)
   const isMobile = useIsMobile()
+  const isBelowXl = useIsBelowXl()
 
   const diffViewMode = useDiffReviewStore((state) => state.diffViewMode)
   const { data: executions = [] } = useChatExecutions(chatId)
@@ -271,7 +272,7 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
           /* Changes is active */
           <div className="flex min-h-0 min-w-0 flex-1 overflow-visible md:overflow-hidden">
             {/* If Unified diff mode on widescreen, show 50% Activity Log on the left */}
-            {diffViewMode === 'unified' && (
+            {diffViewMode === 'unified' && !isBelowXl && (
               <div
                 className="border-border/60 hidden min-w-0 flex-1 [scroll-padding-bottom:5rem] flex-col overflow-auto border-r pb-20 xl:flex xl:max-w-[50%]"
                 onScroll={handleScroll}
