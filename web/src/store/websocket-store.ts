@@ -39,6 +39,7 @@ const HEARTBEAT_INTERVAL_MS = 5 * 60_000
 const PONG_TIMEOUT_MS = 30_000
 const MAX_RECONNECT_DELAY_MS = 30_000
 const MAX_SUBSCRIPTION_RETRIES = 3
+const ACTIVITY_BATCH_FLUSH_MS = 70
 
 // Subscriptions are declarative: their wire frames are (re)issued from store state by
 // resubscribe() once the server confirms the session. They must never be queued in send().
@@ -115,6 +116,9 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
   const messageQueue: { method: string; params: Record<string, unknown> }[] = []
   const inboundBuffer: JsonRpcResponse[] = []
   let flushTimer: null | number = null
+  const pendingActivityResults: ExecutionActivityResult[] = []
+  let activityFlushTimer: null | ReturnType<typeof setTimeout> = null
+  let reauthenticatingInPlace = false
   const pendingSubscriptionIds = new Set<number>()
   let subscriptionRetries = 0
   let subscriptionRetryTimer: null | ReturnType<typeof setTimeout> = null
@@ -172,10 +176,44 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
     }
   }
 
+  function clearActivityFlushTimer() {
+    if (activityFlushTimer !== null) {
+      clearTimeout(activityFlushTimer)
+      activityFlushTimer = null
+    }
+  }
+
+  function flushActivityResults() {
+    if (pendingActivityResults.length === 0) {
+      clearActivityFlushTimer()
+      return
+    }
+    const batch = pendingActivityResults.splice(0, pendingActivityResults.length)
+    clearActivityFlushTimer()
+    useActivityStore.getState().handleActivityEvents(batch)
+  }
+
+  function enqueueActivityResult(result: ExecutionActivityResult) {
+    pendingActivityResults.push(result)
+    // Human-in-the-loop frames must appear without waiting for the batch window, including
+    // resolution frames so a stale prompt never lingers after it was answered elsewhere.
+    if (result.detail?.hitl) {
+      flushActivityResults()
+      return
+    }
+    if (activityFlushTimer === null) {
+      activityFlushTimer = setTimeout(flushActivityResults, ACTIVITY_BATCH_FLUSH_MS)
+    }
+  }
+
   function flushInbound() {
     flushTimer = null
     const batch = inboundBuffer.splice(0, inboundBuffer.length)
     for (const response of batch) {
+      // Preserve ordering relative to activity frames while still coalescing them.
+      if (response.result?.type !== 'execution_activity') {
+        flushActivityResults()
+      }
       dispatchResponse(response)
     }
   }
@@ -243,14 +281,20 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
     if (response.result?.type) {
       const { type } = response.result
       switch (type) {
-        case 'auth':
+        case 'auth': {
           authenticated = true
           set({ isConnected: true })
+          const wasInPlaceReauth = reauthenticatingInPlace
+          reauthenticatingInPlace = false
           // The socket is only usable once the server confirms the session: flush messages
-          // queued while connecting and (re)establish subscriptions from store state.
+          // queued while connecting. An in-place token refresh reuses the same server-side
+          // session, so subscriptions (and the persisted activity list) are left untouched.
           flushMessageQueue()
-          resubscribe()
+          if (!wasInPlaceReauth) {
+            resubscribe()
+          }
           break
+        }
         case 'canvas':
           handleCanvasResult(response.result)
           break
@@ -267,7 +311,7 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
           handleCompleteResult(response.result)
           break
         case 'execution_activity':
-          handleExecutionActivityResult(response.result)
+          enqueueActivityResult(response.result)
           break
         case 'execution_diff_changed':
           handleExecutionDiffChangedResult(response.result)
@@ -280,6 +324,9 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
           break
         case 'execution_status_changed':
           handleExecutionStatusChangedResult(response.result)
+          break
+        case 'execution_subscription':
+          confirmSubscription(response.id)
           break
         case 'ingestion':
           handleIngestionResult(response.result)
@@ -340,10 +387,6 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
 
   function handleTelemetryResult(telemetryResult: TelemetryResult) {
     useChatStore.getState().handleTelemetryEvent(telemetryResult.chatId, telemetryResult)
-  }
-
-  function handleExecutionActivityResult(result: ExecutionActivityResult) {
-    useActivityStore.getState().handleActivityEvent(result)
   }
 
   function handleExecutionOutputResult(result: ExecutionOutputResult) {
@@ -420,9 +463,10 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
   }
 
   /**
-   * Re-issue every active subscription once the server confirms a session. The server treats
-   * repeated subscribe calls as idempotent, so this is safe to run on every (re)authentication
-   * and guarantees subscriptions survive reconnects and in-place token refreshes.
+   * Re-issue every active subscription after the server confirms a new or reconnected session.
+   * The server treats repeated subscribe calls as idempotent, so this is safe on reconnects.
+   * In-place token refreshes deliberately do not call this: the server-side session keeps its
+   * subscriptions, and replaying history would wipe local activity state for no reason.
    */
   function resubscribe() {
     subscriptionRetries = 0
@@ -448,7 +492,11 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
   }
 
   function reauthenticate(token: string) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      reauthenticatingInPlace = false
+      return
+    }
+    reauthenticatingInPlace = true
     const requestId = ++messageIdCounter
     ws.send(
       JSON.stringify({
@@ -520,6 +568,7 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
       }
       ws = null
     }
+    flushActivityResults()
     if (reconnectTimer) {
       clearTimeout(reconnectTimer)
       reconnectTimer = null
@@ -537,10 +586,12 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
       }
       flushTimer = null
     }
+    clearActivityFlushTimer()
     stopHeartbeat()
     inboundBuffer.length = 0
     isRefreshing = false
     authenticated = false
+    reauthenticatingInPlace = false
   }
 
   function scheduleReconnect() {
@@ -589,6 +640,7 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
 
         const token = useAuthStore.getState().accessToken
         lastAuthToken = token
+        reauthenticatingInPlace = false
         if (token) {
           const requestId = ++messageIdCounter
           ws?.send(

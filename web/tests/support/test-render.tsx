@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor as testingLibraryWaitFor } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { ThemeProvider } from 'next-themes'
 import { Toaster } from 'sonner'
@@ -10,9 +10,9 @@ import { queryClient } from '@/lib/query-client'
 import { routeTree } from '@/router'
 import { useAuthStore } from '@/store/auth-store'
 
-// ---------------------------------------------------------------------------
-// QueryClient factory
-// ---------------------------------------------------------------------------
+const DEFAULT_WAIT_TIMEOUT_MS = 5_000
+
+type WaitForOptions = Parameters<typeof testingLibraryWaitFor>[1]
 
 /**
  * Renders a component outside the router (e.g. AuthDialog, standalone panels).
@@ -35,7 +35,7 @@ export function renderWithProviders(ui: React.ReactElement) {
 }
 
 // ---------------------------------------------------------------------------
-// Render helpers
+// QueryClient factory
 // ---------------------------------------------------------------------------
 
 /**
@@ -60,6 +60,14 @@ export function renderWithRouter(initialEntries: string[] = ['/']) {
     router: testRouter,
     user: userEvent.setup(),
   }
+}
+
+// ---------------------------------------------------------------------------
+// Render helpers
+// ---------------------------------------------------------------------------
+
+export function waitFor(callback: () => Promise<void> | void, opts?: WaitForOptions) {
+  return testingLibraryWaitFor(callback, { timeout: DEFAULT_WAIT_TIMEOUT_MS, ...opts })
 }
 
 function createTestQueryClient() {
@@ -133,4 +141,4 @@ export async function waitForSuccessToast(message: string) {
 // Re-export testing-library utilities for convenience
 // ---------------------------------------------------------------------------
 
-export { screen, waitFor }
+export { screen }

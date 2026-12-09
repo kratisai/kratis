@@ -1,7 +1,11 @@
 import { act, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { Activity } from '@/types/execution-activity-types'
+
+import { useActivityStore } from '@/store/activity-store'
 import { useAuthStore } from '@/store/auth-store'
+import { useExecutionStore } from '@/store/execution-store'
 import { useWebSocketStore } from '@/store/websocket-store'
 
 import { mockRefreshToken, setupFetchMock } from '../support/test-fetch-mocks'
@@ -49,6 +53,8 @@ describe('WebSocket Token Refresh', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useAuthStore.getState().logout()
+    useExecutionStore.setState({ subscriberCounts: {} })
+    useActivityStore.setState({ activitiesByExecution: {} })
     useWebSocketStore.getState().disconnect()
   })
 
@@ -77,7 +83,7 @@ describe('WebSocket Token Refresh', () => {
     expect(sentMethods(ws)).toEqual([{ method: 'auth', params: { token: 'token-2' } }])
   })
 
-  it('re-subscribes after an in-place re-auth is confirmed', async () => {
+  it('does not re-subscribe after an in-place re-auth is confirmed', async () => {
     useAuthStore.getState().login(USER, 'token-1', 'refresh-1', 3600)
     useAuthStore.getState().setCurrentTeamId('team-1')
 
@@ -104,14 +110,58 @@ describe('WebSocket Token Refresh', () => {
     // The socket is re-authenticated in place with the new token...
     expect(sentMethods(ws)).toEqual([{ method: 'auth', params: { token: 'token-2' } }])
 
-    // ...and the confirmation re-establishes the team subscription.
+    // ...and the server keeps the existing session's subscriptions, so no re-subscribe is sent.
     act(() => {
       ws.onmessage?.(authResult())
     })
 
     await waitFor(() => {
-      expect(sentMethods(ws).some((m) => m.method === 'subscribe')).toBe(true)
+      expect(sentMethods(ws)).toEqual([{ method: 'auth', params: { token: 'token-2' } }])
     })
+  })
+
+  it('keeps locally accumulated activities when tokens refresh in place', async () => {
+    useAuthStore.getState().login(USER, 'token-1', 'refresh-1', 3600)
+    useAuthStore.getState().setCurrentTeamId('team-1')
+    useExecutionStore.setState({ subscriberCounts: { 'exec-1': 1 } })
+
+    const { connect } = useWebSocketStore.getState()
+    connect()
+    const ws = getLatestInstance()
+    if (!ws) throw new Error('WebSocket instance not created')
+
+    act(() => {
+      ws.onopen?.()
+      ws.onmessage?.(authResult())
+    })
+
+    await waitFor(() => {
+      expect(sentMethods(ws).some((m) => m.method === 'execution.subscribe')).toBe(true)
+    })
+    const activity: Activity = {
+      collapsed: false,
+      executionId: 'exec-1',
+      id: 'activity-1',
+      startedAt: '2026-10-20T17:32:12.672Z',
+      state: 'completed',
+      thought: 'Analyzing the codebase',
+      type: 'thinking',
+    }
+    useActivityStore.setState({ activitiesByExecution: { 'exec-1': [activity] } })
+    ws.send.mockClear()
+
+    act(() => {
+      useAuthStore.getState().updateTokens('token-2', 'refresh-2', 3600)
+    })
+
+    act(() => {
+      ws.onmessage?.(authResult())
+    })
+
+    await waitFor(() => {
+      expect(sentMethods(ws)).toEqual([{ method: 'auth', params: { token: 'token-2' } }])
+    })
+    expect(useActivityStore.getState().activitiesByExecution['exec-1']).toEqual([activity])
   })
 
   it('retries a rejected subscription', async () => {

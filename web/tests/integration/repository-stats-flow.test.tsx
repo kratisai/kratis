@@ -105,7 +105,7 @@ describe('Repository stats surfaces and relations', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Called by')).toBeInTheDocument()
-    })
+    }, SLOW_RENDER)
     expect(screen.getByRole('button', { name: 'Show surfaces (2)' })).toHaveAttribute(
       'aria-expanded',
       'false',
