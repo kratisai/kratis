@@ -1,3 +1,4 @@
+import { useVirtualizer, useWindowVirtualizer } from '@tanstack/react-virtual'
 import { formatDistanceStrict } from 'date-fns'
 import {
   AlertTriangle,
@@ -28,6 +29,7 @@ import {
   type KeyboardEvent,
   memo,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -72,6 +74,7 @@ import { AttachmentDialog } from '@/components/session/activities/attachment-dia
 import { PlanEntriesList, planSummaryLabel } from '@/components/session/plan-entries'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { useIsMobile } from '@/hooks/use-is-mobile'
 import {
   type ActivityRenderItem,
   attachmentKindOf,
@@ -124,11 +127,20 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
   const relativeNow = useRelativeNow()
   const collapseAll = useActivityStore((state) => state.collapseAll)
   const expandAll = useActivityStore((state) => state.expandAll)
-  const logRef = useRef<HTMLDivElement>(null)
-  const logEndRef = useRef<HTMLDivElement>(null)
+  const isMobile = useIsMobile()
+  const listRef = useRef<HTMLDivElement>(null)
+  const [elementScrollElement, setElementScrollElement] = useState<HTMLElement | null>(null)
   const isNearBottomRef = useRef(true)
+  const suppressScrollEventRef = useRef(false)
   const hasActivities = activities.length > 0
   const renderItems = useMemo(() => deriveAttachmentGroups(activities), [activities])
+  const activityIndexById = useMemo(() => {
+    const indexById = new Map<string, number>()
+    renderItems.forEach((item, index) => {
+      indexById.set(renderItemId(item), index)
+    })
+    return indexById
+  }, [renderItems])
 
   const hitlActivityId = useMemo(
     () =>
@@ -141,32 +153,86 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
   )
 
   useEffect(() => {
-    const scroller =
-      getScrollParent(logRef.current) ?? document.scrollingElement ?? document.documentElement
-
-    const updateNearBottom = () => {
-      const distanceFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
-      isNearBottomRef.current = distanceFromBottom < NEAR_BOTTOM_THRESHOLD_PX
+    if (isMobile) return
+    if (!hasActivities) {
+      setElementScrollElement(null)
+      return
     }
-    updateNearBottom()
-    scroller.addEventListener('scroll', updateNearBottom, { passive: true })
-    return () => scroller.removeEventListener('scroll', updateNearBottom)
-  }, [hasActivities])
+    setElementScrollElement(listRef.current ? getScrollParent(listRef.current) : null)
+  }, [hasActivities, isMobile])
+
+  const estimateSize = useCallback(() => 44, [])
+  const getItemKey = useCallback(
+    (index: number) => renderItemKey(renderItems[index]),
+    [renderItems],
+  )
+  const useWindowScroll = isMobile || elementScrollElement === null
+  const elementVirtualizer = useVirtualizer({
+    count: renderItems.length,
+    enabled: !useWindowScroll,
+    estimateSize,
+    getItemKey,
+    getScrollElement: () => elementScrollElement,
+    overscan: 8,
+  })
+  const windowVirtualizer = useWindowVirtualizer({
+    count: renderItems.length,
+    enabled: useWindowScroll,
+    estimateSize,
+    getItemKey,
+    overscan: 8,
+  })
+  const virtualizer = useWindowScroll ? windowVirtualizer : elementVirtualizer
+  const virtualItems = virtualizer.getVirtualItems()
+  const virtualTotalSize = virtualizer.getTotalSize()
+  const scrollElement: Element | Window = useWindowScroll ? window : elementScrollElement
 
   useEffect(() => {
+    const updateNearBottom = () => {
+      if (suppressScrollEventRef.current) return
+      isNearBottomRef.current = isScrollElementNearBottom(scrollElement)
+    }
+    const suppressToBottomOnWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) {
+        isNearBottomRef.current = false
+      } else if (isScrollElementNearBottom(scrollElement)) {
+        isNearBottomRef.current = true
+      }
+    }
+
+    scrollElement.addEventListener('scroll', updateNearBottom, { passive: true })
+    scrollElement.addEventListener('wheel', suppressToBottomOnWheel as EventListener, {
+      passive: true,
+    })
+    updateNearBottom()
+    return () => {
+      scrollElement.removeEventListener('scroll', updateNearBottom)
+      scrollElement.removeEventListener('wheel', suppressToBottomOnWheel as EventListener)
+    }
+  }, [scrollElement])
+
+  useLayoutEffect(() => {
     // Instant (not smooth) scrolling: smooth animations restart on every stream event and jump
     // against a moving target. Suppressed while a HITL prompt is open so it stays in view.
-    if (!isNearBottomRef.current || hitlActivityId !== undefined) return
-    logEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
-  }, [activities, hitlActivityId])
+    if (hitlActivityId !== undefined || !isNearBottomRef.current) return
+    suppressScrollEventRef.current = true
+    try {
+      scrollElementToBottom(scrollElement)
+    } finally {
+      suppressScrollEventRef.current = false
+    }
+    return undefined
+  }, [hitlActivityId, scrollElement, virtualTotalSize])
 
   useEffect(() => {
     // Approval requests often merge into an already-rendered activity, so no length change
     // would scroll the prompt into view.
-    if (hitlActivityId === undefined || !logRef.current) return
-    const prompt = logRef.current.querySelector(`[data-activity-id="${hitlActivityId}"]`)
-    prompt?.scrollIntoView({ behavior: 'auto', block: 'center' })
-  }, [hitlActivityId])
+    if (hitlActivityId === undefined) return
+    isNearBottomRef.current = false
+    const index = activityIndexById.get(hitlActivityId)
+    if (index === undefined) return
+    virtualizer.scrollToIndex(index, { align: 'center', behavior: 'auto' })
+  }, [activityIndexById, hitlActivityId, virtualizer])
 
   if (activities.length === 0) {
     return (
@@ -181,7 +247,6 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
       <div
         className="activity-log mx-auto w-full max-w-4xl min-w-0 space-y-1 p-2 sm:p-4"
         data-testid="execution-activity-log"
-        ref={logRef}
       >
         <div className="text-muted-foreground mb-2 flex items-center justify-end gap-1 text-xs">
           <Button
@@ -207,21 +272,44 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
             <span>Collapse all</span>
           </Button>
         </div>
-        {renderItems.map((item) =>
-          item.kind === 'attachment-group' ? (
-            <div data-activity-id={item.anchor.id} key={`group-${item.anchor.id}`}>
-              <AttachmentGroupItem executionId={executionId} group={item} />
-            </div>
-          ) : (
-            <div data-activity-id={item.activity.id} key={item.activity.id}>
-              <ActivityItem activity={item.activity} executionId={executionId} />
-            </div>
-          ),
-        )}
-        <div ref={logEndRef} />
+        <div className="relative w-full" ref={listRef} style={{ height: virtualTotalSize }}>
+          {virtualItems.map((virtualItem) => {
+            const item = renderItems[virtualItem.index]
+            const activityId = renderItemId(item)
+            return (
+              <div
+                className="absolute top-0 left-0 w-full pb-1"
+                data-activity-id={activityId}
+                data-index={virtualItem.index}
+                key={renderItemKey(item)}
+                ref={virtualizer.measureElement}
+                style={{ transform: `translateY(${virtualItem.start}px)` }}
+              >
+                {item.kind === 'attachment-group' ? (
+                  <AttachmentGroupItem executionId={executionId} group={item} />
+                ) : (
+                  <ActivityItem activity={item.activity} executionId={executionId} />
+                )}
+              </div>
+            )
+          })}
+        </div>
       </div>
     </RelativeNowContext.Provider>
   )
+}
+
+function getScrollMetrics(element: Element | Window) {
+  if (element === window) {
+    const scrollTop = window.scrollY || document.documentElement.scrollTop
+    const scrollHeight = document.documentElement.scrollHeight
+    return { clientHeight: window.innerHeight, scrollHeight, scrollTop }
+  }
+  return {
+    clientHeight: (element as Element).clientHeight,
+    scrollHeight: (element as Element).scrollHeight,
+    scrollTop: (element as Element).scrollTop,
+  }
 }
 
 /** Desktop scrolls the log pane; mobile scrolls the document. */
@@ -235,10 +323,33 @@ function getScrollParent(element: HTMLElement | null): HTMLElement | null {
   return null
 }
 
+function isScrollElementNearBottom(element: Element | Window): boolean {
+  const { clientHeight, scrollHeight, scrollTop } = getScrollMetrics(element)
+  return scrollHeight - scrollTop - clientHeight < NEAR_BOTTOM_THRESHOLD_PX
+}
+
 function isTextSelected(): boolean {
   if (typeof window === 'undefined') return false
   const selection = window.getSelection()
   return Boolean(selection && selection.toString().trim().length > 0)
+}
+
+function renderItemId(item: ActivityRenderItem): string {
+  return item.kind === 'attachment-group' ? item.anchor.id : item.activity.id
+}
+
+function renderItemKey(item: ActivityRenderItem): string {
+  return item.kind === 'attachment-group' ? `group-${item.anchor.id}` : item.activity.id
+}
+
+function scrollElementToBottom(element: Element | Window): void {
+  const { clientHeight, scrollHeight } = getScrollMetrics(element)
+  const top = Math.max(0, scrollHeight - clientHeight)
+  if (element === window) {
+    window.scrollTo({ behavior: 'auto', top })
+    return
+  }
+  ;(element as Element).scrollTop = top
 }
 
 function useRelativeNow(): number {

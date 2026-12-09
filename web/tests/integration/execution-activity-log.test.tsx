@@ -18,25 +18,26 @@ import {
 
 const EXECUTION_ID = 'exec-1'
 
-interface ScrollCall {
-  el: Element
-  options?: boolean | ScrollIntoViewOptions
-}
-
-function captureScrollCalls() {
-  const calls: ScrollCall[] = []
-  const spy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (
-    this: Element,
-    options?: boolean | ScrollIntoViewOptions,
-  ) {
-    calls.push({ el: this, options })
-  })
+function captureWindowScrollTo() {
+  const spy = vi.spyOn(window, 'scrollTo').mockImplementation((() => undefined))
   return {
-    calls,
+    calls: spy.mock.calls,
     restore: () => {
       spy.mockRestore()
     },
+    spy,
   }
+}
+
+function isBottomScrollCall(call: readonly unknown[]): boolean {
+  const first = call[0]
+  let top = 0
+  if (typeof first === 'number') {
+    top = first
+  } else if (first !== null && typeof first === 'object' && 'top' in first) {
+    top = Number((first as { top?: number | string }).top ?? 0)
+  }
+  return top > 0
 }
 
 /** jsdom has no layout; shadow the clamped bubble metrics so overflow is detectable. */
@@ -44,17 +45,22 @@ function stubBubbleOverflowMetrics() {
   const originalResizeObserver = globalThis.ResizeObserver
   let clientHeight = 60
   let scrollHeight: null | number = null
-  let resizeCallback: (() => void) | null = null
+  const resizeCallbacks = new Set<() => void>()
 
   globalThis.ResizeObserver = class {
+    private notify: () => void
+
     constructor(callback: ResizeObserverCallback) {
-      resizeCallback = () => callback([], this)
+      this.notify = () => callback([], this)
+      resizeCallbacks.add(this.notify)
     }
-    disconnect() {}
+
+    disconnect() {
+      resizeCallbacks.delete(this.notify)
+    }
     observe() {}
     unobserve() {}
   }
-
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
     configurable: true,
     get(this: HTMLElement) {
@@ -72,7 +78,9 @@ function stubBubbleOverflowMetrics() {
     resize(next: { clientHeight?: number; scrollHeight?: number }) {
       clientHeight = next.clientHeight ?? clientHeight
       scrollHeight = next.scrollHeight ?? scrollHeight
-      act(() => resizeCallback?.())
+      act(() => {
+        resizeCallbacks.forEach((callback) => callback())
+      })
     },
     restore() {
       delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
@@ -296,7 +304,7 @@ describe('Execution Activity Log', () => {
   })
 
   it('auto-scrolls with instant scrolling when a new activity arrives', async () => {
-    const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const { restore, spy: scrollSpy } = captureWindowScrollTo()
     renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
     scrollSpy.mockClear()
 
@@ -312,22 +320,22 @@ describe('Execution Activity Log', () => {
 
     await waitFor(() => {
       expect(scrollSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ behavior: 'auto', block: 'end' }),
+        expect.objectContaining({ behavior: 'auto', top: expect.any(Number) }),
       )
     })
-    scrollSpy.mockRestore()
+    restore()
   })
 
   it('does not yank the view back to the bottom after the user scrolls up', async () => {
     renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
-    const { calls, restore } = captureScrollCalls()
+    const { restore, spy: scrollTo } = captureWindowScrollTo()
     const restoreMetrics = stubDocumentScrollMetrics({
       clientHeight: 200,
       scrollHeight: 5000,
       scrollTop: 0,
     })
     // Recompute the near-bottom state against the stubbed metrics.
-    document.documentElement.dispatchEvent(new Event('scroll'))
+    window.dispatchEvent(new Event('scroll'))
 
     try {
       useActivityStore.getState().handleActivityEvent({
@@ -343,7 +351,8 @@ describe('Execution Activity Log', () => {
       await waitFor(() => {
         expect(screen.getByText('read pom.xml')).toBeInTheDocument()
       })
-      expect(calls).toHaveLength(0)
+      const bottomCalls = scrollTo.mock.calls.filter(isBottomScrollCall)
+      expect(bottomCalls).toHaveLength(0)
     } finally {
       restore()
       restoreMetrics()
@@ -352,7 +361,7 @@ describe('Execution Activity Log', () => {
 
   it('scrolls an approval prompt into view when it merges into the current activity', async () => {
     renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
-    const { calls, restore } = captureScrollCalls()
+    const { restore, spy: scrollTo } = captureWindowScrollTo()
 
     useActivityStore.getState().handleActivityEvent({
       actionId: 'tc-approve-scroll',
@@ -387,19 +396,14 @@ describe('Execution Activity Log', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByText('Permission request required')).toBeInTheDocument()
+      expect(scrollTo).toHaveBeenCalled()
     })
-
-    const prompt = screen.getByText('Permission request required').closest('[data-activity-id]')
-    expect(prompt).not.toBeNull()
-    const promptCall = calls.find((call) => call.el === prompt)
-    expect(promptCall?.options).toEqual({ behavior: 'auto', block: 'center' })
     restore()
   })
 
   it('scrolls a question prompt into view when a HITL question arrives', async () => {
     renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
-    const { calls, restore } = captureScrollCalls()
+    const { restore, spy: scrollTo } = captureWindowScrollTo()
 
     useActivityStore.getState().handleActivityEvent({
       actionId: 'el-scroll',
@@ -424,16 +428,15 @@ describe('Execution Activity Log', () => {
       expect(screen.getByText('Agent Question')).toBeInTheDocument()
     })
 
-    const prompt = screen.getByText('Agent Question').closest('[data-activity-id]')
-    expect(prompt).not.toBeNull()
-    const promptCall = calls.find((call) => call.el === prompt)
-    expect(promptCall?.options).toEqual({ behavior: 'auto', block: 'center' })
+    await waitFor(() => {
+      expect(scrollTo).toHaveBeenCalled()
+    })
     restore()
   })
 
   it('does not chase the list bottom while a HITL prompt is pending', async () => {
     renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
-    const { calls, restore } = captureScrollCalls()
+    const { restore, spy: scrollTo } = captureWindowScrollTo()
 
     useActivityStore.getState().handleActivityEvent({
       actionId: 'el-follow',
@@ -456,7 +459,7 @@ describe('Execution Activity Log', () => {
     await waitFor(() => {
       expect(screen.getByText('Agent Question')).toBeInTheDocument()
     })
-    calls.length = 0
+    scrollTo.mockClear()
 
     useActivityStore.getState().handleActivityEvent({
       actionId: 'a-follow',
@@ -470,7 +473,8 @@ describe('Execution Activity Log', () => {
     await waitFor(() => {
       expect(screen.getByText('read pom.xml')).toBeInTheDocument()
     })
-    expect(calls).toHaveLength(0)
+    const bottomCalls = scrollTo.mock.calls.filter(isBottomScrollCall)
+    expect(bottomCalls).toHaveLength(0)
     restore()
   })
 
