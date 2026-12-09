@@ -38,6 +38,39 @@ public interface RepoProvider {
         throw new UnsupportedOperationException("Finding open pull requests is not supported for " + supportedType());
     }
 
+    /**
+     * Activity feed for the pull request: review threads, discussion comments, reviews, CI checks
+     * and commit statuses, as one normalized list. Providers return items in any order; callers
+     * sort by {@code updatedAt}. Bodies are included; callers page and truncate for transport.
+     *
+     * @param checksOnly optimization for CI polling: providers may skip discussion endpoints and
+     *     return checks/statuses only. The result must still be a valid subset of the full feed.
+     */
+    default List<PullRequestActivityItem> listPullRequestActivity(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, boolean checksOnly) {
+        throw new UnsupportedOperationException("Pull request activity is not supported for " + supportedType());
+    }
+
+    /**
+     * Fetches a single activity item with provider-specific detail: full check output and
+     * annotations for checks, log tail for failed checks when requested. Defaults to locating the
+     * item in {@link #listPullRequestActivity}.
+     */
+    default PullRequestActivityItem getPullRequestActivityItem(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId, boolean includeLogs) {
+        return listPullRequestActivity(repo, auth, prNumber, headSha, false).stream()
+                .filter(item -> item.id().equals(itemId))
+                .findFirst()
+                .orElseThrow(() -> new ProviderUnavailableException("Pull request activity item not found: " + itemId));
+    }
+
+    /** Post a reply to a review thread/comment or a general pull request comment. */
+    default PullRequestReplyResult replyToPullRequestComment(
+            Repository repo, GitAuthMaterial auth, PostPullRequestReplyCommand command) {
+        throw new UnsupportedOperationException(
+                "Replying to pull request comments is not supported for " + supportedType());
+    }
+
     /** Repository creation is a host API operation, so SSH/GENERIC transports cannot support it. */
     default boolean supportsRepositoryCreation() {
         return false;

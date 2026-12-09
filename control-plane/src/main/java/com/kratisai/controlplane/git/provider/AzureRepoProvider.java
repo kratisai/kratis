@@ -84,6 +84,30 @@ public class AzureRepoProvider implements RepoProvider {
     }
 
     @Override
+    public List<PullRequestActivityItem> listPullRequestActivity(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, boolean checksOnly) {
+        return azureDevOpsApiService.listPullRequestActivity(
+                AzureDevOpsApiService.parse(repo.getUrl()),
+                prNumber,
+                requireToken(auth, "Azure DevOps pull request activity"),
+                checksOnly);
+    }
+
+    @Override
+    public PullRequestReplyResult replyToPullRequestComment(
+            Repository repo, GitAuthMaterial auth, PostPullRequestReplyCommand command) {
+        return azureDevOpsApiService.replyToPullRequestComment(
+                AzureDevOpsApiService.parse(repo.getUrl()),
+                requireToken(auth, "Azure DevOps pull request reply"),
+                command);
+    }
+
+    private static String requireToken(GitAuthMaterial auth, String operation) {
+        return auth.maybeToken()
+                .orElseThrow(() -> new IllegalStateException(operation + " requires a token, but none resolved"));
+    }
+
+    @Override
     public boolean supportsRepositoryCreation() {
         return true;
     }

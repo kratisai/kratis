@@ -43,6 +43,7 @@ public class EnvironmentLifecycleService {
     private final ExecutionLifecycleService executionLifecycleService;
     private final List<SandboxProvider> sandboxProviders;
     private final Duration idleTimeout;
+    private final Duration ciGraceHold;
     private final Duration startupGrace;
     private final Duration retentionPeriod;
     private final Duration connectTimeout;
@@ -68,6 +69,7 @@ public class EnvironmentLifecycleService {
         this.executionLifecycleService = Objects.requireNonNull(executionLifecycleService);
         this.sandboxProviders = Objects.requireNonNull(sandboxProviders);
         this.idleTimeout = sandboxProperties.getLifecycle().getIdleTimeout();
+        this.ciGraceHold = sandboxProperties.getLifecycle().getCiGraceHold();
         this.startupGrace = sandboxProperties.getLifecycle().getStartupGrace();
         this.retentionPeriod = sandboxProperties.getLifecycle().getRetentionPeriod();
         this.connectTimeout = sandboxProperties.getLifecycle().getConnectTimeout();
@@ -182,6 +184,14 @@ public class EnvironmentLifecycleService {
             }
             if (!elapsed(env.getLastActivityAt(), now, idleTimeout)) {
                 logger.trace("Idle check: env {} quiet since {}; not yet idle", env.getId(), env.getLastActivityAt());
+                continue;
+            }
+            if (executionLifecycleService.hasActiveCiOrReviewChecks(env.getId())
+                    && !elapsed(env.getLastActivityAt(), now, idleTimeout.plus(ciGraceHold))) {
+                logger.trace(
+                        "Idle check: env {} held by CI or review checks since {}",
+                        env.getId(),
+                        env.getLastActivityAt());
                 continue;
             }
             logger.debug(

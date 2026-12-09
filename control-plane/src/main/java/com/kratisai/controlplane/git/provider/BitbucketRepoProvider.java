@@ -83,6 +83,32 @@ public class BitbucketRepoProvider implements RepoProvider {
     }
 
     @Override
+    public List<PullRequestActivityItem> listPullRequestActivity(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, boolean checksOnly) {
+        return bitbucketApiService.listPullRequestActivity(
+                BitbucketApiService.extractWorkspace(repo.getUrl()),
+                BitbucketApiService.extractRepoSlug(repo.getUrl()),
+                prNumber,
+                requireToken(auth, "Bitbucket pull request activity"),
+                checksOnly);
+    }
+
+    @Override
+    public PullRequestReplyResult replyToPullRequestComment(
+            Repository repo, GitAuthMaterial auth, PostPullRequestReplyCommand command) {
+        return bitbucketApiService.replyToPullRequestComment(
+                BitbucketApiService.extractWorkspace(repo.getUrl()),
+                BitbucketApiService.extractRepoSlug(repo.getUrl()),
+                requireToken(auth, "Bitbucket pull request reply"),
+                command);
+    }
+
+    private static String requireToken(GitAuthMaterial auth, String operation) {
+        return auth.maybeToken()
+                .orElseThrow(() -> new IllegalStateException(operation + " requires a token, but none resolved"));
+    }
+
+    @Override
     public boolean supportsRepositoryCreation() {
         return true;
     }

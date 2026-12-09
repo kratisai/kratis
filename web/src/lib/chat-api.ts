@@ -2,6 +2,7 @@ import { fetchWithAuth } from '@/lib/auth-api'
 
 export interface ChatDto {
   allowAllPermissions?: boolean
+  autoSteerCiFailures?: boolean
   id: string
   lastActivityAt?: null | string
   lastActivityTargetId?: null | string
@@ -98,6 +99,20 @@ export async function unarchiveChatApi(chatId: string): Promise<void> {
   if (!response.ok) {
     const errorText = await response.text()
     throw new Error(errorText || 'Failed to unarchive chat')
+  }
+}
+
+export async function updateChatCiSteeringApi(
+  chatId: string,
+  autoSteerCiFailures: boolean,
+): Promise<void> {
+  const response = await fetchWithAuth(`/api/v1/chats/${encodeURIComponent(chatId)}/ci-steering`, {
+    body: JSON.stringify({ autoSteerCiFailures }),
+    method: 'PATCH',
+  })
+  if (!response.ok) {
+    const errorText = await response.text()
+    throw new Error(errorText || 'Failed to update CI steering mode')
   }
 }
 

@@ -37,6 +37,7 @@ export interface SandboxExecutionDto {
   exitCode?: null | number
   harness?: string
   id: string
+  latestPullRequest?: LatestPullRequestStatus
   // Active seconds from closed RUNNING segments. While RUNNING the live total is
   // previousActiveSeconds + (now - activeSince).
   previousActiveSeconds?: null | number
@@ -47,6 +48,15 @@ export interface SandboxExecutionDto {
   totalSpend?: null | number
   totalTokens?: null | number
   usageLastUpdatedAt?: null | string
+}
+
+interface LatestPullRequestStatus {
+  baseBranch?: string
+  headBranch?: string
+  prChecksState?: 'FAILED' | 'NONE' | 'PASSED' | 'PENDING'
+  prNumber?: number
+  prStatus?: 'CLOSED' | 'MERGED' | 'OPEN'
+  prUrl?: string
 }
 
 export function canPublishChanges(
@@ -85,6 +95,17 @@ export async function haltExecution(chatId: string, executionId: string): Promis
   await fetchWithAuth(`/api/v1/chats/${chatId}/executions/${executionId}/halt`, {
     method: 'POST',
   })
+}
+
+export async function investigateCiFailure(chatId: string, executionId: string): Promise<void> {
+  const response = await fetchWithAuth(
+    `/api/v1/chats/${encodeURIComponent(chatId)}/executions/${encodeURIComponent(executionId)}/investigate-ci`,
+    { method: 'POST' },
+  )
+  if (!response.ok) {
+    const errorText = await response.text()
+    throw new Error(errorText || 'Failed to investigate CI failure')
+  }
 }
 
 export async function listChatExecutions(chatId: string): Promise<SandboxExecutionDto[]> {

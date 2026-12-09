@@ -32,6 +32,10 @@ public interface SandboxExecutionRepository extends JpaRepository<SandboxExecuti
     @Query("select e from SandboxExecution e where e.id = :id")
     Optional<SandboxExecution> findByIdForUpdate(@Param("id") UUID id);
 
+    @Query("SELECT DISTINCT e FROM SandboxExecution e LEFT JOIN FETCH e.repository r"
+            + " LEFT JOIN FETCH r.credential LEFT JOIN FETCH e.changeSets WHERE e.id = :id")
+    Optional<SandboxExecution> findWithPullRequestGraphById(@Param("id") UUID id);
+
     @Query("select e.environment.id from SandboxExecution e where e.id = :id")
     Optional<UUID> findEnvironmentIdByExecutionId(@Param("id") UUID id);
 

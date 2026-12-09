@@ -7,7 +7,10 @@ import com.kratisai.controlplane.model.CanvasType;
 import com.kratisai.controlplane.model.ChangeSet;
 import com.kratisai.controlplane.model.ChatEntity;
 import com.kratisai.controlplane.model.ExecutionEnvironment;
+import com.kratisai.controlplane.model.PrChecksState;
+import com.kratisai.controlplane.model.PublishedPrStatus;
 import com.kratisai.controlplane.model.SandboxExecution;
+import com.kratisai.controlplane.model.SandboxExecutionStatus;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.testsupport.DatabaseCleaner;
 import com.kratisai.controlplane.testsupport.SpringIntegrationTest;
@@ -15,6 +18,7 @@ import com.kratisai.controlplane.testsupport.TestDataFactory;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -109,5 +113,28 @@ class ChangeSetRepositoryTest {
         assertThat(results.get(0).getPrNumber()).isEqualTo(101L);
         assertThat(results.get(1).getSeq()).isEqualTo(2);
         assertThat(results.get(1).getPrNumber()).isEqualTo(102L);
+    }
+
+    @Test
+    void existsActivePendingChecks_ignoresAutoSteerPreference() {
+        ChatEntity chat = chatRepository.findAll().getFirst();
+        chat.setAutoSteerCiFailures(false);
+        chatRepository.save(chat);
+
+        ChangeSet changeSet =
+                new ChangeSet(execution, 3, "base", "push", "branch", 42L, "https://pr/42", "main", Instant.now());
+        changeSet.setPrStatus(PublishedPrStatus.OPEN);
+        changeSet.setPrChecksState(PrChecksState.PENDING);
+        entityManager.persist(changeSet);
+        entityManager.flush();
+        entityManager.clear();
+
+        UUID environmentId = executionEnvironmentRepository.findAll().getFirst().getId();
+        assertThat(changeSetRepository.existsActivePendingChecks(
+                        environmentId,
+                        PublishedPrStatus.OPEN,
+                        PrChecksState.PENDING,
+                        List.of(SandboxExecutionStatus.RUNNING, SandboxExecutionStatus.IDLE)))
+                .isTrue();
     }
 }

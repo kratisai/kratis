@@ -22,10 +22,12 @@ const (
 	maxCliRequest     = 1 << 20 // 1 MiB; cli requests do not carry file payloads.
 )
 
-// CliSocketRequest multiplexes agent CLI commands over one private sidecar Unix socket.
+// CliSocketRequest multiplexes kratis-share and kratis-pr commands over one
+// private sidecar Unix socket.
 type CliSocketRequest struct {
 	Domain string        `json:"domain"`
 	Share  *ShareRequest `json:"share,omitempty"`
+	Pr     *PrRequest    `json:"pr,omitempty"`
 }
 
 // CliSocketResponse wraps the domain-specific response from the sidecar.
@@ -135,8 +137,13 @@ func (c *Client) shareShimPath() string {
 	return filepath.Join(c.cliBinDir(), "kratis-share")
 }
 
+func (c *Client) prShimPath() string {
+	return filepath.Join(c.cliBinDir(), "kratis-pr")
+}
+
 func (c *Client) removeCliShims() {
 	_ = os.Remove(c.shareShimPath())
+	_ = os.Remove(c.prShimPath())
 }
 
 func (c *Client) ensureCliShims(socketPath string) {
@@ -155,6 +162,7 @@ func (c *Client) ensureCliShims(socketPath string) {
 		sub  string
 	}{
 		{path: c.shareShimPath(), sub: "share"},
+		{path: c.prShimPath(), sub: "pr"},
 	} {
 		shim := fmt.Sprintf("#!/bin/sh\nexec %s %s --socket %s \"$@\"\n",
 			shellSingleQuote(exe), spec.sub, shellSingleQuote(socketPath))
@@ -232,6 +240,12 @@ func (c *Client) handleCliConnection(conn *net.UnixConn) {
 		c.writeCliResponse(conn, CliSocketResponse{OK: false, Error: "invalid CLI request: " + err.Error()})
 		return
 	}
+	// Only the consult domain parks on a human decision for minutes; give its
+	// response (posted after the decision) a window past the inner HITL timeout.
+	// Other handlers answer quickly, so they keep the short write deadline.
+	if req.Domain == "pr" && req.Pr != nil && req.Pr.Type == "consult" {
+		_ = conn.SetWriteDeadline(time.Now().Add(prConsultTimeout + prConsultResponseSlack))
+	}
 
 	var resp CliSocketResponse
 	switch req.Domain {
@@ -241,6 +255,13 @@ func (c *Client) handleCliConnection(conn *net.UnixConn) {
 		} else {
 			shareResp := c.handleShareRequest(*req.Share)
 			resp = CliSocketResponse{OK: shareResp.OK, URL: shareResp.URL, Error: shareResp.Error}
+		}
+	case "pr":
+		if req.Pr == nil {
+			resp = CliSocketResponse{OK: false, Error: "missing pr payload"}
+		} else {
+			prResp := c.handlePrRequest(*req.Pr)
+			resp = CliSocketResponse{OK: prResp.OK, Data: prResp.Data, Error: prResp.Error}
 		}
 	default:
 		resp = CliSocketResponse{OK: false, Error: fmt.Sprintf("unknown CLI domain %q", req.Domain)}

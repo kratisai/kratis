@@ -288,6 +288,7 @@ public class ChatService {
                 row.getId(),
                 row.getTitle(),
                 row.isAllowAllPermissions(),
+                row.isAutoSteerCiFailures(),
                 deriveStatus(row, latest, snapshot, latestCanvas),
                 lastActivity.at(),
                 lastActivity.type(),
@@ -509,6 +510,20 @@ public class ChatService {
         }
 
         chatRepository.updateAllowAllPermissions(chatId, enabled);
+        eventPublisher.publishEvent(new TeamEntityChangedEvent(chat.getTeam().getId(), TeamEntityType.CHATS));
+    }
+
+    @Transactional
+    public void setAutoSteerCiFailures(UUID chatId, UUID userId, boolean enabled) {
+        ChatEntity chat = chatRepository
+                .findById(chatId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat not found"));
+
+        if (!teamMemberRepository.existsByTeamIdAndUserId(chat.getTeam().getId(), userId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not a member of this team");
+        }
+
+        chatRepository.updateAutoSteerCiFailures(chatId, enabled);
         eventPublisher.publishEvent(new TeamEntityChangedEvent(chat.getTeam().getId(), TeamEntityType.CHATS));
     }
 

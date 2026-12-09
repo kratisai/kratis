@@ -4,6 +4,7 @@ import com.kratisai.controlplane.api.restdto.ChatDto;
 import com.kratisai.controlplane.api.restdto.ChatUsageDto;
 import com.kratisai.controlplane.api.restdto.CreateChatRequest;
 import com.kratisai.controlplane.api.restdto.CreateChatResponse;
+import com.kratisai.controlplane.api.restdto.UpdateChatCiSteeringRequest;
 import com.kratisai.controlplane.api.restdto.UpdateChatPermissionsRequest;
 import com.kratisai.controlplane.config.SecurityUtil;
 import com.kratisai.controlplane.model.ChatEntity;
@@ -178,6 +179,25 @@ public class ChatController {
             @PathVariable UUID id, @Valid @RequestBody UpdateChatPermissionsRequest request) {
         UUID userId = SecurityUtil.getCurrentUserId();
         chatService.setAllowAllPermissions(id, userId, request.allowAllPermissions());
+        return ResponseEntity.noContent().build();
+    }
+
+    @PatchMapping("/{id}/ci-steering")
+    @Operation(
+            summary = "Update automatic CI failure steering",
+            description =
+                    "Toggles automatic wake and steering of the agent when open pull request checks fail on the topic")
+    @ApiResponses(
+            value = {
+                @ApiResponse(responseCode = "204", description = "CI steering mode updated successfully"),
+                @ApiResponse(responseCode = "400", description = "Invalid request body", content = @Content),
+                @ApiResponse(responseCode = "404", description = "Chat not found"),
+                @ApiResponse(responseCode = "403", description = "Not a member of this team")
+            })
+    public ResponseEntity<Void> updateCiSteering(
+            @PathVariable UUID id, @Valid @RequestBody UpdateChatCiSteeringRequest request) {
+        UUID userId = SecurityUtil.getCurrentUserId();
+        chatService.setAutoSteerCiFailures(id, userId, request.autoSteerCiFailures());
         return ResponseEntity.noContent().build();
     }
 }

@@ -1,6 +1,7 @@
 import { useNavigate, useParams, useRouterState, useSearch } from '@tanstack/react-router'
 import {
   Activity as ActivityIcon,
+  Bot,
   Check,
   ChevronDown,
   FileText,
@@ -27,7 +28,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { useChatPermissions, useUpdateChatPermissions } from '@/hooks/use-chats'
+import {
+  useChatCiSteering,
+  useChatPermissions,
+  useUpdateChatCiSteering,
+  useUpdateChatPermissions,
+} from '@/hooks/use-chats'
 import { useChatExecutions } from '@/hooks/use-executions'
 import { executionDisplayStatus } from '@/lib/execution-api'
 import { cn } from '@/lib/utils'
@@ -68,12 +74,22 @@ export function MobileTopicSelector() {
   const teamId = useAuthStore((state) => state.currentTeamId)
   const allowAllPermissions = useChatPermissions(chatId)
   const updatePermissions = useUpdateChatPermissions(teamId)
+  const autoSteerCiFailures = useChatCiSteering(chatId)
+  const updateCiSteering = useUpdateChatCiSteering(teamId)
 
   const handleToggleAllowAll = (checked: boolean) => {
     if (!chatId) return
     updatePermissions.mutate(
       { allowAllPermissions: checked, chatId },
       { onError: () => toast.error('Failed to update permission mode') },
+    )
+  }
+
+  const handleToggleCiSteering = (checked: boolean) => {
+    if (!chatId) return
+    updateCiSteering.mutate(
+      { autoSteerCiFailures: checked, chatId },
+      { onError: () => toast.error('Failed to update CI steering mode') },
     )
   }
 
@@ -248,6 +264,16 @@ export function MobileTopicSelector() {
           >
             <ShieldCheck className="text-primary mr-2 h-3.5 w-3.5" />
             Auto approve permission requests
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            checked={autoSteerCiFailures}
+            className="text-xs"
+            disabled={updateCiSteering.isPending}
+            onCheckedChange={handleToggleCiSteering}
+            onSelect={(event) => event.preventDefault()}
+          >
+            <Bot className="text-primary mr-2 h-3.5 w-3.5" />
+            Auto-steer on CI failures
           </DropdownMenuCheckboxItem>
         </DropdownMenuContent>
       </DropdownMenu>

@@ -86,6 +86,48 @@ public interface AzureDevOpsApiClient {
             @RequestParam("api-version") String apiVersion,
             @RequestHeader("Authorization") String authorization);
 
+    @GetExchange("/{project}/_apis/git/repositories/{repository}/pullrequests/{pullRequestId}/threads")
+    ResponseEntity<String> getPullRequestThreads(
+            UriBuilderFactory baseUri,
+            @PathVariable("project") String project,
+            @PathVariable("repository") String repository,
+            @PathVariable("pullRequestId") long pullRequestId,
+            @RequestParam("api-version") String apiVersion,
+            @RequestParam(value = "continuationToken", required = false) String continuationToken,
+            @RequestHeader("Authorization") String authorization);
+
+    @GetExchange("/{project}/_apis/git/repositories/{repository}/pullrequests/{pullRequestId}/statuses")
+    ResponseEntity<String> getPullRequestStatuses(
+            UriBuilderFactory baseUri,
+            @PathVariable("project") String project,
+            @PathVariable("repository") String repository,
+            @PathVariable("pullRequestId") long pullRequestId,
+            @RequestParam("api-version") String apiVersion,
+            @RequestParam(value = "continuationToken", required = false) String continuationToken,
+            @RequestHeader("Authorization") String authorization);
+
+    @PostExchange(
+            "/{project}/_apis/git/repositories/{repository}/pullrequests/{pullRequestId}/threads/{threadId}/comments")
+    ResponseEntity<String> replyToThread(
+            UriBuilderFactory baseUri,
+            @PathVariable("project") String project,
+            @PathVariable("repository") String repository,
+            @PathVariable("pullRequestId") long pullRequestId,
+            @PathVariable("threadId") long threadId,
+            @RequestParam("api-version") String apiVersion,
+            @RequestBody Map<String, Object> body,
+            @RequestHeader("Authorization") String authorization);
+
+    @PostExchange("/{project}/_apis/git/repositories/{repository}/pullrequests/{pullRequestId}/threads")
+    ResponseEntity<String> createThread(
+            UriBuilderFactory baseUri,
+            @PathVariable("project") String project,
+            @PathVariable("repository") String repository,
+            @PathVariable("pullRequestId") long pullRequestId,
+            @RequestParam("api-version") String apiVersion,
+            @RequestBody Map<String, Object> body,
+            @RequestHeader("Authorization") String authorization);
+
     @PostExchange("/{project}/_apis/git/repositories/{repository}/pullrequests")
     ResponseEntity<String> createPullRequest(
             UriBuilderFactory baseUri,

@@ -84,6 +84,9 @@ class SandboxExecutionServiceTest {
     private SandboxExecutionRepository sandboxExecutionRepository;
 
     @Mock
+    private ChangeSetRepository changeSetRepository;
+
+    @Mock
     private ChatRepository chatRepository;
 
     @Mock
@@ -142,6 +145,9 @@ class SandboxExecutionServiceTest {
 
     @Mock
     private ExecutionEnvironmentService executionEnvironmentService;
+
+    @Mock
+    private PullRequestAgentService pullRequestAgentService;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private SandboxProvisioningService sandboxProvisioningService;
@@ -238,6 +244,7 @@ class SandboxExecutionServiceTest {
                 activityService,
                 sandboxOrchestratorService,
                 sandboxProperties,
+                providerOf(pullRequestAgentService),
                 providerOf(executionEnvironmentService));
     }
 
@@ -2391,8 +2398,85 @@ class SandboxExecutionServiceTest {
                     ArgumentCaptor.forClass(EnvironmentRpcPayload.AcpPrompt.class);
             verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
             assertThat(captor.getValue().taskPrompt()).isEqualTo("no response was received");
+            assertThat(captor.getValue().isSteering()).isNull();
+        });
+        verify(executionEnvironmentService).touchActiveEnvironment(ENVIRONMENT_ID);
+    }
+
+    @Test
+    void dispatchSystemSteering_fromRunning_marksPayloadAsSteering() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.RUNNING);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.AcpPrompt.class)))
+                .thenReturn(
+                        new EnvironmentConnectorResult.AcpPrompt(PromptStatus.COMPLETED, StopReason.END_TURN, null));
+
+        sandboxExecutionService.dispatchSystemSteering(execution.getId(), "mid-turn guidance");
+
+        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
+            ArgumentCaptor<EnvironmentRpcPayload.AcpPrompt> captor =
+                    ArgumentCaptor.forClass(EnvironmentRpcPayload.AcpPrompt.class);
+            verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
             assertThat(captor.getValue().isSteering()).isEqualTo(Boolean.TRUE);
         });
+    }
+
+    @Test
+    void steerOrWakeExecution_sleeping_enqueuesPromptAndWakesEnvironment() {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+
+        SandboxExecutionService.SteerOutcome outcome =
+                sandboxExecutionService.steerOrWakeExecution(execution.getId(), "fix CI");
+
+        assertThat(outcome).isEqualTo(SandboxExecutionService.SteerOutcome.QUEUED);
+        assertThat(execution.getStatus()).isEqualTo(SandboxExecutionStatus.IDLE);
+        assertThat(execution.getPendingSystemSteerPrompt()).isEqualTo("fix CI");
+        verify(sandboxExecutionRepository).save(execution);
+        verify(executionEnvironmentService).resumeEnvironmentSystem(TEAM_ID, ENVIRONMENT_ID);
+    }
+
+    @Test
+    void steerOrWakeExecution_retryWithIdenticalPromptDoesNotDuplicate() {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+
+        sandboxExecutionService.steerOrWakeExecution(execution.getId(), "fix CI");
+        sandboxExecutionService.steerOrWakeExecution(execution.getId(), "fix CI");
+
+        assertThat(execution.getPendingSystemSteerPrompt()).isEqualTo("fix CI");
+    }
+
+    @Test
+    void steerOrWakeExecution_mergesDistinctPrompts() {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.PENDING_CONNECT);
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+
+        sandboxExecutionService.steerOrWakeExecution(execution.getId(), "fix CI");
+        sandboxExecutionService.steerOrWakeExecution(execution.getId(), "address review");
+
+        assertThat(execution.getPendingSystemSteerPrompt()).isEqualTo("fix CI\n\n---\n\naddress review");
+    }
+
+    @Test
+    void consumePendingSystemSteering_keepsPromptWhileEnvironmentReconnects() {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.setPendingSystemSteerPrompt("fix CI");
+        execution.getEnvironment().setStatus(EnvironmentStatus.PENDING_CONNECT);
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+
+        sandboxExecutionService.consumePendingSystemSteering(execution.getId());
+
+        assertThat(execution.getPendingSystemSteerPrompt()).isEqualTo("fix CI");
+        verify(sandboxExecutionRepository, never()).save(execution);
     }
 
     @Test
@@ -2443,5 +2527,103 @@ class SandboxExecutionServiceTest {
         verify(sandboxExecutionRepository, never()).save(any());
         verify(environmentRpcClient, never()).request(any(), any());
         verify(eventPublisher, never()).publishEvent(any());
+    }
+
+    @Test
+    void consumePendingSystemSteering_connected_dispatchesInsideRequiresNewTx() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.setPendingSystemSteerPrompt("fix failing CI");
+        execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.AcpPrompt.class)))
+                .thenReturn(
+                        new EnvironmentConnectorResult.AcpPrompt(PromptStatus.COMPLETED, StopReason.END_TURN, null));
+        ExecutionActivityPersistenceService activity = spy(activityPersistenceService);
+        SandboxExecutionService service =
+                newSandboxExecutionService(Runnable::run, sandboxProvisioningService, activity);
+
+        service.consumePendingSystemSteering(execution.getId());
+
+        assertThat(execution.getPendingSystemSteerPrompt()).isNull();
+        verify(activity).recordSteeringUserMessage(eq(execution.getId()), eq("fix failing CI"), anyString());
+        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
+            ArgumentCaptor<EnvironmentRpcPayload.AcpPrompt> captor =
+                    ArgumentCaptor.forClass(EnvironmentRpcPayload.AcpPrompt.class);
+            verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
+            assertThat(captor.getValue().taskPrompt()).isEqualTo("fix failing CI");
+            assertThat(captor.getValue().isSteering()).isNull();
+        });
+    }
+
+    @Test
+    void completeAcpPrompt_endTurn_consumesQueuedSystemSteering() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.RUNNING);
+        execution.setPendingSystemSteerPrompt("queued steer");
+        execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+        when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.AcpPrompt.class)))
+                .thenReturn(
+                        new EnvironmentConnectorResult.AcpPrompt(PromptStatus.COMPLETED, StopReason.END_TURN, null));
+        SandboxExecutionService service =
+                newSandboxExecutionService(Runnable::run, sandboxProvisioningService, activityPersistenceService);
+
+        service.completeAcpPrompt(execution.getId(), "prompt-1", StopReason.END_TURN);
+
+        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
+            ArgumentCaptor<EnvironmentRpcPayload.AcpPrompt> captor =
+                    ArgumentCaptor.forClass(EnvironmentRpcPayload.AcpPrompt.class);
+            verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
+            assertThat(captor.getValue().taskPrompt()).isEqualTo("queued steer");
+        });
+    }
+
+    @Test
+    void completeAcpPrompt_refusal_consumesQueuedSystemSteering() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.RUNNING);
+        execution.setPendingSystemSteerPrompt("queued steer after refusal");
+        execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+        when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.AcpPrompt.class)))
+                .thenReturn(
+                        new EnvironmentConnectorResult.AcpPrompt(PromptStatus.COMPLETED, StopReason.END_TURN, null));
+        SandboxExecutionService service =
+                newSandboxExecutionService(Runnable::run, sandboxProvisioningService, activityPersistenceService);
+
+        service.completeAcpPrompt(execution.getId(), "prompt-1", StopReason.REFUSAL);
+
+        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
+            ArgumentCaptor<EnvironmentRpcPayload.AcpPrompt> captor =
+                    ArgumentCaptor.forClass(EnvironmentRpcPayload.AcpPrompt.class);
+            verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
+            assertThat(captor.getValue().taskPrompt()).isEqualTo("queued steer after refusal");
+        });
+    }
+
+    @Test
+    void relaunchAgentAfterCrash_steeringFailureDoesNotSleepHealthySandbox() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.setPendingSystemSteerPrompt("queued steer");
+        execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId()))
+                .thenThrow(new IllegalStateException("steering db hiccup"));
+        SandboxProvisioningService provisioning = spy(sandboxProvisioningService);
+        doNothing().when(provisioning).launchAgent(any());
+        SandboxExecutionService service =
+                newSandboxExecutionService(Runnable::run, provisioning, activityPersistenceService);
+
+        assertThatThrownBy(() -> service.relaunchAgentAfterCrash(execution.getId()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("steering db hiccup");
+
+        verify(provisioning).launchAgent(execution);
+        verify(executionEnvironmentService, never()).sleepAfterLaunchFailure(any());
     }
 }

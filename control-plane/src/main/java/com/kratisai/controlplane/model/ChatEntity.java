@@ -41,6 +41,10 @@ public class ChatEntity {
     @Column(name = "allow_all_permissions", nullable = false)
     private boolean allowAllPermissions = false;
 
+    /** Topic-scoped opt-in: wake/steer the agent automatically when open-PR checks fail. */
+    @Column(name = "auto_steer_ci_failures", nullable = false)
+    private boolean autoSteerCiFailures = false;
+
     public ChatEntity() {}
 
     public ChatEntity(Team team, User user, String title) {
@@ -131,5 +135,13 @@ public class ChatEntity {
 
     public void setAllowAllPermissions(boolean allowAllPermissions) {
         this.allowAllPermissions = allowAllPermissions;
+    }
+
+    public boolean isAutoSteerCiFailures() {
+        return autoSteerCiFailures;
+    }
+
+    public void setAutoSteerCiFailures(boolean autoSteerCiFailures) {
+        this.autoSteerCiFailures = autoSteerCiFailures;
     }
 }

@@ -475,6 +475,31 @@ class ChatControllerTest {
     }
 
     @Test
+    void updateCiSteering_togglesFlagAndReturns204() throws Exception {
+        Team team = teamRepository.findById(UUID.fromString(teamId)).orElseThrow();
+        User user = userRepository.findById(userId).orElseThrow();
+        ChatEntity chat = chatRepository.save(new ChatEntity(team, user, "CI Steering Session"));
+
+        mockMvc.perform(patch("/api/v1/chats/{id}/ci-steering", chat.getId())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new UpdateChatCiSteeringRequest(true)))
+                        .header("Authorization", "Bearer " + authToken))
+                .andExpect(status().isNoContent());
+
+        assertThat(chatRepository.findById(chat.getId()).orElseThrow().isAutoSteerCiFailures())
+                .isTrue();
+
+        mockMvc.perform(patch("/api/v1/chats/{id}/ci-steering", chat.getId())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new UpdateChatCiSteeringRequest(false)))
+                        .header("Authorization", "Bearer " + authToken))
+                .andExpect(status().isNoContent());
+
+        assertThat(chatRepository.findById(chat.getId()).orElseThrow().isAutoSteerCiFailures())
+                .isFalse();
+    }
+
+    @Test
     void updatePermissions_reflectsFlagInChatList() throws Exception {
         Team team = teamRepository.findById(UUID.fromString(teamId)).orElseThrow();
         User user = userRepository.findById(userId).orElseThrow();

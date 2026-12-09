@@ -14,7 +14,7 @@ class SmallDtoCoverageTest {
         UUID chatId = UUID.randomUUID();
         Instant now = Instant.now();
         ChatDto dto = new ChatDto(
-                chatId, "Chat Title", false, TopicStatus.WORKING, now, LastActivityType.CHAT, chatId.toString());
+                chatId, "Chat Title", false, false, TopicStatus.WORKING, now, LastActivityType.CHAT, chatId.toString());
         assertThat(dto.id()).isEqualTo(chatId);
         assertThat(dto.title()).isEqualTo("Chat Title");
         assertThat(dto.allowAllPermissions()).isFalse();

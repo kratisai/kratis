@@ -13,6 +13,91 @@ import (
 const customOptionID = "custom"
 const customOptionLabel = "Other (type your own answer)"
 
+// translateConsultQuestions normalizes kratis-pr consult questions into the common
+// Kratis Question slice, ensuring each question has a custom free-text option
+// and each reply option carries a resolved HitlReplyTarget.
+func translateConsultQuestions(req PrRequest) ([]Question, error) {
+	if len(req.Questions) == 0 {
+		return nil, fmt.Errorf("consult requires at least one question")
+	}
+	out := make([]Question, 0, len(req.Questions))
+	questionIDs := make(map[string]bool, len(req.Questions))
+	for _, q := range req.Questions {
+		qID := strings.TrimSpace(q.ID)
+		qTitle := strings.TrimSpace(q.Title)
+		if qID == "" || qTitle == "" || len(q.Options) == 0 {
+			return nil, fmt.Errorf("each form question needs an id, title, and at least one option")
+		}
+		if questionIDs[qID] {
+			return nil, fmt.Errorf("duplicate question id %q", qID)
+		}
+		questionIDs[qID] = true
+		required := q.Required
+		hasCustom := false
+		optionIDs := make(map[string]bool, len(q.Options)+1)
+		opts := make([]QuestionOption, 0, len(q.Options)+1)
+		for _, opt := range q.Options {
+			optID := strings.TrimSpace(opt.ID)
+			optLabel := strings.TrimSpace(opt.Label)
+			if optID == "" || optLabel == "" {
+				return nil, fmt.Errorf("each form option needs an id and label")
+			}
+			if optionIDs[optID] {
+				return nil, fmt.Errorf("question %q has duplicate option id %q", qID, optID)
+			}
+			optionIDs[optID] = true
+			kind := resolveConsultOptionKind(opt)
+			if kind == QuestionOptionCustom {
+				if hasCustom {
+					return nil, fmt.Errorf("question %q has multiple custom options", qID)
+				}
+				hasCustom = true
+			}
+			var reply *HitlReplyTarget
+			if kind == QuestionOptionReply {
+				resolvedReply, err := resolveConsultReplyTarget(opt, q, req)
+				if err != nil {
+					return nil, fmt.Errorf("question %q option %q: %w", qID, optID, err)
+				}
+				reply = resolvedReply
+			}
+			opts = append(opts, QuestionOption{
+				ID:          optID,
+				Label:       optLabel,
+				Description: strings.TrimSpace(opt.Description),
+				Kind:        kind,
+				Reply:       reply,
+			})
+		}
+		if !hasCustom {
+			appendCustomOption(&opts, optionIDs)
+		}
+		out = append(out, Question{
+			ID:          qID,
+			Title:       qTitle,
+			Description: strings.TrimSpace(q.Description),
+			Required:    &required,
+			Options:     opts,
+		})
+	}
+	return out, nil
+}
+
+func resolveConsultOptionKind(opt PrOption) QuestionOptionKind {
+	switch strings.ToLower(strings.TrimSpace(opt.Kind)) {
+	case string(QuestionOptionReply):
+		return QuestionOptionReply
+	case string(QuestionOptionCustom):
+		return QuestionOptionCustom
+	case string(QuestionOptionDecision):
+		return QuestionOptionDecision
+	}
+	if strings.EqualFold(strings.TrimSpace(opt.Action), "post_reply") || opt.Reply != nil {
+		return QuestionOptionReply
+	}
+	return QuestionOptionDecision
+}
+
 func appendCustomOption(opts *[]QuestionOption, used map[string]bool) {
 	id := customOptionID
 	for suffix := 2; used[id]; suffix++ {
@@ -24,6 +109,57 @@ func appendCustomOption(opts *[]QuestionOption, used map[string]bool) {
 		Label: customOptionLabel,
 		Kind:  QuestionOptionCustom,
 	})
+}
+
+func resolveConsultReplyTarget(opt PrOption, q PrQuestion, req PrRequest) (*HitlReplyTarget, error) {
+	target := &HitlReplyTarget{}
+	if opt.Reply != nil {
+		*target = *opt.Reply
+	}
+	if target.PrNumber == nil {
+		if q.ReplyTarget != nil && q.ReplyTarget.PrNumber != nil {
+			v := *q.ReplyTarget.PrNumber
+			target.PrNumber = &v
+		} else if req.PrNumber != nil {
+			v := int64(*req.PrNumber)
+			target.PrNumber = &v
+		}
+	}
+	if target.ThreadID == "" {
+		if q.ReplyTarget != nil && q.ReplyTarget.ThreadID != "" {
+			target.ThreadID = q.ReplyTarget.ThreadID
+		} else {
+			target.ThreadID = req.ThreadID
+		}
+	}
+	if target.CommentID == "" {
+		if q.ReplyTarget != nil && q.ReplyTarget.CommentID != "" {
+			target.CommentID = q.ReplyTarget.CommentID
+		} else {
+			target.CommentID = req.CommentID
+		}
+	}
+	if !target.GeneralComment {
+		if q.ReplyTarget != nil && q.ReplyTarget.GeneralComment {
+			target.GeneralComment = true
+		} else {
+			target.GeneralComment = req.General
+		}
+	}
+	if strings.TrimSpace(target.Body) == "" {
+		if strings.TrimSpace(opt.Body) != "" {
+			target.Body = opt.Body
+		} else {
+			target.Body = req.Body
+		}
+	}
+	if strings.TrimSpace(target.Body) == "" {
+		return nil, fmt.Errorf("reply option requires a reply body")
+	}
+	if !target.GeneralComment && strings.TrimSpace(target.ThreadID) == "" && strings.TrimSpace(target.CommentID) == "" {
+		return nil, fmt.Errorf("reply option requires threadId, commentId, or generalComment=true")
+	}
+	return target, nil
 }
 
 // translateAcpElicitation converts an ACP requestedSchema into Kratis Question entries

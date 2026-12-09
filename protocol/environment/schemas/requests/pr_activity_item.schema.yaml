@@ -1,0 +1,20 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: PrActivityItemParams
+type: object
+required:
+- executionId
+- itemId
+properties:
+  executionId:
+    type: string
+    description: "Execution whose published pull request is inspected."
+  prNumber:
+    type: integer
+    description: "Optional pull request number. Defaults to the latest published change set."
+  itemId:
+    type: string
+    description: "Id of the activity item from a prior env.pr_activity response (e.g. \"thread:123\", \"check:456\")."
+  includeLogs:
+    type: boolean
+    description: "Include a bounded log tail for failed CI checks when available."
+additionalProperties: false

@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import type { SandboxExecutionDto } from '@/lib/execution-api'
 import type { EnvironmentStatus } from '@/types/websocket-types'
 
-import { haltExecution, listChatExecutions } from '@/lib/execution-api'
+import { haltExecution, investigateCiFailure, listChatExecutions } from '@/lib/execution-api'
 
 const CHAT_EXECUTIONS_QUERY_KEY = 'chat-executions'
 const ENVIRONMENTS_QUERY_KEY = 'environments'
@@ -59,6 +59,18 @@ export function useHaltExecution() {
       })
       void queryClient.invalidateQueries({ queryKey: [ENVIRONMENTS_QUERY_KEY] })
       toast.success('Execution halted')
+    },
+  })
+}
+
+export function useInvestigateCiFailure(chatId: string, executionId: string) {
+  const queryClient = useQueryClient()
+  return useMutation<void, Error>({
+    mutationFn: () => investigateCiFailure(chatId, executionId),
+    onError: (error) => toast.error(error.message || 'Failed to investigate CI failure'),
+    onSuccess: () => {
+      toast.success('Agent is investigating CI failures')
+      void queryClient.invalidateQueries({ queryKey: [CHAT_EXECUTIONS_QUERY_KEY, chatId] })
     },
   })
 }

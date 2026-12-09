@@ -1,0 +1,92 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: PrActivityItemResult
+type: object
+required:
+- type
+- item
+properties:
+  type:
+    type: string
+    enum:
+    - "env_pr_activity_item"
+  prNumber:
+    type: integer
+  item:
+      type: object
+      required:
+      - id
+      properties:
+        id:
+          type: string
+        author:
+          type: string
+        updatedAt:
+          type: string
+        createdAt:
+          type: string
+        state:
+          type: string
+          description: "Execution outcome of a CI check/status (SUCCESS/FAILURE/PENDING/SKIPPED), or RESOLVED for a discussion thread. A review bot's SUCCESS means its review job completed, not that it found no issues; the verdict is in its comment/thread items."
+          enum:
+          - SUCCESS
+          - FAILURE
+          - PENDING
+          - SKIPPED
+          - RESOLVED
+        title:
+          type: string
+        url:
+          type: string
+        path:
+          type: string
+        line:
+          type: integer
+        outdated:
+          type: boolean
+        replyThreadId:
+          type: string
+        replyCommentId:
+          type: string
+        replyGeneral:
+          type: boolean
+        replyCount:
+          type: integer
+        bodyLength:
+          type: integer
+        preview:
+          type: string
+        body:
+          type: string
+        replies:
+          type: array
+          items:
+            type: object
+            properties:
+              author:
+                type: string
+              createdAt:
+                type: string
+              body:
+                type: string
+            additionalProperties: false
+        logExcerpt:
+          type: string
+        annotations:
+          type: array
+          items:
+            type: object
+            properties:
+              level:
+                type: string
+              path:
+                type: string
+              line:
+                type: integer
+              title:
+                type: string
+              message:
+                type: string
+            additionalProperties: false
+      additionalProperties: false
+
+additionalProperties: false

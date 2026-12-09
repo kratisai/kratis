@@ -30,4 +30,5 @@ public record SandboxExecutionDto(
         Double totalSpend,
         Instant usageLastUpdatedAt,
         UUID environmentId,
-        EnvironmentStatus environmentStatus) {}
+        EnvironmentStatus environmentStatus,
+        LatestPullRequestStatusDto latestPullRequest) {}

@@ -159,6 +159,7 @@ class PublishAcceptanceScenariosTest {
                 transactionManager);
 
         Team team = new Team("Acceptance Team", "Desc");
+        team.setId(UUID.randomUUID());
         ModelProvider modelProvider = new ModelProvider(
                 "OpenAI", com.kratisai.controlplane.model.ProviderType.OPENAI, "enc-key", "https://api.openai.com/v1");
         modelProvider.setTeam(team);

@@ -17,6 +17,7 @@ public interface ChatRepository extends JpaRepository<ChatEntity, UUID> {
                 c.id                    AS id,
                 c.title                 AS title,
                 c.allow_all_permissions AS allowAllPermissions,
+                c.auto_steer_ci_failures AS autoSteerCiFailures,
                 c.updated_at            AS updatedAt,
                 mem.last_message_at     AS lastMessageAt,
                 le.id                   AS latestExecutionId,
@@ -53,6 +54,8 @@ public interface ChatRepository extends JpaRepository<ChatEntity, UUID> {
         String getTitle();
 
         boolean isAllowAllPermissions();
+
+        boolean isAutoSteerCiFailures();
 
         Instant getUpdatedAt();
 
@@ -121,4 +124,8 @@ public interface ChatRepository extends JpaRepository<ChatEntity, UUID> {
     @Modifying
     @Query("UPDATE ChatEntity c SET c.allowAllPermissions = :enabled WHERE c.id = :chatId")
     int updateAllowAllPermissions(@Param("chatId") UUID chatId, @Param("enabled") boolean enabled);
+
+    @Modifying
+    @Query("UPDATE ChatEntity c SET c.autoSteerCiFailures = :enabled WHERE c.id = :chatId")
+    int updateAutoSteerCiFailures(@Param("chatId") UUID chatId, @Param("enabled") boolean enabled);
 }

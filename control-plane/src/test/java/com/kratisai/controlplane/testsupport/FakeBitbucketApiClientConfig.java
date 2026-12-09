@@ -111,6 +111,38 @@ public class FakeBitbucketApiClientConfig {
         }
 
         @Override
+        public ResponseEntity<String> getPullRequestComments(
+                String workspace, String repo, long id, int pageLength, int page, String authorization) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok(
+                    "{\"values\": [{\"id\": 101,"
+                            + " \"user\": {\"display_name\": \"reviewer\"}, \"content\": {\"raw\": \"Fix this\"},"
+                            + " \"inline\": {\"path\": \"src/App.java\", \"to\": 4}, \"created_on\": \"2024-01-01T00:00:00Z\"}]}");
+        }
+
+        @Override
+        public ResponseEntity<String> getPullRequestStatuses(
+                String workspace, String repo, long id, int pageLength, int page, String authorization) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok("{\"values\": [{\"key\": \"build\", \"name\": \"build\","
+                    + " \"state\": \"FAILED\", \"description\": \"Failed\","
+                    + " \"url\": \"https://ci.example/1\"}]}");
+        }
+
+        @Override
+        public ResponseEntity<String> createPullRequestComment(
+                String workspace, String repo, long id, java.util.Map<String, Object> body, String authorization) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.status(201).body("{\"id\": 202, \"created_on\": \"2024-01-02T00:00:00Z\"}");
+        }
+
+        @Override
         public ResponseEntity<String> createPullRequest(
                 String workspace, String repo, java.util.Map<String, Object> body, String authorization) {
             if (shouldThrow) {

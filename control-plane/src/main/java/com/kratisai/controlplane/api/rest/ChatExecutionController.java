@@ -58,6 +58,17 @@ public class ChatExecutionController {
         return ResponseEntity.accepted().build();
     }
 
+    @PostMapping("/{chatId}/executions/{executionId}/investigate-ci")
+    @Operation(
+            summary = "Investigate CI failure",
+            description =
+                    "Resumes a sleeping sandbox if needed and steers the agent to inspect failed pull request checks")
+    public ResponseEntity<Void> investigateCiFailure(@PathVariable UUID chatId, @PathVariable UUID executionId) {
+        UUID userId = SecurityUtil.getCurrentUserId();
+        sandboxExecutionService.investigateCiFailure(userId, chatId, executionId);
+        return ResponseEntity.accepted().build();
+    }
+
     @PostMapping("/{chatId}/executions/{executionId}/halt")
     @Operation(summary = "Halt execution", description = "Ends an execution; purging any redundant resources")
     public ResponseEntity<Void> haltExecution(@PathVariable UUID chatId, @PathVariable UUID executionId) {

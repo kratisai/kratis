@@ -1035,6 +1035,32 @@ class SandboxHitlControllerTest {
     }
 
     @Test
+    void resolveConsultationReply_failureIsRecordedPerQuestionAndResolutionCompletes() throws Exception {
+        registerPendingConsultation();
+        markExecutionIdle();
+
+        ResolveHitlRequest request = new ResolveHitlRequest(
+                executionId,
+                "pr-feedback-1",
+                HitlResponse.ANSWERED,
+                null,
+                Map.of("answers", Map.of("decision", Map.of("optionId", "reply", "kind", "reply"))),
+                null,
+                null);
+        mockMvc.perform(post("/api/v1/hitl/resolve")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request))
+                        .header("Authorization", "Bearer " + userAuthToken))
+                .andExpect(status().isNoContent());
+
+        SandboxExecutionActivity activity = activityRepository
+                .findByExecutionIdAndActionId(executionId, "pr-feedback-1")
+                .orElseThrow();
+        assertThat(activity.getStatus()).isEqualTo(ActivityStatus.COMPLETED);
+        assertThat(activity.getDetail()).contains("replyPosted").contains("\"replyError\"");
+    }
+
+    @Test
     void resolveHarnessQuestion_answered_dispatchesDigestSteering() throws Exception {
         markExecutionIdle();
         List<HitlQuestion> questions = List.of(new HitlQuestion(

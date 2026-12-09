@@ -9,9 +9,15 @@ import {
   fetchChat,
   fetchChats,
   unarchiveChatApi,
+  updateChatCiSteeringApi,
   updateChatPermissionsApi,
 } from '@/lib/chat-api'
 import { useAuthStore } from '@/store/auth-store'
+
+interface UpdateChatCiSteeringVariables {
+  autoSteerCiFailures: boolean
+  chatId: string
+}
 
 interface UpdateChatPermissionsVariables {
   allowAllPermissions: boolean
@@ -36,6 +42,12 @@ export function useChat(teamId: null | string | undefined, chatId: null | string
     queryFn: () => fetchChat(teamId!, chatId!),
     queryKey: ['chats', teamId, 'detail', chatId],
   })
+}
+
+export function useChatCiSteering(chatId: null | string | undefined): boolean {
+  const teamId = useAuthStore((state) => state.currentTeamId)
+  const { data: chat } = useChat(teamId, chatId)
+  return chat?.autoSteerCiFailures ?? false
 }
 
 export function useChatPermissions(chatId: null | string | undefined): boolean {
@@ -70,6 +82,19 @@ export function useUnarchiveChat(teamId: null | string | undefined) {
   const queryClient = useQueryClient()
   return useMutation<void, Error, string>({
     mutationFn: unarchiveChatApi,
+    onSuccess: () => {
+      if (teamId) {
+        void queryClient.invalidateQueries({ queryKey: ['chats', teamId] })
+      }
+    },
+  })
+}
+
+export function useUpdateChatCiSteering(teamId: null | string | undefined) {
+  const queryClient = useQueryClient()
+  return useMutation<void, Error, UpdateChatCiSteeringVariables>({
+    mutationFn: ({ autoSteerCiFailures, chatId }) =>
+      updateChatCiSteeringApi(chatId, autoSteerCiFailures),
     onSuccess: () => {
       if (teamId) {
         void queryClient.invalidateQueries({ queryKey: ['chats', teamId] })

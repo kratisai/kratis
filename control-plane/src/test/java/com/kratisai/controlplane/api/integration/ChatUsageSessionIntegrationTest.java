@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -135,6 +136,26 @@ class ChatUsageSessionIntegrationTest {
                         .map(updated -> updated.getUsage().getUsageLastUpdatedAt())
                         .filter(updatedAt -> initialUsageUpdatedAt == null || updatedAt.isAfter(initialUsageUpdatedAt))
                         .isPresent());
+        // A trailing usage sync may still be in flight; wait until the persisted timestamp stops
+        // moving, otherwise it can land after the backdate below and defeat it.
+        AtomicReference<Instant> lastSeen = new AtomicReference<>(chatUsageSessionRepository
+                .findById(session.getId())
+                .orElseThrow()
+                .getUsage()
+                .getUsageLastUpdatedAt());
+        Awaitility.await("usage syncs quiesce")
+                .atMost(Duration.ofSeconds(10))
+                .pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(500))
+                .until(() -> {
+                    Instant current = chatUsageSessionRepository
+                            .findById(session.getId())
+                            .orElseThrow()
+                            .getUsage()
+                            .getUsageLastUpdatedAt();
+                    Instant previous = lastSeen.getAndSet(current);
+                    return previous != null && current != null && previous.equals(current);
+                });
 
         // Test inactivity timeout / returning after > 4 hours spawns a new session
         UUID oldSessionId = session.getId();

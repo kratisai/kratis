@@ -69,6 +69,32 @@ public interface BitbucketApiClient {
             @RequestParam("q") String query,
             @RequestHeader("Authorization") String authorization);
 
+    @GetExchange("/repositories/{workspace}/{repo}/pullrequests/{id}/comments")
+    ResponseEntity<String> getPullRequestComments(
+            @PathVariable("workspace") String workspace,
+            @PathVariable("repo") String repo,
+            @PathVariable("id") long id,
+            @RequestParam("pagelen") int pageLength,
+            @RequestParam("page") int page,
+            @RequestHeader("Authorization") String authorization);
+
+    @GetExchange("/repositories/{workspace}/{repo}/pullrequests/{id}/statuses")
+    ResponseEntity<String> getPullRequestStatuses(
+            @PathVariable("workspace") String workspace,
+            @PathVariable("repo") String repo,
+            @PathVariable("id") long id,
+            @RequestParam("pagelen") int pageLength,
+            @RequestParam("page") int page,
+            @RequestHeader("Authorization") String authorization);
+
+    @PostExchange("/repositories/{workspace}/{repo}/pullrequests/{id}/comments")
+    ResponseEntity<String> createPullRequestComment(
+            @PathVariable("workspace") String workspace,
+            @PathVariable("repo") String repo,
+            @PathVariable("id") long id,
+            @RequestBody Map<String, Object> body,
+            @RequestHeader("Authorization") String authorization);
+
     @PostExchange("/repositories/{workspace}/{repo}/pullrequests")
     ResponseEntity<String> createPullRequest(
             @PathVariable("workspace") String workspace,

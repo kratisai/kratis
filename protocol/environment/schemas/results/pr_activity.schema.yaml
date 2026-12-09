@@ -1,0 +1,117 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: PrActivityResult
+type: object
+required:
+- type
+- checksState
+- items
+properties:
+  type:
+    type: string
+    enum:
+    - "env_pr_activity"
+  prNumber:
+    type: integer
+  state:
+    type: string
+  url:
+    type: string
+  headBranch:
+    type: string
+  baseBranch:
+    type: string
+  headSha:
+    type: string
+  checksState:
+    type: string
+    description: "Aggregate of CI check/status execution outcomes only; it is not a review verdict and does not reflect review findings."
+    enum:
+    - NONE
+    - PENDING
+    - PASSED
+    - FAILED
+  totalItems:
+    type: integer
+  nextCursor:
+    type: string
+  items:
+    type: array
+    items:
+      type: object
+      required:
+      - id
+      properties:
+        id:
+          type: string
+        author:
+          type: string
+        updatedAt:
+          type: string
+        createdAt:
+          type: string
+        state:
+          type: string
+          description: "Execution outcome of a CI check/status (SUCCESS/FAILURE/PENDING/SKIPPED), or RESOLVED for a discussion thread. A review bot's SUCCESS means its review job completed, not that it found no issues; the verdict is in its comment/thread items."
+          enum:
+          - SUCCESS
+          - FAILURE
+          - PENDING
+          - SKIPPED
+          - RESOLVED
+        title:
+          type: string
+        url:
+          type: string
+        path:
+          type: string
+        line:
+          type: integer
+        outdated:
+          type: boolean
+        replyThreadId:
+          type: string
+        replyCommentId:
+          type: string
+        replyGeneral:
+          type: boolean
+        replyCount:
+          type: integer
+        bodyLength:
+          type: integer
+        preview:
+          type: string
+        body:
+          type: string
+        replies:
+          type: array
+          items:
+            type: object
+            properties:
+              author:
+                type: string
+              createdAt:
+                type: string
+              body:
+                type: string
+            additionalProperties: false
+        logExcerpt:
+          type: string
+        annotations:
+          type: array
+          items:
+            type: object
+            properties:
+              level:
+                type: string
+              path:
+                type: string
+              line:
+                type: integer
+              title:
+                type: string
+              message:
+                type: string
+            additionalProperties: false
+      additionalProperties: false
+
+additionalProperties: false

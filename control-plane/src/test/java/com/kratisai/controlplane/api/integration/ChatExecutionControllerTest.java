@@ -464,6 +464,36 @@ class ChatExecutionControllerTest {
     }
 
     @Test
+    void investigateCiFailure_connectedExecutionAcceptsAndStartsSteering() throws Exception {
+        ExecutionEnvironment environment = new ExecutionEnvironment();
+        environment.setTeam(chat.getTeam());
+        environment.setName("CI Investigation Connector");
+        environment.setType(ExecutionEnvironmentType.CONNECTOR);
+        environment.setStatus(EnvironmentStatus.CONNECTED);
+        environment = executionEnvironmentRepository.save(environment);
+
+        SandboxExecution execution = new SandboxExecution();
+        execution.setCanvas(createSpecCanvas("ci-investigation-" + UUID.randomUUID()));
+        execution.setChat(chat);
+        execution.setEnvironment(environment);
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution = sandboxExecutionRepository.save(execution);
+
+        mockMvc.perform(post(
+                                "/api/v1/chats/{chatId}/executions/{executionId}/investigate-ci",
+                                chat.getId(),
+                                execution.getId())
+                        .header("Authorization", "Bearer " + authToken))
+                .andExpect(status().isAccepted());
+
+        assertThat(sandboxExecutionRepository
+                        .findById(execution.getId())
+                        .orElseThrow()
+                        .getStatus())
+                .isEqualTo(SandboxExecutionStatus.RUNNING);
+    }
+
+    @Test
     void haltExecution_sandboxPurgesEnvironmentAndCompletesExecution() throws Exception {
         ExecutionEnvironment environment = new ExecutionEnvironment();
         environment.setTeam(chat.getTeam());

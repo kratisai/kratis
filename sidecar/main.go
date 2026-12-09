@@ -99,9 +99,24 @@ func shouldRunShareCLI(args []string) ([]string, bool) {
 	return nil, false
 }
 
+// shouldRunPrCLI reports whether os.Args invokes the kratis-pr CLI alias or subcommand,
+// returning the CLI argument slice when true.
+func shouldRunPrCLI(args []string) ([]string, bool) {
+	if len(args) > 0 && filepath.Base(args[0]) == "kratis-pr" {
+		return args[1:], true
+	}
+	if len(args) > 1 && args[1] == "pr" {
+		return args[2:], true
+	}
+	return nil, false
+}
+
 func main() {
 	if shareArgs, ok := shouldRunShareCLI(os.Args); ok {
 		os.Exit(rpc.RunShareCLI(shareArgs, os.Stdout, os.Stderr))
+	}
+	if prArgs, ok := shouldRunPrCLI(os.Args); ok {
+		os.Exit(rpc.RunPrCLI(prArgs, os.Stdout, os.Stderr))
 	}
 
 	cfg, err := ParseConfig(os.Args[1:])

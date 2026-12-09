@@ -331,6 +331,48 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
         }
     }
 
+    /** List the normalized pull request activity feed (threads, comments, reviews, checks), most recent first. */
+    record PrActivity(
+            @JsonProperty("executionId") String executionId,
+            @JsonProperty("prNumber") Long prNumber,
+            @JsonProperty("cursor") String cursor,
+            @JsonProperty("limit") Integer limit,
+            @JsonProperty("unresolvedOnly") Boolean unresolvedOnly,
+            @JsonProperty("includeOutdated") Boolean includeOutdated,
+            @JsonProperty("failedOnly") Boolean failedOnly)
+            implements InboundRequestPayload {
+        public static final String METHOD = "env.pr_activity";
+
+        @Override
+        public String method() {
+            return METHOD;
+        }
+
+        public PrActivity {
+            Objects.requireNonNull(executionId, "executionId is required");
+        }
+    }
+
+    /** Fetch one activity item with full body and any check detail. */
+    record PrActivityItem(
+            @JsonProperty("executionId") String executionId,
+            @JsonProperty("prNumber") Long prNumber,
+            @JsonProperty("itemId") String itemId,
+            @JsonProperty("includeLogs") Boolean includeLogs)
+            implements InboundRequestPayload {
+        public static final String METHOD = "env.pr_activity_item";
+
+        @Override
+        public String method() {
+            return METHOD;
+        }
+
+        public PrActivityItem {
+            Objects.requireNonNull(executionId, "executionId is required");
+            Objects.requireNonNull(itemId, "itemId is required");
+        }
+    }
+
     /** Report agent activity on an execution. */
     record Activity(
             @JsonProperty("activityType") ActivityType activityType,

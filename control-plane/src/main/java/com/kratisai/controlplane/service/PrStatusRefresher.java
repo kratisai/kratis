@@ -4,8 +4,10 @@ import com.kratisai.controlplane.git.credential.GitAuthMaterial;
 import com.kratisai.controlplane.git.provider.RepoProvider;
 import com.kratisai.controlplane.git.provider.RepoProviderRegistry;
 import com.kratisai.controlplane.model.ChangeSet;
+import com.kratisai.controlplane.model.PrChecksState;
 import com.kratisai.controlplane.model.PublishedPrStatus;
 import com.kratisai.controlplane.model.Repository;
+import com.kratisai.controlplane.model.SandboxExecution;
 import com.kratisai.controlplane.model.event.ExecutionStatusChangedEvent;
 import com.kratisai.controlplane.repository.ChangeSetRepository;
 import java.time.Instant;
@@ -19,25 +21,33 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Loads the graph needed to query a provider and persists the observed status in short, separate
- * transactions so one failing pull request cannot abort the rest of a polling batch.
+ * Transactional persistence half of {@link PrStatusPoller}. Keeps DB locks out of remote HTTP
+ * calls by loading the polling target in one short read-only transaction and applying the
+ * observed PR / CI status in another.
  */
 @Service
 public class PrStatusRefresher {
 
+    public record PollTarget(
+            long prNumber,
+            PublishedPrStatus currentStatus,
+            Repository repository,
+            RepoProvider provider,
+            GitAuthMaterial auth) {}
+
     private final ChangeSetRepository changeSetRepository;
-    private final GitCredentialResolver credentialResolver;
-    private final RepoProviderRegistry providerRegistry;
+    private final GitCredentialResolver gitCredentialResolver;
+    private final RepoProviderRegistry repoProviderRegistry;
     private final ApplicationEventPublisher eventPublisher;
 
     public PrStatusRefresher(
             ChangeSetRepository changeSetRepository,
-            GitCredentialResolver credentialResolver,
-            RepoProviderRegistry providerRegistry,
+            GitCredentialResolver gitCredentialResolver,
+            RepoProviderRegistry repoProviderRegistry,
             ApplicationEventPublisher eventPublisher) {
         this.changeSetRepository = Objects.requireNonNull(changeSetRepository);
-        this.credentialResolver = Objects.requireNonNull(credentialResolver);
-        this.providerRegistry = Objects.requireNonNull(providerRegistry);
+        this.gitCredentialResolver = Objects.requireNonNull(gitCredentialResolver);
+        this.repoProviderRegistry = Objects.requireNonNull(repoProviderRegistry);
         this.eventPublisher = Objects.requireNonNull(eventPublisher);
     }
 
@@ -48,51 +58,80 @@ public class PrStatusRefresher {
 
     @Transactional(readOnly = true)
     public Optional<PollTarget> load(UUID changeSetId) {
-        return changeSetRepository.findWithPollingGraphById(changeSetId).flatMap(changeSet -> {
-            Repository repository = changeSet.getExecution().getRepository();
-            if (repository == null || changeSet.getPrNumber() == null) {
-                return Optional.empty();
-            }
-            return Optional.of(new PollTarget(
-                    changeSet.getPrNumber(),
-                    changeSet.getPrStatus(),
-                    repository,
-                    providerRegistry.getProvider(repository),
-                    credentialResolver.resolve(repository)));
-        });
+        Optional<ChangeSet> found = changeSetRepository.findWithPollingGraphById(changeSetId);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        ChangeSet changeSet = found.get();
+        SandboxExecution execution = changeSet.getExecution();
+        Repository repository = execution.getRepository();
+        if (changeSet.getPrNumber() == null || repository == null) {
+            return Optional.empty();
+        }
+        RepoProvider provider = repoProviderRegistry.getProvider(repository);
+        if (!provider.supportsPullRequests()) {
+            return Optional.empty();
+        }
+        GitAuthMaterial auth = gitCredentialResolver.resolve(repository);
+        return Optional.of(
+                new PollTarget(changeSet.getPrNumber(), changeSet.getPrStatus(), repository, provider, auth));
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void apply(UUID changeSetId, PublishedPrStatus observedStatus, Instant mergedAt) {
         ChangeSet changeSet =
                 changeSetRepository.findWithPollingGraphById(changeSetId).orElse(null);
-        if (changeSet == null || changeSet.getPrStatus() == observedStatus) {
+        if (changeSet == null || observedStatus == null) {
+            return;
+        }
+        PublishedPrStatus previous = changeSet.getPrStatus();
+        boolean changed = previous != observedStatus;
+        if (observedStatus == PublishedPrStatus.MERGED && changeSet.getPrMergedAt() == null) {
+            changeSet.setPrMergedAt(mergedAt != null ? mergedAt : Instant.now());
+            changed = true;
+        }
+        if (!changed) {
             return;
         }
         changeSet.setPrStatus(observedStatus);
-        if (observedStatus == PublishedPrStatus.MERGED) {
-            changeSet.setPrMergedAt(mergedAt != null ? mergedAt : Instant.now());
-        }
         changeSetRepository.save(changeSet);
-        if (observedStatus == PublishedPrStatus.MERGED || observedStatus == PublishedPrStatus.CLOSED) {
-            var execution = changeSet.getExecution();
-            var chat = execution.getChat();
-            eventPublisher.publishEvent(
-                    new ExecutionStatusChangedEvent(chat.getTeam().getId(), chat.getId(), execution.getId()));
-        }
+        SandboxExecution execution = changeSet.getExecution();
+        eventPublisher.publishEvent(new ExecutionStatusChangedEvent(
+                execution.getChat().getTeam().getId(), execution.getChat().getId(), execution.getId()));
     }
 
-    public record PollTarget(
-            long prNumber,
-            PublishedPrStatus currentStatus,
-            Repository repository,
-            RepoProvider provider,
-            GitAuthMaterial auth) {
-
-        public PollTarget {
-            Objects.requireNonNull(repository);
-            Objects.requireNonNull(provider);
-            Objects.requireNonNull(auth);
+    /**
+     * Persists the latest aggregated CI check state and returns {@code true} iff this call
+     * atomically transitioned the change set into {@link PrChecksState#FAILED}.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean applyChecks(UUID changeSetId, PrChecksState nextState) {
+        if (nextState == null) {
+            return false;
         }
+        ChangeSet changeSet =
+                changeSetRepository.findWithPollingGraphById(changeSetId).orElse(null);
+        if (changeSet == null) {
+            return false;
+        }
+        boolean transitionedToFailed = false;
+        boolean changed = false;
+
+        if (nextState == PrChecksState.FAILED) {
+            transitionedToFailed =
+                    changeSetRepository.transitionPrChecksStateToFailed(changeSetId, PrChecksState.FAILED) > 0;
+            changed = transitionedToFailed;
+        } else if (changeSet.getPrChecksState() != nextState) {
+            changeSet.setPrChecksState(nextState);
+            changeSetRepository.save(changeSet);
+            changed = true;
+        }
+
+        if (changed) {
+            SandboxExecution execution = changeSet.getExecution();
+            eventPublisher.publishEvent(new ExecutionStatusChangedEvent(
+                    execution.getChat().getTeam().getId(), execution.getChat().getId(), execution.getId()));
+        }
+        return transitionedToFailed;
     }
 }

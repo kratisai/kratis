@@ -278,7 +278,7 @@ class GitLabApiServiceTest {
                   "target_branch": "main",
                   "sha": "head-sha"
                 }""";
-        when(gitLabApiClient.getMergeRequest(any(UriBuilderFactory.class), eq("group%2Fsub"), eq(42L), eq("tok")))
+        when(gitLabApiClient.getMergeRequest(any(UriBuilderFactory.class), eq("group/sub"), eq(42L), eq("tok")))
                 .thenReturn(ResponseEntity.ok(json));
 
         PullRequestSnapshot snapshot = service.getMergeRequest("group/sub", 42L, "tok", "https://gitlab.com");

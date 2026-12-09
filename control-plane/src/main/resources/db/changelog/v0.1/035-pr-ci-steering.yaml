@@ -1,0 +1,38 @@
+databaseChangeLog:
+  - changeSet:
+      id: 035-pr-ci-steering
+      author: kratis
+      changes:
+        - addColumn:
+            tableName: chats
+            columns:
+              - column:
+                  name: auto_steer_ci_failures
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+                  constraints:
+                    nullable: false
+        - addColumn:
+            tableName: change_sets
+            columns:
+              - column:
+                  name: pr_checks_state
+                  type: VARCHAR(32)
+              - column:
+                  name: ci_auto_steer_count
+                  type: INT
+                  defaultValueNumeric: 0
+                  constraints:
+                    nullable: false
+        - addColumn:
+            tableName: sandbox_executions
+            columns:
+              - column:
+                  name: pending_system_steer_prompt
+                  type: TEXT
+        - createIndex:
+            tableName: sandbox_executions
+            indexName: idx_sandbox_executions_environment_id
+            columns:
+              - column:
+                  name: environment_id

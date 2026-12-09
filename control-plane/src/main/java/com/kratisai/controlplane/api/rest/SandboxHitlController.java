@@ -26,6 +26,7 @@ import com.kratisai.controlplane.repository.SandboxExecutionRepository;
 import com.kratisai.controlplane.repository.TeamMemberRepository;
 import com.kratisai.controlplane.repository.UserRepository;
 import com.kratisai.controlplane.service.ExecutionActivityPersistenceService;
+import com.kratisai.controlplane.service.PrFeedbackConsultationService;
 import com.kratisai.controlplane.service.SandboxExecutionService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -83,6 +84,7 @@ public class SandboxHitlController {
     private final ExecutionActivityPersistenceService activityPersistenceService;
     private final ApplicationEventPublisher eventPublisher;
     private final SandboxExecutionService sandboxExecutionService;
+    private final PrFeedbackConsultationService prFeedbackConsultationService;
     private final TransactionTemplate writeTemplate;
     private final TransactionTemplate readTemplate;
 
@@ -95,6 +97,7 @@ public class SandboxHitlController {
             ExecutionActivityPersistenceService activityPersistenceService,
             ApplicationEventPublisher eventPublisher,
             SandboxExecutionService sandboxExecutionService,
+            PrFeedbackConsultationService prFeedbackConsultationService,
             PlatformTransactionManager transactionManager) {
         this.sandboxExecutionRepository = sandboxExecutionRepository;
         this.hitlRuleRepository = hitlRuleRepository;
@@ -104,6 +107,7 @@ public class SandboxHitlController {
         this.activityPersistenceService = activityPersistenceService;
         this.eventPublisher = eventPublisher;
         this.sandboxExecutionService = sandboxExecutionService;
+        this.prFeedbackConsultationService = prFeedbackConsultationService;
         this.writeTemplate = new TransactionTemplate(transactionManager);
         this.readTemplate = new TransactionTemplate(transactionManager);
         this.readTemplate.setReadOnly(true);
@@ -144,11 +148,18 @@ public class SandboxHitlController {
             resolvedContent = Collections.unmodifiableMap(withFeedback);
         }
 
+        // External PR replies run outside the DB lock. Claim the activity atomically first so a
+        // concurrent resolve fails fast instead of posting the same replies twice.
         boolean claimsActivity = inBandStructuredQuestions && request.response() == HitlResponse.ANSWERED;
         if (claimsActivity) {
             claimActivityForResolution(request);
         }
         try {
+            if (inBandStructuredQuestions && request.response() == HitlResponse.ANSWERED) {
+                resolvedContent = prFeedbackConsultationService.resolveConsultationReplies(
+                        request.executionId(), prepared.hitl(), resolvedContent, request.feedback());
+            }
+
             final Map<String, Object> finalContent = resolvedContent;
             writeTemplate.executeWithoutResult(status ->
                     commitResolution(request, userId, inBandStructuredQuestions, finalContent, claimsActivity));

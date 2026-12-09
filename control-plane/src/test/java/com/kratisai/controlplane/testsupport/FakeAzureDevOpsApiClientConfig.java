@@ -143,6 +143,73 @@ public class FakeAzureDevOpsApiClientConfig {
         }
 
         @Override
+        public ResponseEntity<String> getPullRequestThreads(
+                UriBuilderFactory baseUri,
+                String project,
+                String repository,
+                long pullRequestId,
+                String apiVersion,
+                String continuationToken,
+                String authorization) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok("{\"value\": [{\"id\": 1, \"status\": \"active\","
+                    + " \"threadContext\": {\"filePath\": \"/src/App.java\", \"rightFileStart\": {\"line\": 3}},"
+                    + " \"comments\": [{\"id\": 1, \"author\": {\"displayName\": \"reviewer\"},"
+                    + " \"content\": \"Fix this\", \"publishedDate\": \"2024-01-01T00:00:00Z\"}]}]}");
+        }
+
+        @Override
+        public ResponseEntity<String> getPullRequestStatuses(
+                UriBuilderFactory baseUri,
+                String project,
+                String repository,
+                long pullRequestId,
+                String apiVersion,
+                String continuationToken,
+                String authorization) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok("{\"value\": [{\"id\": 1, \"state\": \"failed\","
+                    + " \"description\": \"Failed\", \"targetUrl\": \"https://ci.example/1\","
+                    + " \"context\": {\"name\": \"build\"}}]}");
+        }
+
+        @Override
+        public ResponseEntity<String> replyToThread(
+                UriBuilderFactory baseUri,
+                String project,
+                String repository,
+                long pullRequestId,
+                long threadId,
+                String apiVersion,
+                java.util.Map<String, Object> body,
+                String authorization) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok("{\"id\": 2, \"publishedDate\": \"2024-01-02T00:00:00Z\"}");
+        }
+
+        @Override
+        public ResponseEntity<String> createThread(
+                UriBuilderFactory baseUri,
+                String project,
+                String repository,
+                long pullRequestId,
+                String apiVersion,
+                java.util.Map<String, Object> body,
+                String authorization) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok(
+                    "{\"id\": 3, \"comments\": [{\"id\": 4," + " \"publishedDate\": \"2024-01-02T00:00:00Z\"}]}");
+        }
+
+        @Override
         public ResponseEntity<String> createPullRequest(
                 UriBuilderFactory baseUri,
                 String project,
