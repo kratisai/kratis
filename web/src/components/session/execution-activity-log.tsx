@@ -132,7 +132,6 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
   const [elementScrollElement, setElementScrollElement] = useState<HTMLElement | null>(null)
   const [scrollMargin, setScrollMargin] = useState(0)
   const isNearBottomRef = useRef(true)
-  const suppressScrollEventRef = useRef(false)
   const lastScrolledHitlIdRef = useRef<string | undefined>(undefined)
   const hasActivities = activities.length > 0
   const renderItems = useMemo(() => deriveAttachmentGroups(activities), [activities])
@@ -219,7 +218,6 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
 
   useEffect(() => {
     const updateNearBottom = () => {
-      if (suppressScrollEventRef.current) return
       isNearBottomRef.current = isScrollElementNearBottom(scrollElement)
     }
     const suppressToBottomOnWheel = (event: WheelEvent) => {
@@ -245,12 +243,7 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
     // Instant (not smooth) scrolling: smooth animations restart on every stream event and jump
     // against a moving target. Suppressed while a HITL prompt is open so it stays in view.
     if (hitlActivityId !== undefined || !isNearBottomRef.current) return
-    suppressScrollEventRef.current = true
-    try {
-      scrollElementToBottom(scrollElement)
-    } finally {
-      suppressScrollEventRef.current = false
-    }
+    scrollElementToBottom(scrollElement)
     return undefined
   }, [hitlActivityId, scrollElement, virtualTotalSize])
 

@@ -419,7 +419,7 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
                 || message.contains("mount callback failed");
     }
 
-    private static void sleepBeforeSnapshotRetry(int attempt) {
+    void sleepBeforeSnapshotRetry(int attempt) {
         try {
             Thread.sleep(500L * attempt);
         } catch (InterruptedException interrupted) {

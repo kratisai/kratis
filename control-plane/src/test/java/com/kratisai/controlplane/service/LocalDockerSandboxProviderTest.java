@@ -1566,6 +1566,119 @@ class LocalDockerSandboxProviderTest {
     }
 
     @Test
+    void testSuspendRetriesTransientSnapshotExportFailureAndRecovers() throws Exception {
+        UUID envUuid = UUID.randomUUID();
+        AtomicInteger commitAttempts = new AtomicInteger();
+        LocalDockerSandboxProvider spied = spy(provider);
+        doNothing().when(spied).sleepBeforeSnapshotRetry(anyInt());
+
+        when(mockProcessExecutor.execute(any(), any(), any())).thenAnswer(invocation -> {
+            List<String> cmd = invocation.getArgument(0);
+            if (cmd.size() >= 2 && "docker".equals(cmd.get(0)) && "commit".equals(cmd.get(1))) {
+                int attempt = commitAttempts.incrementAndGet();
+                if (attempt == 1) {
+                    return result(1, "failed to export layer: write /var/lib/docker: broken pipe");
+                }
+                if (attempt == 2) {
+                    return result(1, "Error response from daemon: archive/tar: write too long");
+                }
+                return result(0, "sha256:new\n");
+            }
+            if (cmd.contains("ps")) {
+                return removedInTest.contains("runner-container-id")
+                        ? result(0, "")
+                        : result(0, "runner-container-id\n");
+            }
+            return defaultMockResult(cmd);
+        });
+
+        assertThat(spied.suspend(envUuid)).isTrue();
+        assertThat(commitAttempts.get()).isEqualTo(3);
+        verify(spied).sleepBeforeSnapshotRetry(1);
+        verify(spied).sleepBeforeSnapshotRetry(2);
+        verify(mockProcessExecutor)
+                .execute(eq(List.of("docker", "rm", "-f", "-v", "runner-container-id")), any(), any());
+    }
+
+    @Test
+    void testSuspendRethrowsAfterMaxTransientSnapshotExportFailures() throws Exception {
+        UUID envUuid = UUID.randomUUID();
+        AtomicInteger commitAttempts = new AtomicInteger();
+        LocalDockerSandboxProvider spied = spy(provider);
+        doNothing().when(spied).sleepBeforeSnapshotRetry(anyInt());
+
+        when(mockProcessExecutor.execute(any(), any(), any())).thenAnswer(invocation -> {
+            List<String> cmd = invocation.getArgument(0);
+            if (cmd.size() >= 2 && "docker".equals(cmd.get(0)) && "commit".equals(cmd.get(1))) {
+                commitAttempts.incrementAndGet();
+                return result(1, "mount callback failed on layer export");
+            }
+            if (cmd.contains("ps")) {
+                return result(0, "runner-container-id\n");
+            }
+            return defaultMockResult(cmd);
+        });
+
+        assertThatThrownBy(() -> spied.suspend(envUuid))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("mount callback failed");
+        assertThat(commitAttempts.get()).isEqualTo(3);
+        verify(spied, times(2)).sleepBeforeSnapshotRetry(anyInt());
+        verify(mockProcessExecutor, never()).execute(argThat(cmd -> cmd.contains("rm")), any(), any());
+    }
+
+    @Test
+    void testSuspendRethrowsImmediatelyOnNonTransientSnapshotFailure() throws Exception {
+        UUID envUuid = UUID.randomUUID();
+        AtomicInteger commitAttempts = new AtomicInteger();
+        LocalDockerSandboxProvider spied = spy(provider);
+        doNothing().when(spied).sleepBeforeSnapshotRetry(anyInt());
+
+        when(mockProcessExecutor.execute(any(), any(), any())).thenAnswer(invocation -> {
+            List<String> cmd = invocation.getArgument(0);
+            if (cmd.size() >= 2 && "docker".equals(cmd.get(0)) && "commit".equals(cmd.get(1))) {
+                commitAttempts.incrementAndGet();
+                return result(1, "No space left on device");
+            }
+            if (cmd.contains("ps")) {
+                return result(0, "runner-container-id\n");
+            }
+            return defaultMockResult(cmd);
+        });
+
+        assertThatThrownBy(() -> spied.suspend(envUuid))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("No space left on device");
+        assertThat(commitAttempts.get()).isEqualTo(1);
+        verify(spied, never()).sleepBeforeSnapshotRetry(anyInt());
+    }
+
+    @Test
+    void testSuspendPreservesInterruptAndThrowsWhenSnapshotRetrySleepInterrupted() throws Exception {
+        UUID envUuid = UUID.randomUUID();
+        when(mockProcessExecutor.execute(any(), any(), any())).thenAnswer(invocation -> {
+            List<String> cmd = invocation.getArgument(0);
+            if (cmd.size() >= 2 && "docker".equals(cmd.get(0)) && "commit".equals(cmd.get(1))) {
+                return result(1, "failed to export layer");
+            }
+            if (cmd.contains("ps")) {
+                return result(0, "runner-container-id\n");
+            }
+            return defaultMockResult(cmd);
+        });
+
+        Thread.currentThread().interrupt();
+        try {
+            assertThatThrownBy(() -> provider.suspend(envUuid))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("Interrupted while retrying sandbox snapshot commit");
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
     void testResolveSandboxHostWithoutGateway() {
         assertThat(LocalDockerSandboxProvider.resolveSandboxHost(null, null, false))
                 .isNull();
