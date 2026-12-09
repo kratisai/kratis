@@ -47,6 +47,20 @@ jobs:
       - name: Run Tests with Coverage
         run: npm run coverage
 
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright Visual/E2E Tests
+        run: npm run test:e2e
+
+      - name: Upload Playwright Failure Artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results
+          path: .kratis/test-results/playwright
+          if-no-files-found: ignore
+
       - name: Vitest Coverage Report
         uses: davelosert/vitest-coverage-report-action@v2
         # Fork PRs get a read-only GITHUB_TOKEN and cannot comment; skip the report for them.

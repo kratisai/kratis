@@ -67,6 +67,7 @@ export default defineConfig({
       },
     },
     environment: 'jsdom',
+    exclude: ['tests.e2e/**', '**/node_modules/**', '**/dist/**'],
     globals: true,
     onStackTrace: (_error, frame) => {
       if (testMode === 'summary') return false;

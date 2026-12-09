@@ -7,6 +7,7 @@ description: "Writes tests for the React/TypeScript web frontend. Use when addin
 
 | Level | Location | When to Use |
 |-------|----------|-------------|
+| **Playwright visual / E2E tests** | `web/tests.e2e/<feature>.spec.ts` | Viewport layout, overflow, and multi-step browser checks (`npm run test:e2e`) |
 | **Integration tests** | `web/tests/integration/<feature>-flow.test.tsx` | User flows, multi-component interactions, hooks + stores + TanStack Query together |
 | **Component tests** | `web/tests/components/<path>.test.tsx` | Simple, isolated rendering of a single component |
 | **Lib / hook tests** | `web/tests/lib/`, `web/tests/hooks/` | Pure helpers and hooks with no UI |

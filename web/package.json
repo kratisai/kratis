@@ -18,7 +18,8 @@
     "test:summary": "TEST_MODE=summary vitest run --reporter=dot",
     "test:full": "TEST_MODE=full vitest run",
     "test:watch": "vitest",
-    "coverage": "vitest run --coverage"
+    "coverage": "vitest run --coverage",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@git-diff-view/react": "0.1.7",
@@ -38,6 +39,7 @@
     "@tailwindcss/vite": "4.3.0",
     "@tanstack/react-query": "^5.100.11",
     "@tanstack/react-router": "1.170.15",
+    "@tanstack/react-virtual": "3.14.32",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "date-fns": "4.1.0",
@@ -61,6 +63,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/postcss": "^4.2.0",
     "@tanstack/eslint-plugin-query": "^5.81.2",
     "@testing-library/dom": "10.4.1",
