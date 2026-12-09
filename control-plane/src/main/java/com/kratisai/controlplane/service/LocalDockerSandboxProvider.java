@@ -431,7 +431,6 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
     private void commitSnapshot(String envId, String runnerRef) {
         String snapshot = snapshotRef(envId);
         String previousImageId = imageIdOf(snapshot);
-        RuntimeException lastFailure = null;
         for (int attempt = 1; attempt <= SNAPSHOT_COMMIT_ATTEMPTS; attempt++) {
             try {
                 executeCommand(
@@ -447,10 +446,8 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
                                 "LABEL kratis.role=runner",
                                 runnerRef,
                                 snapshot));
-                lastFailure = null;
                 break;
             } catch (RuntimeException e) {
-                lastFailure = e;
                 if (attempt == SNAPSHOT_COMMIT_ATTEMPTS || !isTransientSnapshotExportFailure(e)) {
                     throw e;
                 }
@@ -461,9 +458,6 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
                         SNAPSHOT_COMMIT_ATTEMPTS);
                 sleepBeforeSnapshotRetry(attempt);
             }
-        }
-        if (lastFailure != null) {
-            throw lastFailure;
         }
         String committedImageId = imageIdOf(snapshot);
         if (previousImageId != null && !previousImageId.equals(committedImageId)) {
