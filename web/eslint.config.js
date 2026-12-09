@@ -9,7 +9,14 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist', 'node_modules', 'coverage', 'src/components/ui', 'eslint.config.js']),
+  globalIgnores([
+    'dist',
+    'node_modules',
+    'coverage',
+    'src/components/ui',
+    'eslint.config.js',
+    'test-results/**',
+  ]),
 
   // Base TypeScript config
   {
