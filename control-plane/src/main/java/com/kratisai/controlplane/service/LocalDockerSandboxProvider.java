@@ -409,22 +409,62 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
         }
     }
 
+    private static boolean isTransientSnapshotExportFailure(RuntimeException e) {
+        String message = e.getMessage();
+        if (message == null) {
+            return false;
+        }
+        return message.contains("failed to export layer")
+                || message.contains("archive/tar: write too long")
+                || message.contains("mount callback failed");
+    }
+
+    private static void sleepBeforeSnapshotRetry(int attempt) {
+        try {
+            Thread.sleep(500L * attempt);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while retrying sandbox snapshot commit", interrupted);
+        }
+    }
+
     private void commitSnapshot(String envId, String runnerRef) {
         String snapshot = snapshotRef(envId);
         String previousImageId = imageIdOf(snapshot);
-        executeCommand(
-                "Committing sandbox snapshot",
-                List.of(
-                        "docker",
-                        "commit",
-                        "--change",
-                        "LABEL kratis.instance.id=" + instanceId,
-                        "--change",
-                        "LABEL kratis.sandbox.id=" + envId,
-                        "--change",
-                        "LABEL kratis.role=runner",
-                        runnerRef,
-                        snapshot));
+        RuntimeException lastFailure = null;
+        for (int attempt = 1; attempt <= SNAPSHOT_COMMIT_ATTEMPTS; attempt++) {
+            try {
+                executeCommand(
+                        "Committing sandbox snapshot",
+                        List.of(
+                                "docker",
+                                "commit",
+                                "--change",
+                                "LABEL kratis.instance.id=" + instanceId,
+                                "--change",
+                                "LABEL kratis.sandbox.id=" + envId,
+                                "--change",
+                                "LABEL kratis.role=runner",
+                                runnerRef,
+                                snapshot));
+                lastFailure = null;
+                break;
+            } catch (RuntimeException e) {
+                lastFailure = e;
+                if (attempt == SNAPSHOT_COMMIT_ATTEMPTS || !isTransientSnapshotExportFailure(e)) {
+                    throw e;
+                }
+                logger.warn(
+                        "Snapshot commit for environment {} hit a transient export race (attempt {}/{}); retrying",
+                        envId,
+                        attempt,
+                        SNAPSHOT_COMMIT_ATTEMPTS);
+                sleepBeforeSnapshotRetry(attempt);
+            }
+        }
+        if (lastFailure != null) {
+            throw lastFailure;
+        }
         String committedImageId = imageIdOf(snapshot);
         if (previousImageId != null && !previousImageId.equals(committedImageId)) {
             try {
@@ -477,11 +517,13 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
     }
 
     private static final String SANDBOX_SUBNET_PREFIX = "10.210.";
-    private static final int SANDBOX_SUBNET_POOL_SIZE = 256;
+    private static final int SANDBOX_SUBNET_POOL_SIZE = 4096;
+    private static final int SANDBOX_SUBNET_HOST_BITS = 4;
+    private static final int SNAPSHOT_COMMIT_ATTEMPTS = 3;
     private static final String SUBNET_INSPECT_FORMAT = "{{range .IPAM.Config}}{{.Subnet}} {{end}}";
 
     /**
-     * Allocates the first free /24 in the sandbox pool from the daemon's live state. A counter
+     * Allocates the first free /28 in the sandbox pool from the daemon's live state. A counter
      * cannot work here: it resets with the JVM and is per-process, while networks outlive a
      * control-plane restart and several instances (or a test JVM) may share one daemon.
      */
@@ -499,7 +541,7 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
                 executeCommand("Creating docker network", networkCreateCommand(envId, networkName, subnet));
                 return;
             } catch (RuntimeException createFailure) {
-                // Another process may have claimed the same /24 between listing and creating.
+                // Another process may have claimed the same /28 between listing and creating.
                 if (!isSubnetPoolOverlap(createFailure)) {
                     throw createFailure;
                 }
@@ -508,7 +550,7 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
             }
         }
         throw new IllegalStateException(
-                "No free /24 in " + SANDBOX_SUBNET_PREFIX + "0.0/16 for sandbox network " + networkName, lastOverlap);
+                "No free /28 in " + SANDBOX_SUBNET_PREFIX + "0.0/16 for sandbox network " + networkName, lastOverlap);
     }
 
     private List<long[]> usedSandboxSubnetRanges() {
@@ -518,7 +560,7 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
             long[] self = ipv4Range(controlPlaneAddress + "/32");
             if (self != null) {
                 // The runner dials the control plane at host.docker.internal, pinned to this
-                // container's own address under a nested daemon. A /24 that contains it would
+                // container's own address under a nested daemon. A subnet that contains it would
                 // swallow the address as an on-link route with no owner, so reserve that subnet.
                 List<long[]> reserved = new ArrayList<>(used);
                 reserved.add(self);
@@ -555,7 +597,7 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
 
     private String nextFreeSandboxSubnet(Set<String> attempted, List<long[]> used) {
         for (int idx = 0; idx < SANDBOX_SUBNET_POOL_SIZE; idx++) {
-            String candidate = SANDBOX_SUBNET_PREFIX + idx + ".0/24";
+            String candidate = sandboxSubnetForIndex(idx);
             if (attempted.contains(candidate)) {
                 continue;
             }
@@ -565,6 +607,16 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
             }
         }
         return null;
+    }
+
+    /** Maps a pool index to its /28 CIDR inside {@code 10.210.0.0/16}. */
+    static String sandboxSubnetForIndex(int idx) {
+        if (idx < 0 || idx >= SANDBOX_SUBNET_POOL_SIZE) {
+            throw new IllegalArgumentException("Sandbox subnet index out of range: " + idx);
+        }
+        int hostBits = SANDBOX_SUBNET_HOST_BITS;
+        int step = 1 << hostBits;
+        return SANDBOX_SUBNET_PREFIX + (idx / step) + "." + ((idx % step) * step) + "/" + (32 - hostBits);
     }
 
     private List<long[]> listUsedIpv4Ranges() {
@@ -1099,7 +1151,7 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
         }
 
         // Remove network. Disconnect first: a stopped but still-attached container blocks
-        // `network rm` and would otherwise leak one /24 from the daemon pool per sandbox.
+        // `network rm` and would otherwise leak one subnet from the daemon pool per sandbox.
         String networkName = networkName(envId);
         if (ownsNetwork(networkName)) {
             forceDisconnectAll(networkName);

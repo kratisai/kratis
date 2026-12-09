@@ -232,7 +232,7 @@ class LocalDockerSandboxProviderTest {
         verify(mockProcessExecutor)
                 .execute(
                         argThat(cmd ->
-                                cmd.contains("create") && cmd.contains("network") && cmd.contains("10.210.3.0/24")),
+                                cmd.contains("create") && cmd.contains("network") && cmd.contains("10.210.2.0/28")),
                         any(),
                         any());
     }
@@ -263,13 +263,13 @@ class LocalDockerSandboxProviderTest {
         verify(mockProcessExecutor)
                 .execute(
                         argThat(cmd ->
-                                cmd.contains("create") && cmd.contains("network") && cmd.contains("10.210.0.0/24")),
+                                cmd.contains("create") && cmd.contains("network") && cmd.contains("10.210.0.0/28")),
                         any(),
                         any());
         verify(mockProcessExecutor)
                 .execute(
                         argThat(cmd ->
-                                cmd.contains("create") && cmd.contains("network") && cmd.contains("10.210.1.0/24")),
+                                cmd.contains("create") && cmd.contains("network") && cmd.contains("10.210.0.16/28")),
                         any(),
                         any());
     }
@@ -290,7 +290,7 @@ class LocalDockerSandboxProviderTest {
 
         assertThatThrownBy(() -> pinned.spawnSandbox(newEnvironment(UUID.randomUUID())))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("No free /24");
+                .hasMessageContaining("No free /28");
 
         verify(mockProcessExecutor, never())
                 .execute(argThat(cmd -> cmd.contains("create") && cmd.contains("network")), any(), any());
@@ -298,7 +298,7 @@ class LocalDockerSandboxProviderTest {
 
     @Test
     void testSpawnSandboxSkipsTheSubnetThatContainsTheControlPlaneAddress() throws Exception {
-        // No networks are on the daemon; the first free /24 is 10.210.0.0/24, which would
+        // No networks are on the daemon; the first free /28 is 10.210.0.0/28, which would
         // swallow the pinned control plane address 10.210.0.3 as an unowned on-link address.
         when(mockProcessExecutor.execute(any(), any(), any()))
                 .thenAnswer(invocation -> defaultMockResult(invocation.getArgument(0)));
@@ -309,11 +309,11 @@ class LocalDockerSandboxProviderTest {
         verify(mockProcessExecutor)
                 .execute(
                         argThat(cmd ->
-                                cmd.contains("create") && cmd.contains("network") && cmd.contains("10.210.1.0/24")),
+                                cmd.contains("create") && cmd.contains("network") && cmd.contains("10.210.0.16/28")),
                         any(),
                         any());
         verify(mockProcessExecutor, never())
-                .execute(argThat(cmd -> cmd.contains("network") && cmd.contains("10.210.0.0/24")), any(), any());
+                .execute(argThat(cmd -> cmd.contains("network") && cmd.contains("10.210.0.0/28")), any(), any());
     }
 
     @Test
@@ -335,10 +335,11 @@ class LocalDockerSandboxProviderTest {
         verify(mockProcessExecutor)
                 .execute(
                         argThat(cmd ->
-                                cmd.contains("create") && cmd.contains("network") && cmd.contains("10.210.3.0/24")),
+                                cmd.contains("create") && cmd.contains("network") && cmd.contains("10.210.2.16/28")),
                         any(),
                         any());
-        verify(mockProcessExecutor, never()).execute(argThat(cmd -> cmd.contains("10.210.2.0/24")), any(), any());
+        verify(mockProcessExecutor, never())
+                .execute(argThat(cmd -> cmd.contains("network") && cmd.contains("10.210.2.0/28")), any(), any());
     }
 
     @Test
@@ -366,9 +367,20 @@ class LocalDockerSandboxProviderTest {
         verify(mockProcessExecutor)
                 .execute(
                         argThat(cmd ->
-                                cmd.contains("create") && cmd.contains("network") && cmd.contains("10.210.1.0/24")),
+                                cmd.contains("create") && cmd.contains("network") && cmd.contains("10.210.1.0/28")),
                         any(),
                         any());
+    }
+
+    @Test
+    void testSandboxSubnetPoolCoversFourThousandNinetySixSlots() {
+        assertThat(LocalDockerSandboxProvider.sandboxSubnetForIndex(0)).isEqualTo("10.210.0.0/28");
+        assertThat(LocalDockerSandboxProvider.sandboxSubnetForIndex(1)).isEqualTo("10.210.0.16/28");
+        assertThat(LocalDockerSandboxProvider.sandboxSubnetForIndex(15)).isEqualTo("10.210.0.240/28");
+        assertThat(LocalDockerSandboxProvider.sandboxSubnetForIndex(16)).isEqualTo("10.210.1.0/28");
+        assertThat(LocalDockerSandboxProvider.sandboxSubnetForIndex(4095)).isEqualTo("10.210.255.240/28");
+        assertThatThrownBy(() -> LocalDockerSandboxProvider.sandboxSubnetForIndex(4096))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
