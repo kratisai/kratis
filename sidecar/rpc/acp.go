@@ -78,14 +78,13 @@ func (c *Client) launchAcpAgentProcess(agentCommand string, logFiles []string, r
 		c.SendOutput(fmt.Sprintf("[ACP] Tailing agent logs: %s", strings.Join(logFiles, ", ")), "stdout")
 	}
 
-	c.ensureShareShim()
-	agentEnv := c.agentEnv()
+	agentEnv := c.prepareAgentEnv()
 	if c.terminalManager != nil {
 		c.terminalManager.SetEnv(agentEnv)
 	}
 
-	// Source the persisted environment file before running the agent command
-	agentCmd := fmt.Sprintf("set -a && . %s 2>/dev/null; set +a; %s", envFile, agentCommand)
+	// Re-prepend shimDir after .kratis-env so setup-time PATH exports cannot shadow kratis-pr.
+	agentCmd := buildAcpShellCommand(envFile, c.cliBinDir(), agentCommand)
 	cmd := exec.CommandContext(context.Background(), "sh", "-c", agentCmd) //nolint:gosec // G204: launches the ACP agent binary via shell
 	c.mu.Lock()
 	cmd.Dir = workspace
@@ -282,6 +281,13 @@ func truncateReason(msg string) string {
 		return msg
 	}
 	return string(runes[:maxReasonRunes]) + "…"
+}
+
+func buildAcpShellCommand(envFile, shimBinDir, agentCommand string) string {
+	return fmt.Sprintf(
+		"set -a && . %s 2>/dev/null; set +a; export PATH=%s:\"$PATH\"; %s",
+		shellSingleQuote(envFile), shellSingleQuote(shimBinDir), agentCommand,
+	)
 }
 
 // ExecuteCancelAgent cancels the ACP agent process gracefully.

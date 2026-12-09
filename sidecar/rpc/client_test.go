@@ -1053,19 +1053,22 @@ func TestHandleServerRequest_CheckoutDispatch(t *testing.T) {
 	errChan := make(chan error, 1)
 	go c.readLoop(errChan)
 
-	// Dispatch env.checkout with valid params - will fail because path doesn't exist
-	// but it exercises the dispatch path through handleServerRequest
+	// Dispatch env.checkout with a local source that does not exist. The clone
+	// fails fast without touching the network, but the dispatch path through
+	// handleServerRequest still emits checkout_complete.
 	c.handleServerRequest(JsonRpcRequest{
 		Method: "env.checkout",
 		Params: map[string]interface{}{
-			"url":    "https://github.com/test/repo.git",
+			"url":    "file://" + filepath.Join(t.TempDir(), "missing-repository"),
 			"branch": "main",
 		},
 		ID: uint64(701),
 	})
 
-	// Wait for checkout_complete notification (the checkout will fail but dispatch succeeds)
-	time.Sleep(500 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for !gotCheckout.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	if !gotCheckout.Load() {
 		t.Error("expected env.checkout_complete notification from checkout dispatch")

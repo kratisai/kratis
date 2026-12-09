@@ -80,6 +80,8 @@ func (m *mockEventSink) CreateElicitation(_ acp.ElicitationRequest) (acp.Elicita
 
 func (m *mockEventSink) DeliverSuggestion(_ acp.SuggestionRequest) {}
 
+func (m *mockEventSink) DeliverQuestion(_ acp.QuestionRequest) {}
+
 func (m *mockEventSink) CancelPendingHitl() {
 	m.cancelOnce.Do(func() {
 		close(m.permCancelChan)

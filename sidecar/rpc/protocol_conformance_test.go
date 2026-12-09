@@ -359,6 +359,7 @@ var enumClosedSets = map[string][]string{
 	"kratis-connector/rpc.GitDiffStatus":          {"MODIFIED", "ADDED", "DELETED", "RENAMED"},
 	"kratis-connector/rpc.CheckoutStatus":         {"success", "failed"},
 	"kratis-connector/rpc.HitlKind":               {"approval", "question"},
+	"kratis-connector/rpc.QuestionOptionKind":     {"decision", "reply", "custom"},
 	"kratis-connector/rpc.HitlResponse":           {"approved", "answered", "declined", "cancelled"},
 	"kratis-connector/rpc.ApprovalOptionKind":     {"allow_once", "allow_always", "reject_once", "reject_always"},
 	"kratis-connector/rpc.CredentialType":         {"GITHUB_APP", "PAT", "SSH_KEY"},

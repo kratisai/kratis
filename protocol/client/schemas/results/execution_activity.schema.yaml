@@ -197,6 +197,60 @@ properties:
                 type: string
           form:
             type: object
+          questions:
+            type: array
+            items:
+              type: object
+              required:
+              - id
+              - title
+              - options
+              properties:
+                id:
+                  type: string
+                title:
+                  type: string
+                description:
+                  type: string
+                required:
+                  type: boolean
+                options:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                    - id
+                    - label
+                    - kind
+                    properties:
+                      id:
+                        type: string
+                      label:
+                        type: string
+                      description:
+                        type: string
+                      kind:
+                        type: string
+                        enum:
+                        - "decision"
+                        - "reply"
+                        - "custom"
+                      reply:
+                        type: object
+                        properties:
+                          prNumber:
+                            type: integer
+                          threadId:
+                            type: string
+                          commentId:
+                            type: string
+                          generalComment:
+                            type: boolean
+                          body:
+                            type: string
+                        additionalProperties: false
+                    additionalProperties: false
+              additionalProperties: false
           response:
             type: string
             enum:

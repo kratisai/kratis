@@ -6,6 +6,8 @@ import com.kratisai.controlplane.api.wsdto.ActivityDetail;
 import com.kratisai.controlplane.api.wsdto.ActivityHitl;
 import com.kratisai.controlplane.api.wsdto.ActivityStatus;
 import com.kratisai.controlplane.api.wsdto.HitlKind;
+import com.kratisai.controlplane.api.wsdto.HitlQuestion;
+import com.kratisai.controlplane.api.wsdto.HitlQuestionOption;
 import com.kratisai.controlplane.api.wsdto.HitlResolution;
 import com.kratisai.controlplane.api.wsdto.HitlResolver;
 import com.kratisai.controlplane.api.wsdto.HitlResponse;
@@ -30,17 +32,23 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -59,6 +67,14 @@ public class SandboxHitlController {
             "System notice: the agent's suggestion was dismissed without a follow-up being applied; "
                     + "nothing to act on. Continue the task appropriately or wait for explicit direction.";
 
+    static final String HARNESS_QUESTION_UNANSWERED_NOTICE =
+            "System notice: the agent's question was dismissed without an answer; "
+                    + "continue the task appropriately or wait for explicit direction.";
+
+    private static final String SUGGESTION_FORM_MARKER = "x-kratis-suggestion";
+    private static final String HARNESS_QUESTION_FORM_MARKER = "x-kratis-harness-question";
+    private static final int MAX_QUESTION_ANSWER_TEXT = 4000;
+
     private final SandboxExecutionRepository sandboxExecutionRepository;
     private final HitlRuleRepository hitlRuleRepository;
     private final TeamMemberRepository teamMemberRepository;
@@ -67,6 +83,8 @@ public class SandboxHitlController {
     private final ExecutionActivityPersistenceService activityPersistenceService;
     private final ApplicationEventPublisher eventPublisher;
     private final SandboxExecutionService sandboxExecutionService;
+    private final TransactionTemplate writeTemplate;
+    private final TransactionTemplate readTemplate;
 
     public SandboxHitlController(
             SandboxExecutionRepository sandboxExecutionRepository,
@@ -76,7 +94,8 @@ public class SandboxHitlController {
             SandboxExecutionActivityRepository activityRepository,
             ExecutionActivityPersistenceService activityPersistenceService,
             ApplicationEventPublisher eventPublisher,
-            SandboxExecutionService sandboxExecutionService) {
+            SandboxExecutionService sandboxExecutionService,
+            PlatformTransactionManager transactionManager) {
         this.sandboxExecutionRepository = sandboxExecutionRepository;
         this.hitlRuleRepository = hitlRuleRepository;
         this.teamMemberRepository = teamMemberRepository;
@@ -85,6 +104,9 @@ public class SandboxHitlController {
         this.activityPersistenceService = activityPersistenceService;
         this.eventPublisher = eventPublisher;
         this.sandboxExecutionService = sandboxExecutionService;
+        this.writeTemplate = new TransactionTemplate(transactionManager);
+        this.readTemplate = new TransactionTemplate(transactionManager);
+        this.readTemplate.setReadOnly(true);
     }
 
     @PostMapping("/resolve")
@@ -95,12 +117,91 @@ public class SandboxHitlController {
                             + "Suggestion questions (harness suggestion tool calls) steer the agent per their form: content.direction (an alternative user direction) "
                             + "wins over content.followUp (the chosen suggested prompt); an empty answer or declined/cancelled dismisses the suggestion. "
                             + "An optional feedback note is delivered to the agent as steering guidance after the resolution; it replaces the dismissal steer when present.")
-    @Transactional
     public ResponseEntity<Void> resolveHitl(@Valid @RequestBody ResolveHitlRequest request) {
         UUID userId = SecurityUtil.getCurrentUserId();
+        PreparedResolution prepared = readTemplate.execute(status -> prepareResolution(request, userId));
+        Objects.requireNonNull(prepared);
+
+        boolean structuredQuestions = prepared.kind() == HitlKind.QUESTION
+                && prepared.hitl().questions() != null
+                && !prepared.hitl().questions().isEmpty()
+                && !isSuggestionForm(prepared.hitl().form());
+        // Harness `question` waiters are fire-and-forget on the sidecar and advance only via
+        // out-of-band steering, so only true in-band consultations skip steering on ANSWERED.
+        boolean inBandStructuredQuestions =
+                structuredQuestions && !isHarnessQuestionForm(prepared.hitl().form());
+
+        Map<String, Object> resolvedContent = request.content();
+        if (structuredQuestions
+                && request.response() == HitlResponse.ANSWERED
+                && request.feedback() != null
+                && !request.feedback().isBlank()) {
+            Map<String, Object> withFeedback = new LinkedHashMap<>();
+            if (resolvedContent != null) {
+                withFeedback.putAll(resolvedContent);
+            }
+            withFeedback.putIfAbsent("feedback", request.feedback());
+            resolvedContent = Collections.unmodifiableMap(withFeedback);
+        }
+
+        boolean claimsActivity = inBandStructuredQuestions && request.response() == HitlResponse.ANSWERED;
+        if (claimsActivity) {
+            claimActivityForResolution(request);
+        }
+        try {
+            final Map<String, Object> finalContent = resolvedContent;
+            writeTemplate.executeWithoutResult(status ->
+                    commitResolution(request, userId, inBandStructuredQuestions, finalContent, claimsActivity));
+        } catch (RuntimeException e) {
+            if (claimsActivity) {
+                releaseResolutionClaim(request);
+            }
+            throw e;
+        }
+
+        logger.info(
+                "Resolved HITL '{}' (kind={}, response={}) for execution {} by user {}",
+                request.actionId(),
+                prepared.kind(),
+                request.response(),
+                request.executionId(),
+                userId);
+        return ResponseEntity.noContent().build();
+    }
+
+    private void claimActivityForResolution(ResolveHitlRequest request) {
+        Integer claimed = writeTemplate.execute(status -> activityRepository.transitionStatus(
+                request.executionId(),
+                request.actionId(),
+                ActivityStatus.PENDING,
+                ActivityStatus.IN_PROGRESS,
+                Instant.now()));
+        if (claimed == null || claimed == 0) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "This request has expired or was resolved elsewhere");
+        }
+    }
+
+    private void releaseResolutionClaim(ResolveHitlRequest request) {
+        try {
+            writeTemplate.executeWithoutResult(status -> activityRepository.transitionStatus(
+                    request.executionId(),
+                    request.actionId(),
+                    ActivityStatus.IN_PROGRESS,
+                    ActivityStatus.PENDING,
+                    Instant.now()));
+        } catch (RuntimeException e) {
+            logger.warn(
+                    "Failed to release resolution claim for HITL '{}' in execution {}",
+                    request.actionId(),
+                    request.executionId(),
+                    e);
+        }
+    }
+
+    private PreparedResolution prepareResolution(ResolveHitlRequest request, UUID userId) {
         SandboxExecution execution = findAndVerifyMembership(request.executionId(), userId);
         UUID teamId = execution.getEnvironment().getTeam().getId();
-
         SandboxExecutionActivity activity = activityRepository
                 .findByExecutionIdAndActionId(request.executionId(), request.actionId())
                 .orElseThrow(() ->
@@ -114,25 +215,55 @@ public class SandboxHitlController {
         if (hitl == null || hitl.kind() == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "HITL request has no resolvable state");
         }
+        HitlResponse response = request.response();
+        HitlKind kind = hitl.kind();
+        if (kind == HitlKind.APPROVAL) {
+            validateApprovalResponse(response, request.optionId());
+            validateKnownOption(hitl, request.optionId());
+        } else {
+            validateQuestionResponse(response);
+            if (isSuggestionForm(hitl.form())) {
+                validateQuestionContent(request.content());
+            } else if (response == HitlResponse.ANSWERED) {
+                validateRequiredAnswers(hitl.questions(), request.content());
+            }
+            if (request.rules() != null && !request.rules().isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "rules are only valid for approvals");
+            }
+        }
+        return new PreparedResolution(teamId, kind, hitl);
+    }
+
+    private void commitResolution(
+            ResolveHitlRequest request,
+            UUID userId,
+            boolean inBandStructuredQuestions,
+            Map<String, Object> finalContent,
+            boolean claimed) {
+        SandboxExecution execution = findAndVerifyMembership(request.executionId(), userId);
+        UUID teamId = execution.getEnvironment().getTeam().getId();
+        SandboxExecutionActivity activity = activityRepository
+                .findByExecutionIdAndActionIdForUpdate(request.executionId(), request.actionId())
+                .orElseThrow(() ->
+                        new ResponseStatusException(HttpStatus.NOT_FOUND, "No HITL request exists for this action"));
+        ActivityStatus expected = claimed ? ActivityStatus.IN_PROGRESS : ActivityStatus.PENDING;
+        if (activity.getStatus() != expected) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "This HITL request has expired or was resolved elsewhere");
+        }
+        ActivityDetail detail = activityPersistenceService.detailOf(activity);
+        ActivityHitl hitl = detail != null ? detail.hitl() : null;
+        if (hitl == null || hitl.kind() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "HITL request has no resolvable state");
+        }
 
         HitlResponse response = request.response();
         User resolvingUser = userRepository
                 .findById(userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
-
         HitlKind kind = hitl.kind();
         if (kind == HitlKind.APPROVAL) {
-            validateApprovalResponse(response, request.optionId());
-            validateKnownOption(hitl, request.optionId());
             persistRememberedRules(request, response, execution, teamId, resolvingUser);
-        } else {
-            validateQuestionResponse(response);
-            if (isSuggestionForm(hitl.form())) {
-                validateQuestionContent(request.content());
-            }
-            if (request.rules() != null && !request.rules().isEmpty()) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "rules are only valid for approvals");
-            }
         }
 
         eventPublisher.publishEvent(new SandboxExecutionHitlResolvedEvent(
@@ -143,19 +274,12 @@ public class SandboxHitlController {
                         kind,
                         response,
                         request.optionId(),
-                        request.content(),
+                        finalContent,
                         HitlResolver.user(userId, resolvingUser.getDisplayName()))));
 
-        dispatchFeedbackSteering(request, execution, kind, hitl);
-
-        logger.info(
-                "Resolved HITL '{}' (kind={}, response={}) for execution {} by user {}",
-                request.actionId(),
-                kind,
-                response,
-                request.executionId(),
-                userId);
-        return ResponseEntity.noContent().build();
+        if (!inBandStructuredQuestions || response != HitlResponse.ANSWERED) {
+            dispatchFeedbackSteering(request, execution, kind, hitl);
+        }
     }
 
     private void dispatchFeedbackSteering(
@@ -167,7 +291,12 @@ public class SandboxHitlController {
             return;
         }
         if (!isSuggestionForm(hitl.form())) {
-            // Generic elicitation: only the feedback note steers, as before.
+            if (isHarnessQuestionForm(hitl.form())) {
+                steeringAfterCommit(
+                        execution,
+                        harnessQuestionSteeringPrompt(hitl, request.response(), request.content(), request.feedback()));
+                return;
+            }
             if (request.feedback() != null) {
                 steeringAfterCommit(execution, questionFeedbackPrompt(request.feedback()));
             }
@@ -185,10 +314,32 @@ public class SandboxHitlController {
         steeringAfterCommit(execution, DISMISSED_SUGGESTION_NOTICE);
     }
 
-    /** Resolves the suggestion answer into the text to dispatch: an explicit alternative direction wins over the suggested prompt; null when neither was provided. */
+    /**
+     * Resolves the suggestion answer into the text to dispatch: an explicit
+     * alternative direction
+     * wins over the suggested prompt; null when neither was provided. Supports both
+     * the unified
+     * {@code answers.followUp} shape and legacy {@code followUp}/{@code direction}
+     * flat maps.
+     */
     static String suggestionSteeringTarget(Map<String, Object> content) {
         if (content == null) {
             return null;
+        }
+        Object rawAnswers = content.get("answers");
+        if (rawAnswers instanceof Map<?, ?> answersMap) {
+            Object rawFollowUp = answersMap.get("followUp");
+            if (rawFollowUp instanceof Map<?, ?> entry) {
+                String kind = asText(entry.get("kind"));
+                String text = asText(entry.get("text"));
+                String optionId = asText(entry.get("optionId"));
+                if ("custom".equals(kind) || "custom".equals(optionId)) {
+                    return text != null ? "Instead of the agent's suggestion, the user directs: " + text : null;
+                }
+                if (optionId != null) {
+                    return "The user applied the agent's suggested follow-up. Address exactly this: " + optionId;
+                }
+            }
         }
         String direction = contentText(content, "direction");
         if (direction != null) {
@@ -201,21 +352,144 @@ public class SandboxHitlController {
         return null;
     }
 
-    /** Marker key the sidecar embeds in its own question form; generic elicitations that merely define followUp/direction keys must not match. */
-    private static final String SUGGESTION_FORM_MARKER = "x-kratis-suggestion";
+    /** The agent's `question` tool translation: resolution steers with the answer digest. */
+    private static final int MAX_STEERING_ANSWER_TEXT = 4000;
+
+    static boolean isHarnessQuestionForm(Map<String, Object> form) {
+        return form != null && Boolean.TRUE.equals(form.get(HARNESS_QUESTION_FORM_MARKER));
+    }
+
+    /**
+     * Builds the steering prompt for a harness question tool call from the
+     * submitted answers and any attached feedback. The blocked harness prompt
+     * unblocks on the next turn, so the digest must carry the decision itself.
+     */
+    static String harnessQuestionSteeringPrompt(
+            ActivityHitl hitl, HitlResponse response, Map<String, Object> content, String feedback) {
+        if (response != HitlResponse.ANSWERED) {
+            if (feedback != null && !feedback.isBlank()) {
+                return "System notice: the user did not answer the agent's question ("
+                        + response.name().toLowerCase(Locale.ROOT)
+                        + "). Additional guidance: "
+                        + truncateAnswer(feedback.trim());
+            }
+            return HARNESS_QUESTION_UNANSWERED_NOTICE;
+        }
+        StringBuilder prompt = new StringBuilder("System notice: the user answered the agent's question.");
+        List<HitlQuestion> questions = hitl.questions();
+        boolean answeredAnything = false;
+        if (questions != null && content != null && content.get("answers") instanceof Map<?, ?> answers) {
+            for (HitlQuestion question : questions) {
+                Object rawEntry = answers.get(question.id());
+                if (!(rawEntry instanceof Map<?, ?> entry)) {
+                    continue;
+                }
+                String text = asText(entry.get("text"));
+                String optionId = asText(entry.get("optionId"));
+                String answer = text != null && !text.isBlank() ? text : selectorAnswer(question, optionId);
+                if (answer == null || answer.isBlank()) {
+                    continue;
+                }
+                prompt.append("\n- ").append(question.title()).append(": ").append(truncateAnswer(answer));
+                answeredAnything = true;
+            }
+        }
+        if (feedback != null && !feedback.isBlank()) {
+            prompt.append("\nAdditional guidance: ").append(truncateAnswer(feedback.trim()));
+            answeredAnything = true;
+        }
+        if (!answeredAnything) {
+            return HARNESS_QUESTION_UNANSWERED_NOTICE;
+        }
+        return prompt.toString();
+    }
+
+    /** Resolves the selected option's label for a decision/reply answer without a typed text. */
+    private static String selectorAnswer(HitlQuestion question, String optionId) {
+        if (optionId == null) {
+            return null;
+        }
+        for (HitlQuestionOption option : question.options()) {
+            if (optionId.equals(option.id())) {
+                return option.label();
+            }
+        }
+        return null;
+    }
+
+    private static String truncateAnswer(String answer) {
+        if (answer.length() <= MAX_STEERING_ANSWER_TEXT) {
+            return answer;
+        }
+        return answer.substring(0, MAX_STEERING_ANSWER_TEXT) + "…";
+    }
 
     static boolean isSuggestionForm(Map<String, Object> form) {
         return form != null && Boolean.TRUE.equals(form.get(SUGGESTION_FORM_MARKER));
     }
 
     private static String contentText(Map<String, Object> content, String key) {
-        Object value = content.get(key);
+        return asText(content.get(key));
+    }
+
+    private static String asText(Object value) {
         return value instanceof String text && !text.isBlank() ? text.trim() : null;
     }
 
-    private static final int MAX_QUESTION_ANSWER_TEXT = 4000;
+    private static void validateRequiredAnswers(List<HitlQuestion> questions, Map<String, Object> content) {
+        if (questions == null || questions.isEmpty()) {
+            return;
+        }
+        Map<String, Object> answers = extractAnswers(content);
+        for (HitlQuestion question : questions) {
+            if (Boolean.FALSE.equals(question.required())) {
+                continue;
+            }
+            Object raw = answers.get(question.id());
+            if (raw == null || isBlankAnswer(raw)) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Missing answer for required question: " + question.id());
+            }
+        }
+    }
 
-    /** Bounded steering payloads: only the suggestion contract keys, sparing generic schema answers. */
+    private static Map<String, Object> extractAnswers(Map<String, Object> content) {
+        if (content == null) {
+            return Map.of();
+        }
+        Object nested = content.get("answers");
+        if (nested instanceof Map<?, ?> answers) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : answers.entrySet()) {
+                if (entry.getKey() instanceof String key) {
+                    result.put(key, entry.getValue());
+                }
+            }
+            return result;
+        }
+        return content;
+    }
+
+    private static boolean isBlankAnswer(Object raw) {
+        if (raw instanceof String text) {
+            return text.isBlank();
+        }
+        if (raw instanceof Map<?, ?> answer) {
+            Object optionId = answer.get("optionId");
+            Object text = answer.get("text");
+            boolean hasOption = optionId instanceof String id && !id.isBlank();
+            boolean hasText = text instanceof String value && !value.isBlank();
+            return !hasOption && !hasText;
+        }
+        if (raw instanceof Collection<?> values) {
+            return values.isEmpty();
+        }
+        if (raw instanceof Object[] values) {
+            return values.length == 0;
+        }
+        return false;
+    }
+
     private static void validateQuestionContent(Map<String, Object> content) {
         if (content == null) {
             return;
@@ -226,6 +500,36 @@ public class SandboxHitlController {
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST,
                         "Question answer '" + key + "' exceeds " + MAX_QUESTION_ANSWER_TEXT + " characters");
+            }
+        }
+        if (content.get("answers") instanceof Map<?, ?> answers) {
+            for (Map.Entry<?, ?> entry : answers.entrySet()) {
+                Object rawValue = entry.getValue();
+                if (rawValue == null) {
+                    continue;
+                }
+                String text;
+                if (rawValue instanceof String rawText) {
+                    text = rawText;
+                } else if (rawValue instanceof Map<?, ?> answer) {
+                    Object rawAnswerText = answer.get("text");
+                    if (rawAnswerText != null && !(rawAnswerText instanceof String)) {
+                        throw new ResponseStatusException(
+                                HttpStatus.BAD_REQUEST,
+                                "Question answer '" + entry.getKey() + "' text must be a string");
+                    }
+                    text = (String) rawAnswerText;
+                } else {
+                    throw new ResponseStatusException(
+                            HttpStatus.BAD_REQUEST,
+                            "Question answer '" + entry.getKey() + "' must be a string or answer object");
+                }
+                if (text != null && text.length() > MAX_QUESTION_ANSWER_TEXT) {
+                    throw new ResponseStatusException(
+                            HttpStatus.BAD_REQUEST,
+                            "Question answer '" + entry.getKey() + "' exceeds " + MAX_QUESTION_ANSWER_TEXT
+                                    + " characters");
+                }
             }
         }
     }
@@ -331,4 +635,6 @@ public class SandboxHitlController {
         }
         return execution;
     }
+
+    private record PreparedResolution(UUID teamId, HitlKind kind, ActivityHitl hitl) {}
 }

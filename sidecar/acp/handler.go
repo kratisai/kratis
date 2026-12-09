@@ -18,6 +18,7 @@ type EventSink interface {
 	RequestPermission(req PermissionRequest) (selectedOptionID string, err error)
 	CreateElicitation(req ElicitationRequest) (ElicitationResult, error)
 	DeliverSuggestion(req SuggestionRequest)
+	DeliverQuestion(req QuestionRequest)
 	PermissionCancelChan() <-chan struct{}
 }
 
@@ -235,7 +236,7 @@ func (h *Handler) debugf(format string, args ...interface{}) {
 	log.Printf("%s", msg)
 	if !h.debug {
 		for _, prefix := range []string{
-			"[NOTIF]", "[REQ]", "[PERM]", "[ACP][TERM]", "[ACP][PERM]", "[ACP][FS]", "[ACP][TIMING]", "[ACP][MSGID]", "[ACP][SUGGEST]",
+			"[NOTIF]", "[REQ]", "[PERM]", "[ACP][TERM]", "[ACP][PERM]", "[ACP][FS]", "[ACP][TIMING]", "[ACP][MSGID]", "[ACP][SUGGEST]", "[ACP][QUESTION]",
 		} {
 			if strings.HasPrefix(msg, prefix) {
 				return

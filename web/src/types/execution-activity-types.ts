@@ -8,11 +8,15 @@ import type {
   ApprovalOptionKind,
   CommandSegment,
   HitlKind,
+  HitlQuestion,
+  HitlQuestionOption,
+  HitlReplyTarget,
   HitlResolver,
   HitlResolverKind,
   HitlResponse,
   PermissionOption,
   PlanEntry,
+  QuestionOptionKind,
 } from './websocket-types'
 
 export type {
@@ -25,11 +29,15 @@ export type {
   ApprovalOptionKind,
   CommandSegment,
   HitlKind,
+  HitlQuestion,
+  HitlQuestionOption,
+  HitlReplyTarget,
   HitlResolver,
   HitlResolverKind,
   HitlResponse,
   PermissionOption,
   PlanEntry,
+  QuestionOptionKind,
 }
 
 export type Activity =
@@ -104,6 +112,7 @@ export interface ElicitationActivity extends BaseActivity {
   detail?: ActivityDetail
   form?: Record<string, unknown>
   message: string
+  questions?: HitlQuestion[]
   response?: HitlResponse
   type: 'elicitation'
 }

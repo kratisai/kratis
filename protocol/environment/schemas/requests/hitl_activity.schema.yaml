@@ -74,7 +74,70 @@ properties:
           type: integer
   form:
     type: object
-    description: JSON Schema for the expected answer (kind=question).
+    description: Legacy or raw JSON Schema for the expected answer (kind=question).
+  questions:
+    type: array
+    description: Structured questions presented to the user (kind=question).
+    items:
+      type: object
+      required:
+      - id
+      - title
+      - options
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        required:
+          type: boolean
+        options:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - label
+            - kind
+            properties:
+              id:
+                type: string
+              label:
+                type: string
+              description:
+                type: string
+              kind:
+                type: string
+                enum:
+                - "decision"
+                - "reply"
+                - "custom"
+              reply:
+                type: object
+                properties:
+                  prNumber:
+                    type: integer
+                  threadId:
+                    type: string
+                  commentId:
+                    type: string
+                  generalComment:
+                    type: boolean
+                  body:
+                    type: string
+                additionalProperties: false
+            allOf:
+              - if:
+                  properties:
+                    kind:
+                      const: "reply"
+                then:
+                  required:
+                  - reply
+            additionalProperties: false
+      additionalProperties: false
 allOf:
   - if:
       properties:
@@ -83,4 +146,20 @@ allOf:
     then:
       required:
       - options
+  - if:
+      properties:
+        kind:
+          const: "question"
+    then:
+      anyOf:
+        - required:
+          - questions
+          properties:
+            questions:
+              minItems: 1
+        - required:
+          - form
+          properties:
+            form:
+              minProperties: 1
 additionalProperties: false

@@ -120,6 +120,16 @@ interface ExecutionActivityLogProps {
 const RELATIVE_TIME_REFRESH_MS = 30_000
 const RelativeNowContext = createContext<null | number>(null)
 
+interface ResolvedAnswerRecord {
+  kind?: string
+  optionId?: string
+  replyBody?: string
+  replyError?: string
+  replyPosted?: boolean
+  replyUrl?: string
+  text?: string
+}
+
 export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps) {
   const activities = useActivityStore(
     (state) => state.activitiesByExecution[executionId] ?? EMPTY_ACTIVITIES,
@@ -830,6 +840,7 @@ function ElicitationActivityItem({
   return (
     <ActivityItemShell
       activity={activity}
+      content={<ResolvedElicitationContent activity={activity} />}
       executionId={executionId}
       icon={
         <>
@@ -993,6 +1004,16 @@ function ExpandedUserMessageBubble({
       </div>
     </div>
   )
+}
+
+function extractResolvedAnswers(
+  activity: ElicitationActivity,
+): null | Partial<Record<string, ResolvedAnswerRecord>> {
+  const rawAnswers = activity.content?.answers
+  if (rawAnswers && typeof rawAnswers === 'object' && !Array.isArray(rawAnswers)) {
+    return rawAnswers
+  }
+  return null
 }
 
 function formatRemaining(milliseconds: number): string {
@@ -1242,6 +1263,56 @@ function PublishActivityItem({
       title={activityTitle(activity)}
       trailing={<ActivityTimestamp timestamp={activity.startedAt} />}
     />
+  )
+}
+
+function ResolvedElicitationContent({ activity }: { activity: ElicitationActivity }) {
+  const answers = extractResolvedAnswers(activity)
+  const feedback =
+    typeof activity.content?.feedback === 'string' ? activity.content.feedback.trim() : ''
+  const questions = activity.questions ?? []
+
+  if (answers && questions.length > 0) {
+    return (
+      <div className="space-y-2 text-xs">
+        {questions.map((question) => {
+          const entry = answers[question.id]
+          const selectedOpt = question.options.find((opt) => opt.id === entry?.optionId)
+          const answerText = entry?.text?.trim() || selectedOpt?.label || entry?.optionId || '—'
+          return (
+            <div
+              className="border-border/60 bg-background/60 space-y-1 rounded border p-2"
+              key={question.id}
+            >
+              <div className="text-foreground font-medium">{question.title}</div>
+              <div className="text-muted-foreground">Selected: {answerText}</div>
+              {entry?.replyPosted === true && entry.replyUrl && isSafeHttpUrl(entry.replyUrl) && (
+                <a
+                  className="inline-flex items-center gap-1 text-emerald-600 hover:underline dark:text-emerald-400"
+                  href={entry.replyUrl}
+                  rel="noopener noreferrer"
+                  target="_blank"
+                >
+                  Reply posted
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+            </div>
+          )
+        })}
+        {feedback && <div className="text-muted-foreground">Feedback: {feedback}</div>}
+      </div>
+    )
+  }
+
+  if (!activity.content || Object.keys(activity.content).length === 0) {
+    return null
+  }
+
+  return (
+    <pre className="text-muted-foreground overflow-x-auto text-xs whitespace-pre-wrap">
+      {JSON.stringify(activity.content, null, 2)}
+    </pre>
   )
 }
 

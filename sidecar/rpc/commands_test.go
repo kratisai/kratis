@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -392,4 +393,83 @@ func TestExecuteExec_EmptyCommand(t *testing.T) {
 		t.Errorf("expected failed for empty command, got %s", result.Status)
 	}
 	c.Close()
+}
+
+func TestExecuteExec_PersistEnvExcludesSocketVars(t *testing.T) {
+	var gotResponse atomic.Bool
+
+	srv := newTestServer(t, func(conn *websocket.Conn) {
+		defer func() { _ = conn.Close() }()
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var envelope map[string]interface{}
+			if json.Unmarshal(msg, &envelope) != nil {
+				continue
+			}
+			if _, hasMethod := envelope["method"]; !hasMethod {
+				gotResponse.Store(true)
+			}
+		}
+	})
+
+	c := connectClient(t, wsURL(srv), "tok")
+	c.workspace = t.TempDir()
+	c.stateDir = t.TempDir()
+	c.mu.Lock()
+	c.cliSocket = "/tmp/kratis-test-volatile.sock"
+	c.mu.Unlock()
+	errChan := make(chan error, 1)
+	go c.readLoop(errChan)
+
+	c.ExecuteExec(ExecParams{Command: "export KRATIS_TEST_SOCKET_PERSIST=1 KRATIS_TEST_SCRIPT='echo $KRATIS_CLI_SOCKET'", PersistEnv: true}, uint64(1))
+	deadline := time.Now().Add(3 * time.Second)
+	for !gotResponse.Load() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !gotResponse.Load() {
+		t.Fatal("timeout on persist exec")
+	}
+
+	data, err := os.ReadFile(c.envFilePath())
+	if err != nil {
+		t.Fatalf("read env file: %v", err)
+	}
+	content := string(data)
+	for _, line := range strings.Split(content, "\n") {
+		for _, name := range []string{"KRATIS_CLI_SOCKET", "KRATIS_SHARE_SOCKET", "KRATIS_PR_SOCKET"} {
+			if strings.Contains(line, name+"=") && !strings.Contains(line, "KRATIS_TEST_SCRIPT") {
+				t.Errorf("persisted env file contains volatile socket var %s:\n%s", name, content)
+			}
+		}
+	}
+	if !strings.Contains(content, "KRATIS_TEST_SOCKET_PERSIST") {
+		t.Errorf("persisted env file is missing the exported test variable:\n%s", content)
+	}
+	if !strings.Contains(content, "KRATIS_TEST_SCRIPT") {
+		t.Errorf("persisted env file dropped a variable mentioning KRATIS_CLI_SOCKET in its value:\n%s", content)
+	}
+	c.Close()
+}
+
+func TestWriteAtomicFile_RenameFailureRemovesTempFile(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "shim")
+	if err := os.MkdirAll(filepath.Join(target, "nested"), 0o700); err != nil {
+		t.Fatalf("prepare non-empty directory target: %v", err)
+	}
+
+	if err := writeAtomicFile(target, []byte("#!/bin/sh\n"), 0o700); err == nil {
+		t.Fatal("expected rename onto a non-empty directory to fail")
+	}
+
+	leftovers, err := filepath.Glob(filepath.Join(dir, ".kratis-cli-*"))
+	if err != nil {
+		t.Fatalf("glob temp files: %v", err)
+	}
+	if len(leftovers) != 0 {
+		t.Fatalf("expected no leaked temp files, found %v", leftovers)
+	}
 }

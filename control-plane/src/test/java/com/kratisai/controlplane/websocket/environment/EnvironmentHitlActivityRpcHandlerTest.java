@@ -1,6 +1,7 @@
 package com.kratisai.controlplane.websocket.environment;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -16,12 +17,16 @@ import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload;
 import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload.HitlActivityResult;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
 import com.kratisai.controlplane.api.wsdto.HitlKind;
+import com.kratisai.controlplane.api.wsdto.HitlQuestion;
+import com.kratisai.controlplane.api.wsdto.HitlQuestionOption;
+import com.kratisai.controlplane.api.wsdto.HitlReplyTarget;
 import com.kratisai.controlplane.api.wsdto.HitlRequestSnapshot;
 import com.kratisai.controlplane.api.wsdto.HitlResolution;
 import com.kratisai.controlplane.api.wsdto.HitlResolverKind;
 import com.kratisai.controlplane.api.wsdto.HitlResponse;
 import com.kratisai.controlplane.api.wsdto.JsonRpcInboundRequest;
 import com.kratisai.controlplane.api.wsdto.PermissionOption;
+import com.kratisai.controlplane.api.wsdto.QuestionOptionKind;
 import com.kratisai.controlplane.api.wsdto.RpcErrorException;
 import com.kratisai.controlplane.model.ChatEntity;
 import com.kratisai.controlplane.model.ExecutionEnvironment;
@@ -143,6 +148,8 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "Run " + command,
                 "execute",
                 defaultOptions(),
+                null,
+                null,
                 null,
                 null);
     }
@@ -309,6 +316,8 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "execute",
                 List.of(),
                 null,
+                null,
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
@@ -342,6 +351,8 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "Remove",
                 "execute",
                 List.of(),
+                null,
+                null,
                 null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
@@ -377,6 +388,8 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "Run rm -rf /",
                 "execute",
                 defaultOptions(),
+                null,
+                null,
                 null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
@@ -458,6 +471,8 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "execute",
                 defaultOptions(),
                 null,
+                null,
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
@@ -474,7 +489,18 @@ class EnvironmentHitlActivityRpcHandlerTest {
         stubSessionAndEnvironment();
 
         EnvironmentRpcPayload.HitlActivity params = new EnvironmentRpcPayload.HitlActivity(
-                "tool-call-1", "q", HitlKind.APPROVAL, UUID.randomUUID().toString(), " ", null, null, null, null, null);
+                "tool-call-1",
+                "q",
+                HitlKind.APPROVAL,
+                UUID.randomUUID().toString(),
+                " ",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
 
@@ -501,7 +527,9 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 null,
-                Map.of("type", "object", "properties", Map.of("target", Map.of("type", "string"))));
+                null,
+                Map.of("type", "object", "properties", Map.of("target", Map.of("type", "string"))),
+                null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
 
@@ -533,7 +561,9 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 null,
-                Map.of("type", "object", "properties", Map.of("target", Map.of("type", "string"))));
+                null,
+                Map.of("type", "object", "properties", Map.of("target", Map.of("type", "string"))),
+                null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
 
@@ -560,6 +590,8 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "Run ls",
                 "execute",
                 defaultOptions(),
+                null,
+                null,
                 null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
@@ -588,7 +620,9 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 null,
-                Map.of("type", "object", "properties", Map.of("target", Map.of("type", "string"))));
+                null,
+                Map.of("type", "object", "properties", Map.of("target", Map.of("type", "string"))),
+                null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
 
@@ -764,6 +798,8 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "other",
                 defaultOptions(),
                 null,
+                null,
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
@@ -882,6 +918,8 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "edit",
                 defaultOptions(),
                 null,
+                null,
+                null,
                 null);
     }
 
@@ -974,6 +1012,8 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "execute",
                 null,
                 null,
+                null,
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-err");
@@ -1008,6 +1048,8 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "Remove root",
                 "execute",
                 List.of(),
+                null,
+                null,
                 null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
@@ -1044,6 +1086,8 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "execute",
                 List.of(new PermissionOption("", "Allow", ApprovalOptionKind.ALLOW_ONCE)),
                 null,
+                null,
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-err");
@@ -1066,5 +1110,125 @@ class EnvironmentHitlActivityRpcHandlerTest {
     @Test
     void getMethodName_returnsEnvHitlActivity() {
         assertThat(handler.getMethodName()).isEqualTo("env.hitl_activity");
+    }
+
+    private EnvironmentRpcPayload.HitlActivity questionParams(String actionId, HitlQuestion... questions) {
+        return new EnvironmentRpcPayload.HitlActivity(
+                actionId,
+                "PR feedback",
+                HitlKind.QUESTION,
+                stubbedExecutionId().toString(),
+                null,
+                "PR feedback",
+                "pr_consult",
+                null,
+                null,
+                null,
+                null,
+                List.of(questions));
+    }
+
+    @Test
+    void handle_questionWithoutQuestionsOrForm_returnsInvalidParams() {
+        stubSessionAndEnvironment();
+
+        EnvironmentRpcPayload.HitlActivity params = new EnvironmentRpcPayload.HitlActivity(
+                "el-empty",
+                "Nothing to ask",
+                HitlKind.QUESTION,
+                stubbedExecutionId().toString(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null);
+
+        assertThatThrownBy(() -> handler.handle(sessionId, null, params))
+                .isInstanceOfSatisfying(
+                        RpcErrorException.class,
+                        e -> assertThat(e.error().code()).isEqualTo(-32602));
+    }
+
+    @Test
+    void handle_questionWithOnlyForm_isAccepted() {
+        stubSessionAndEnvironment();
+        String actionId = "el-form-only";
+
+        EnvironmentRpcPayload.HitlActivity params = new EnvironmentRpcPayload.HitlActivity(
+                actionId,
+                "Form only",
+                HitlKind.QUESTION,
+                stubbedExecutionId().toString(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                Map.of("type", "object", "properties", Map.of("target", Map.of("type", "string"))),
+                null);
+
+        assertThatCode(() -> handler.handle(sessionId, null, params).blockLast())
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void handle_questionWithDuplicateOptionIds_returnsInvalidParams() {
+        stubSessionAndEnvironment();
+        HitlQuestionOption reply = new HitlQuestionOption(
+                "reply",
+                "Post reply",
+                null,
+                QuestionOptionKind.REPLY,
+                new HitlReplyTarget(42L, "thread", null, false, "Thanks"));
+        HitlQuestionOption duplicate =
+                new HitlQuestionOption("reply", "Duplicate", null, QuestionOptionKind.DECISION, null);
+        HitlQuestion question = new HitlQuestion("q1", "Question", null, true, List.of(reply, duplicate));
+        EnvironmentRpcPayload.HitlActivity params = questionParams("duplicate", question);
+
+        assertThatThrownBy(() -> handler.handle(sessionId, null, params)).isInstanceOf(RpcErrorException.class);
+    }
+
+    @Test
+    void handle_replyOptionWithoutTarget_returnsInvalidParams() {
+        stubSessionAndEnvironment();
+        HitlQuestion question = new HitlQuestion(
+                "q1",
+                "Question",
+                null,
+                true,
+                List.of(new HitlQuestionOption(
+                        "reply",
+                        "Post reply",
+                        null,
+                        QuestionOptionKind.REPLY,
+                        new HitlReplyTarget(42L, null, null, false, "Thanks"))));
+        EnvironmentRpcPayload.HitlActivity params = questionParams("missing-target", question);
+
+        assertThatThrownBy(() -> handler.handle(sessionId, null, params)).isInstanceOf(RpcErrorException.class);
+    }
+
+    @Test
+    void handle_validStructuredQuestion_defersToHitl() {
+        stubSessionAndEnvironment();
+        HitlQuestion question = new HitlQuestion(
+                "q1",
+                "Question",
+                null,
+                true,
+                List.of(new HitlQuestionOption(
+                        "reply",
+                        "Post reply",
+                        null,
+                        QuestionOptionKind.REPLY,
+                        new HitlReplyTarget(42L, "thread", null, false, "Thanks"))));
+        EnvironmentRpcPayload.HitlActivity params = questionParams("valid", question);
+
+        handler.handle(sessionId, null, params).blockLast();
+
+        verify(eventPublisher).publishEvent(any(SandboxExecutionHitlRequiredEvent.class));
     }
 }

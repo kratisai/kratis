@@ -86,12 +86,14 @@ class EnvironmentExecutionGuardTest {
     }
 
     @Test
-    void requireExecutionInEnvironment_withMissingExecution_throwsIllegalArgumentException() {
+    void requireExecutionInEnvironment_withMissingExecution_throwsInvalidParams() {
         when(sessionRegistry.getEnvironmentId(sessionId)).thenReturn(Optional.of(envId));
         when(executionRepository.findById(executionId)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> guard.requireExecutionInEnvironment(sessionId, executionId))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(RpcErrorException.class)
+                .satisfies(
+                        e -> assertThat(((RpcErrorException) e).error().code()).isEqualTo(-32602));
     }
 
     @Test
