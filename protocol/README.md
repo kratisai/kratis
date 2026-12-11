@@ -41,3 +41,14 @@ Each implementation models methods and payloads as a closed set:
 - **Sidecar:** `EnvironmentMethods` in `sidecar/rpc/protocol_methods.go`. `protocol_conformance_test.go` (`go test ./...`).
 
 Java DTO validation uses record compact constructors (`Objects.requireNonNull`). That stays GraalVM AOT-safe without extra reflection hints.
+
+## Strictness and deploy compatibility
+
+Environment payload parsing is strict (`FAIL_ON_UNKNOWN_PROPERTIES=true`): schemas and sidecar structs carry
+`additionalProperties: false` and both ends are expected to match exactly. The benefits are drift failing the build
+and undecodable frames failing loudly — but there is no negotiated capability handshake on these notifications (they
+have no `id`), so removing or renaming any `env.*` field requires a **lockstep deployment** of the control plane and
+the sidecar binary. In a mixed window an old sidecar sending a removed field gets its notification warn-logged and
+dropped by the control plane while the sidecar considers it delivered; for completion-like notifications (e.g.
+`env.acp_prompt_complete`) that means an execution can stay `RUNNING` until the sidecar is upgraded. Never rely on
+an old-sidecar tolerance shim (e.g. `@JsonIgnoreProperties` whitelists) to paper over a field change.

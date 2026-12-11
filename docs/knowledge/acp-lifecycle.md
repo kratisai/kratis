@@ -313,7 +313,7 @@ sequenceDiagram
     participant AG as ACP Agent
 
     Note over SC: State: SessionActive
-    CP->>SC: env.acp_prompt (WebSocket, promptId)
+    CP->>SC: env.acp_prompt (WebSocket)
     SC-->>CP: env.acp_prompt result (accepted) — fire-and-ack
     SC->>AG: session/prompt (stdin)
     Note over SC: State: Prompting
@@ -353,7 +353,7 @@ sequenceDiagram
     Note over SC: stopReason received
     Note over SC: State: SessionActive
     Note over SC: Wait for a quiet window (10s default; activity resets)<br/>then report the turn boundary
-    SC->>CP: env.acp_prompt_complete (WebSocket, promptId, stopReason)
+    SC->>CP: env.acp_prompt_complete (WebSocket, stopReason)
 ```
 
 The dispatch is fire-and-ack: the `env.acp_prompt` result only acknowledges
@@ -361,10 +361,78 @@ ownership of the turn. The terminal outcome always arrives as
 `env.acp_prompt_complete`. Before emitting the completion the sidecar waits 
 for the agent to go quiet.  This absorbs harnesses that keep working after
 signalling `end_turn`
+The completion is execution-scoped, not prompt-scoped: the sidecar serializes
+turns (queued steering included) and sends one completion when the dispatched
+prompt chain reaches its terminal state, carrying only `sessionId`,
+`executionId`, and `stopReason`. Control-plane settling is therefore
+idempotent: a completion is accepted only while the execution is `RUNNING` and
+is ignored (debug-logged) otherwise, so a duplicate delivery or a stale
+replay can never settle the same chain twice. There is deliberately no
+per-prompt correlation id on the wire; reconnection is instead made safe by a
+barrier plus dispatch gating (below).
 
-`env.acp_initialized` is informational: it reports the session established by the synchronous
-launch handshake. The control plane does not dispatch a prompt from this notification, whether
-the connector created a new session or re-attached a persisted one. `env.acp_prompt` never launches or relaunches an
+A completion delivered while the WebSocket is down is stored and replayed
+immediately after a successful `env.register`, before the reconnection
+barrier opens.
+
+#### The reconnection barrier
+
+New dispatches must never interleave with the replay of stale state from
+before the disconnect, because stale frames cannot be told apart from live
+ones by content alone. The protocol therefore mirrors the launch handshake on
+reconnect:
+
+1. The sidecar (re)registers with `env.register` (`isReconnect: true`,
+   `hasActiveAgent: true` for a live agent).
+2. The control plane keeps the environment at `PENDING_CONNECT` — NOT
+   `CONNECTED`. The gate is database state plus session visibility, enforced
+   at transaction time: the register transaction commits `PENDING_CONNECT`
+   before the new WebSocket becomes routable, so no transaction sees a stale
+   `CONNECTED` row together with the newly registered socket. User steering
+   to a non-`CONNECTED` environment `409`s; system steering (HITL
+   feedback/answer, timeout prompts) queues into the pending steering slot
+   (waking a `SLEEPING` environment); creating an execution on a sandbox
+   with a `PENDING_CONNECT` row *and* a routable session — routable but not
+   yet `CONNECTED`, covering both the replay window and an agentless
+   relaunch handshake — bounces `503` before any row is persisted, while a
+   `PENDING_CONNECT` sandbox with no session is the normal mid-provisioning
+   state whose execution *drives* the launch handshake. (A sub-millisecond
+   residual exists if a steer/create transaction commits just before a warm
+   register commits and its `afterCommit` dispatch runs onto the newly routed
+   socket; kept as accepted residual rather than adding extra DB lookups on
+   every prompt dispatch.)
+3. The sidecar completes its replay window on the same ordered WebSocket:
+   re-sends any stored `env.acp_prompt_complete`, re-pushes diff state. The
+   diff push manages its own retries and is an idempotent state upsert, not a
+   lifecycle signal, so a refresh landing after the barrier is benign.
+4. The sidecar sends `env.acp_initialized` with `reconnect: true`.
+5. Only now does the control plane flip the environment `CONNECTED` and run
+   the reconcile: re-launch of agentless executions, git-credentials
+   re-establishment, and dequeuing of system steering. A reconnecting sidecar
+   that still owns a live agent gets no re-dispatch — its execution is
+   settled by the replayed completion from step 3.
+
+Replay of the stored completion strictly precedes the barrier signal (single
+ordered WebSocket, single register loop). The barrier signal itself is
+bounded, not armored: if its send fails or the sidecar rediscovers the agent
+died during the replay, the sidecar fails registration and the connection
+loop retries the whole barrier; a sidecar killed before it leaves the
+environment `PENDING_CONNECT`, and recovery belongs to the lifecycle reaper,
+which suspends the stuck resume back to `SLEEPING` (its snapshot preserved
+for a demand-driven wake that runs the cold launch handshake) or marks the
+environment `TERMINATED` when no snapshot exists (active executions are
+terminated, nothing registers again); handler rejections of the barrier
+signal are logged by the control plane (the error frame itself reaches
+nothing for an id-less notification). These are observable, bounded states —
+the gate is a liveness decision, not a correctness mechanism.
+
+For a CONNECTOR environment the WebSocket `env.register` is the readiness
+signal and the barrier does not apply. For a cold sandbox the existing launch
+handshake (`env.launch_acp_agent` → launch result → `CONNECTED`) already
+provides the equivalent guarantee; `env.acp_initialized` on the initial
+launch remains informational there: the control plane does not dispatch a
+prompt from it, whether the connector created a new session or re-attached a
+persisted one. `env.acp_prompt` never launches or relaunches an
 agent; the control plane launches it with `env.launch_acp_agent` while bringing up or resuming
 the environment, waits for the launch result, and only then marks a sandbox environment
 `CONNECTED`. The task prompt is dispatched by that same flow. `isSteering` is true only when
@@ -459,11 +527,11 @@ The sidecar translates ACP events into Kratis-native WebSocket messages:
 |-----------|----------------------|
 | Agent stdout line (non-JSON protocol violation) | `env.output` with `stream: "stdout"` |
 | Agent stderr line | `env.output` with `stream: "stderr"` |
-| `initialize` + session setup complete | `env.acp_initialized` with `sessionId`, `agentName`, `agentVersion`; informational only |
+| `initialize` + session setup complete | `env.acp_initialized` with `sessionId`, `agentName`, `agentVersion`; informational only. On reconnect: sent with `reconnect: true` after all stored state has been replayed — the reconnection barrier |
 | `session/update` (all variants) | `env.output` or structured `env.activity` events |
 | `session/request_permission` | Permission request via WebSocket, await response |
 | `env.acp_prompt` accepted | `env.acp_prompt` result with `status: "accepted"` (dispatch acknowledgement) |
-| `session/prompt` response with stopReason, after quiet window | `env.acp_prompt_complete` with `stopReason` and `promptId` |
+| `session/prompt` response with stopReason, after quiet window | `env.acp_prompt_complete` with the `stopReason` |
 | Agent process exit | `env.complete` with `exitCode` |
 | Deliberate stop (`env.cancel_agent` or internal teardown) | `env.complete` with `exitCode` and `terminated: true`; an expected pause, not an error, even when signal-terminated |
 | Agent launch failure | `env.complete` with `exitCode: -1`, `terminated: false`, and a launch error reason |

@@ -32,9 +32,12 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.core.Ordered;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import reactor.core.publisher.Flux;
 
 @Component
@@ -109,16 +112,18 @@ public class EnvironmentRegisterRpcHandler
                 sessionId,
                 loggable(params.connectorVersion()));
 
-        String oldSessionId = sessionRegistry.replaceSessionForEnvironment(sessionId, env.getId());
-        if (oldSessionId != null) {
-            logger.info("Replaced old session {} for environment {}", oldSessionId, env.getId());
-        }
-
-        boolean agentReady = hasActiveAgent || env.getType() == ExecutionEnvironmentType.CONNECTOR;
+        boolean reconnectBarrier = env.getType() == ExecutionEnvironmentType.SANDBOX && hasActiveAgent && isReconnect;
+        boolean agentReady =
+                (hasActiveAgent && !reconnectBarrier) || env.getType() == ExecutionEnvironmentType.CONNECTOR;
         EnvironmentStatus previousStatus = env.getStatus();
         Instant now = Instant.now();
 
-        if (agentReady) {
+        // The sidecar replays stored state only after this commit, so PENDING_CONNECT must
+        // commit before any reconnecting live agent can be prompted.
+        if (reconnectBarrier) {
+            env.setStatus(EnvironmentStatus.PENDING_CONNECT);
+            env.setLastActivityAt(now);
+        } else if (agentReady) {
             if (previousStatus != EnvironmentStatus.CONNECTED) {
                 env.setLastActivityAt(now);
             }
@@ -142,7 +147,37 @@ public class EnvironmentRegisterRpcHandler
 
         // The connector is the authority on agent liveness, not a possibly stale prior mapping.
         if (!hasActiveAgent) {
-            eventPublisher.publishEvent(new EnvironmentRegisteredEvent(env.getId()));
+            eventPublisher.publishEvent(new EnvironmentRegisteredEvent(env.getId(), false));
+        }
+
+        // Routable only after the DB commit; HIGHEST_PRECEDENCE keeps it ahead of
+        // AFTER_COMMIT listeners the committed state fans out to.
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public int getOrder() {
+                    return Ordered.HIGHEST_PRECEDENCE;
+                }
+
+                @Override
+                public void afterCommit() {
+                    try {
+                        String oldSessionId = sessionRegistry.replaceSessionForEnvironment(sessionId, env.getId());
+                        if (oldSessionId != null) {
+                            logger.info("Replaced old session {} for environment {}", oldSessionId, env.getId());
+                        }
+                    } catch (IllegalStateException e) {
+                        // Socket closed while the registration transaction was committing; the
+                        // remaining afterCommit listeners still run and the sidecar will retry.
+                        logger.warn("Skipping session routing for environment {}: {}", env.getId(), e.getMessage());
+                    }
+                }
+            });
+        } else {
+            String oldSessionId = sessionRegistry.replaceSessionForEnvironment(sessionId, env.getId());
+            if (oldSessionId != null) {
+                logger.info("Replaced old session {} for environment {}", oldSessionId, env.getId());
+            }
         }
 
         return isReconnect

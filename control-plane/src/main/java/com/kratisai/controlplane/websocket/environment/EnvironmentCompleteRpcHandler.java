@@ -82,7 +82,6 @@ public class EnvironmentCompleteRpcHandler
 
         // Any pending permission/elicitation request is moot once the agent process has stopped.
         sandboxExecutionService.cancelPendingPermissions(execution, "execution completed");
-        sandboxExecutionService.forgetActivePrompt(execution.getId());
 
         UUID teamId = execution.getChat().getTeam().getId();
 

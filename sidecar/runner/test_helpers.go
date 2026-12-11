@@ -13,6 +13,12 @@ func (s *AgentSupervisor) TestSetSession(session *acp.AcpSession) {
 	s.setSession(session)
 }
 
+func (s *AgentSupervisor) TestSetLastLaunchResult(result LaunchResult) {
+	s.stateLock.Lock()
+	defer s.stateLock.Unlock()
+	s.lastLaunch = &result
+}
+
 func SetTestTimeouts(s *AgentSupervisor) {
 	s.Timeouts = SupervisorTimeouts{
 		CancelDelay:            10 * time.Millisecond,

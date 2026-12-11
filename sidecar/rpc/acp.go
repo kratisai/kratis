@@ -140,6 +140,9 @@ func (c *Client) ExecuteAcpPrompt(params AcpPromptParams, reqID interface{}) {
 	if executionID != "" {
 		c.mu.Lock()
 		c.currentExecutionID = executionID
+		// A new chain supersedes any stored completion from a finished one; the
+		// new chain reports its own.
+		c.pendingPromptComplete = nil
 		c.mu.Unlock()
 	} else {
 		c.mu.Lock()
@@ -187,9 +190,9 @@ func (c *Client) ExecuteAcpPrompt(params AcpPromptParams, reqID interface{}) {
 	var err error
 	if params.IsSteering {
 		steerPrompt := "[User provided additional information. Please consider this alongside all previous prompts]\n\n" + taskPrompt
-		result, err = sup.Steer(steerPrompt, params.PromptID)
+		result, err = sup.Steer(steerPrompt)
 	} else {
-		result, err = sup.Prompt(taskPrompt, params.PromptID)
+		result, err = sup.Prompt(taskPrompt)
 	}
 	promptResponseTime := time.Now()
 	log.Printf("[ACP][TIMING] Received session/prompt response at %v (duration: %v)", promptResponseTime, promptResponseTime.Sub(promptSentTime))
@@ -201,18 +204,12 @@ func (c *Client) ExecuteAcpPrompt(params AcpPromptParams, reqID interface{}) {
 
 	stopReason := StopReason(result.StopReason)
 	promptErr := result.Error
-	// A queued steering prompt returns immediately with no id and no completion; fall back to the
-	// request's id. A queued chain returns the final turn's id.
-	effectivePromptID := result.PromptID
-	if effectivePromptID == "" {
-		effectivePromptID = params.PromptID
-	}
 
 	// If normal prompt turn completed with end_turn, prompt the agent for quality verification and final commit.
 	if !params.IsSteering && promptErr == nil && stopReason == StopReasonEndTurn {
 		c.SendOutput("[ACP] Turn complete — prompting agent for quality verification and final commit", "stdout")
 		wrapUpPrompt := "If you have completed the user's task: 1) check what quality and verification steps are required for this project (e.g. test suites, type checking, linting, builds) and run any that have not been run, 2) tidy any temporary or transient files, 3) generate a sensible commit message and commit all relevant changes if there are modifications."
-		autoResult, autoErr := sup.Prompt(wrapUpPrompt, effectivePromptID)
+		autoResult, autoErr := sup.Prompt(wrapUpPrompt)
 		if autoErr == nil && autoResult != nil {
 			if autoStop := StopReason(autoResult.StopReason); autoStop != "" && ValidStopReasons[autoStop] {
 				stopReason = autoStop
@@ -236,7 +233,6 @@ func (c *Client) ExecuteAcpPrompt(params AcpPromptParams, reqID interface{}) {
 			SessionID:   session.SessionID,
 			StopReason:  stopReason,
 			ExecutionID: executionID,
-			PromptID:    effectivePromptID,
 		}
 		if err := c.sendNotification("env.acp_prompt_complete", completionParams); err != nil {
 			// WebSocket is down — store for re-send after reconnection

@@ -400,7 +400,6 @@ type LaunchAcpAgentResult struct {
 type AcpPromptParams struct {
 	TaskPrompt  string `json:"taskPrompt"`
 	ExecutionID string `json:"executionId"`
-	PromptID    string `json:"promptId,omitempty"`
 	IsSteering  bool   `json:"isSteering,omitempty"`
 }
 
@@ -632,19 +631,22 @@ type GitSetRemoteResult struct {
 }
 
 // AcpInitializedParams is sent by the sidecar when ACP handshake completes.
+// With Reconnect set it is the reconnection barrier: all state replayed after
+// env.register has been delivered. Omitted on the initial launch.
 type AcpInitializedParams struct {
 	SessionID    string `json:"sessionId"`
 	AgentName    string `json:"agentName"`
 	AgentVersion string `json:"agentVersion"`
 	ExecutionID  string `json:"executionId"`
+	Reconnect    bool   `json:"reconnect,omitempty"`
 }
 
-// AcpPromptCompleteParams is sent by the sidecar when session/prompt completes.
+// AcpPromptCompleteParams is sent by the sidecar when the prompt chain settles;
+// execution-scoped, one completion per chain.
 type AcpPromptCompleteParams struct {
 	SessionID   string     `json:"sessionId"`
 	StopReason  StopReason `json:"stopReason"`
 	ExecutionID string     `json:"executionId"`
-	PromptID    string     `json:"promptId,omitempty"`
 }
 
 // ActivityParams is sent by the sidecar to stream execution activity events.

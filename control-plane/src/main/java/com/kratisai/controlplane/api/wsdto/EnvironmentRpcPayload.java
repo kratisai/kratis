@@ -1,7 +1,6 @@
 package com.kratisai.controlplane.api.wsdto;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.kratisai.controlplane.api.wsprotocol.Direction;
 import com.kratisai.controlplane.api.wsprotocol.MessageKind;
@@ -455,14 +454,17 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
         }
     }
 
-    /** Report that the ACP agent session was initialized. */
-    // Pre-upgrade sidecars still send the removed `relaunch` field; ignore only that name.
-    @JsonIgnoreProperties({"relaunch"})
+    /**
+     * Report that the ACP agent session was initialized. With {@code reconnect=true} this is the
+     * reconnection barrier: all state stored during the disconnect has been replayed, so the
+     * control plane may treat the environment as {@code CONNECTED} only from this notification on.
+     */
     record AcpInitialized(
             @JsonProperty("sessionId") String sessionId,
             @JsonProperty("agentName") String agentName,
             @JsonProperty("agentVersion") String agentVersion,
-            @JsonProperty("executionId") String executionId)
+            @JsonProperty("executionId") String executionId,
+            @JsonProperty("reconnect") Boolean reconnect)
             implements InboundNotificationPayload {
         public static final String METHOD = "env.acp_initialized";
 
@@ -479,12 +481,11 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
         }
     }
 
-    /** Report that the ACP agent finished its turn. */
+    /** Report that the ACP agent finished its turn; the sidecar serializes turns and sends one completion per dispatch chain. */
     record AcpPromptComplete(
             @JsonProperty("sessionId") String sessionId,
             @JsonProperty("stopReason") StopReason stopReason,
-            @JsonProperty("executionId") String executionId,
-            @JsonProperty("promptId") String promptId)
+            @JsonProperty("executionId") String executionId)
             implements InboundNotificationPayload {
         public static final String METHOD = "env.acp_prompt_complete";
 
@@ -497,10 +498,6 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
             Objects.requireNonNull(sessionId, "sessionId is required");
             Objects.requireNonNull(stopReason, "stopReason is required");
             Objects.requireNonNull(executionId, "executionId is required");
-        }
-
-        public AcpPromptComplete(String sessionId, StopReason stopReason, String executionId) {
-            this(sessionId, stopReason, executionId, null);
         }
     }
 
@@ -613,7 +610,6 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
     record AcpPrompt(
             @JsonProperty("taskPrompt") String taskPrompt,
             @JsonProperty("executionId") String executionId,
-            @JsonProperty("promptId") String promptId,
             @JsonProperty("isSteering") Boolean isSteering)
             implements OutboundRequestPayload<EnvironmentConnectorResult.AcpPrompt> {
         public static final String METHOD = "env.acp_prompt";
@@ -624,7 +620,7 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
         }
 
         public AcpPrompt(String taskPrompt, String executionId) {
-            this(taskPrompt, executionId, null, null);
+            this(taskPrompt, executionId, null);
         }
 
         public AcpPrompt {

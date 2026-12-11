@@ -372,14 +372,14 @@ public class ExecutionActivityPersistenceService {
     }
 
     @Transactional
-    public void recordSteeringUserMessage(UUID executionId, String text, String promptId) {
+    public void recordSteeringUserMessage(UUID executionId, String text) {
         if (text == null || text.isBlank()) {
             return;
         }
-        String actionId = "steer:" + promptId;
-        ActivityDetail detail = ActivityDetail.forMessage(actionId, MessageRole.USER.getValue());
+        ActivityDetail detail =
+                ActivityDetail.builder().role(MessageRole.USER.getValue()).build();
         SandboxExecutionActivity row =
-                recordActivity(executionId, ActivityType.MESSAGE, text, actionId, ActivityStatus.COMPLETED, detail);
+                recordActivity(executionId, ActivityType.MESSAGE, text, null, ActivityStatus.COMPLETED, detail);
         executionRepository
                 .findById(executionId)
                 .map(execution -> execution.getChat().getTeam().getId())
@@ -387,12 +387,11 @@ public class ExecutionActivityPersistenceService {
     }
 
     @Transactional
-    public void recordTurnComplete(UUID executionId, String promptId, StopReason stopReason) {
+    public void recordTurnComplete(UUID executionId, StopReason stopReason) {
         settleOpenActivities(executionId, 0, false);
         String description = "Agent turn complete (" + (stopReason != null ? stopReason.getValue() : "unknown") + ")";
-        String actionId = promptId != null ? "turn:" + promptId : null;
-        SandboxExecutionActivity row = recordActivity(
-                executionId, ActivityType.END_TURN, description, actionId, ActivityStatus.COMPLETED, null);
+        SandboxExecutionActivity row =
+                recordActivity(executionId, ActivityType.END_TURN, description, null, ActivityStatus.COMPLETED, null);
         executionRepository
                 .findById(executionId)
                 .map(execution -> execution.getChat().getTeam().getId())

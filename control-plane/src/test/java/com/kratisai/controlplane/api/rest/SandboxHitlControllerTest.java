@@ -22,6 +22,7 @@ import com.kratisai.controlplane.api.wsdto.HitlState;
 import com.kratisai.controlplane.api.wsdto.PermissionOption;
 import com.kratisai.controlplane.api.wsdto.QuestionOptionKind;
 import com.kratisai.controlplane.model.*;
+import com.kratisai.controlplane.model.EnvironmentStatus;
 import com.kratisai.controlplane.repository.*;
 import com.kratisai.controlplane.service.CanvasService;
 import com.kratisai.controlplane.service.ExecutionEnvironmentService;
@@ -89,6 +90,9 @@ class SandboxHitlControllerTest {
     private ModelProviderRepository modelProviderRepository;
 
     @Autowired
+    private ExecutionEnvironmentRepository executionEnvironmentRepository;
+
+    @Autowired
     private SandboxExecutionActivityRepository activityRepository;
 
     @Autowired
@@ -149,6 +153,13 @@ class SandboxHitlControllerTest {
         var createRequest = new CreateExecutionEnvironmentRequest("Test Connector");
         var response = executionEnvironmentService.createConnector(user.getId(), team.getId(), createRequest);
         UUID envId = response.environment().id();
+
+        // HITL resolution presupposes a connected sidecar (a request can only exist after a
+        // registered turn); the connector transitions to CONNECTED at env.register.
+        executionEnvironmentRepository.findById(envId).ifPresent(env -> {
+            env.setStatus(EnvironmentStatus.CONNECTED);
+            executionEnvironmentRepository.save(env);
+        });
 
         ModelProvider mp = new ModelProvider("Test Provider", ProviderType.OPENAI, "sk-key", null);
         mp.setTeam(team);

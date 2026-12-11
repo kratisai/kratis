@@ -979,13 +979,11 @@ func (s *AgentSupervisor) cleanupFailedLaunch(errMsg string) {
 
 type queuedPrompt struct {
 	prompt     string
-	promptID   string
 	isSteering bool
 }
 
 type PromptResult struct {
 	StopReason string
-	PromptID   string
 	Error      error
 	ErrMessage string
 }
@@ -993,18 +991,18 @@ type PromptResult struct {
 // Prompt sends a session/prompt turn. A prompt arriving while another turn is
 // already in flight is queued and delivered as a follow-up turn once the current
 // turn completes.
-func (s *AgentSupervisor) Prompt(taskPrompt string, promptID string) (*PromptResult, error) {
-	return s.submitPrompt(taskPrompt, promptID, false)
+func (s *AgentSupervisor) Prompt(taskPrompt string) (*PromptResult, error) {
+	return s.submitPrompt(taskPrompt, false)
 }
 
 // Steer interrupts the in-flight turn (via session/cancel) and queues the
 // steering prompt to be delivered as a follow-up session/prompt turn. If no
 // turn is in flight, the steering prompt is sent directly.
-func (s *AgentSupervisor) Steer(taskPrompt string, promptID string) (*PromptResult, error) {
-	return s.submitPrompt(taskPrompt, promptID, true)
+func (s *AgentSupervisor) Steer(taskPrompt string) (*PromptResult, error) {
+	return s.submitPrompt(taskPrompt, true)
 }
 
-func (s *AgentSupervisor) submitPrompt(taskPrompt string, promptID string, isSteering bool) (*PromptResult, error) {
+func (s *AgentSupervisor) submitPrompt(taskPrompt string, isSteering bool) (*PromptResult, error) {
 	session := s.Session()
 	if session == nil {
 		return nil, fmt.Errorf("no active session")
@@ -1014,7 +1012,6 @@ func (s *AgentSupervisor) submitPrompt(taskPrompt string, promptID string, isSte
 	if s.promptInFlight {
 		s.queuedPrompts = append(s.queuedPrompts, queuedPrompt{
 			prompt:     taskPrompt,
-			promptID:   promptID,
 			isSteering: isSteering,
 		})
 		s.promptMu.Unlock()
@@ -1030,7 +1027,7 @@ func (s *AgentSupervisor) submitPrompt(taskPrompt string, promptID string, isSte
 	s.promptInFlight = true
 	s.promptMu.Unlock()
 
-	result, err := s.runPromptTurn(session, taskPrompt, promptID, isSteering)
+	result, err := s.runPromptTurn(session, taskPrompt, isSteering)
 
 	for {
 		s.promptMu.Lock()
@@ -1043,7 +1040,7 @@ func (s *AgentSupervisor) submitPrompt(taskPrompt string, promptID string, isSte
 		s.queuedPrompts = s.queuedPrompts[1:]
 		s.promptMu.Unlock()
 
-		turnResult, turnErr := s.runPromptTurn(session, next.prompt, next.promptID, next.isSteering)
+		turnResult, turnErr := s.runPromptTurn(session, next.prompt, next.isSteering)
 		switch {
 		case turnErr != nil:
 			log.Printf("[Supervisor] Warning: queued steering prompt failed: %v", turnErr)
@@ -1084,16 +1081,13 @@ func (s *AgentSupervisor) cancelSession(session *acp.AcpSession, reason string) 
 }
 
 func (s *AgentSupervisor) runPromptTurn(
-	session *acp.AcpSession, taskPrompt string, promptID string, isSteering bool) (*PromptResult, error) {
+	session *acp.AcpSession, taskPrompt string, isSteering bool) (*PromptResult, error) {
 	if err := s.SetStatePrompting(); err != nil {
 		return nil, err
 	}
 
 	if isSteering && s.eventSink != nil {
-		actionID := fmt.Sprintf("steering-ack-%s", promptID)
-		if promptID == "" {
-			actionID = fmt.Sprintf("steering-ack-%d", time.Now().UnixNano())
-		}
+		actionID := fmt.Sprintf("steering-ack-%d", time.Now().UnixNano())
 		s.eventSink.SendActivity(acp.Activity{
 			ActivityType: acp.ActivityTypeMessage,
 			Description:  "Received updated guidance.  Working on it",
@@ -1133,11 +1127,11 @@ func (s *AgentSupervisor) runPromptTurn(
 	}
 
 	if err != nil {
-		return &PromptResult{PromptID: promptID, Error: fmt.Errorf("ACP session/prompt failed: %w", err)}, nil
+		return &PromptResult{Error: fmt.Errorf("ACP session/prompt failed: %w", err)}, nil
 	}
 
 	if errObj, ok := resp["error"].(map[string]interface{}); ok {
-		result := &PromptResult{PromptID: promptID, Error: fmt.Errorf("ACP session/prompt error: %v", errObj)}
+		result := &PromptResult{Error: fmt.Errorf("ACP session/prompt error: %v", errObj)}
 		if msg, ok := errObj["message"].(string); ok {
 			result.ErrMessage = msg
 			result.Error = fmt.Errorf("ACP session/prompt error: %s", msg)
@@ -1152,5 +1146,5 @@ func (s *AgentSupervisor) runPromptTurn(
 		}
 	}
 
-	return &PromptResult{StopReason: stopReason, PromptID: promptID}, nil
+	return &PromptResult{StopReason: stopReason}, nil
 }

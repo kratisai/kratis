@@ -109,7 +109,7 @@ public class ClientWebSocketHandler extends TextWebSocketHandler {
             handleRequest(safeSession, request);
         } catch (Exception e) {
             logger.error("Error handling client message {}", payload, e);
-            streamClientError(safeSession, null, JsonRpcError.InternalError(e));
+            dispatch.streamParseError(safeSession, JsonRpcError.InternalError(e));
         }
     }
 

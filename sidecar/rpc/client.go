@@ -971,12 +971,17 @@ func (c *Client) register() error {
 		ConnectorVersion:  ConnectorVersion(),
 	}
 
-	if c.supervisor != nil {
-		session := c.supervisor.Session()
-		if session != nil {
-			params.ActiveAcpSessionID = session.SessionID
-			params.HasActiveAgent = true
+	// One snapshot drives both HasActiveAgent and the barrier: IsSessionAlive
+	// closes the window between stdout EOF and watchExit clearing the session.
+	var liveSession *acp.AcpSession
+	if c.supervisor != nil && c.supervisor.IsSessionAlive() {
+		if session := c.supervisor.Session(); session != nil {
+			liveSession = session
 		}
+	}
+	if liveSession != nil {
+		params.ActiveAcpSessionID = liveSession.SessionID
+		params.HasActiveAgent = true
 	}
 	c.mu.Unlock()
 
@@ -988,7 +993,8 @@ func (c *Client) register() error {
 		return fmt.Errorf("register error [%d]: %s", resp.Error.Code, resp.Error.Message)
 	}
 
-	// Re-send any pending prompt completion that failed during disconnection
+	// Re-send any pending prompt completion that failed during disconnection; a failed
+	// re-send fails registration so the barrier never opens with pending replay.
 	c.mu.Lock()
 	pendingCompletion := c.pendingPromptComplete
 	c.pendingPromptComplete = nil
@@ -998,10 +1004,10 @@ func (c *Client) register() error {
 		log.Printf("[ACP] Re-sending pending env.acp_prompt_complete after reconnection (stopReason=%s)", pendingCompletion.StopReason)
 		if err := c.sendNotification("env.acp_prompt_complete", *pendingCompletion); err != nil {
 			log.Printf("[ACP] Failed to re-send env.acp_prompt_complete after reconnection: %v", err)
-			// Store it back for next reconnection attempt
 			c.mu.Lock()
 			c.pendingPromptComplete = pendingCompletion
 			c.mu.Unlock()
+			return err
 		}
 	}
 
@@ -1010,6 +1016,34 @@ func (c *Client) register() error {
 	// control plane treats the push as an idempotent upsert, so an unchanged
 	// workspace just refreshes the same snapshot.
 	c.flushDiffOnRegister()
+
+	// Reconnection barrier: after every stored replay has been delivered, announce the
+	// re-attached session. Re-probing liveness after the register round trip keeps the
+	// announce honest; a failed check or send fails registration so the loop re-snapshots.
+	if isReconnect && liveSession != nil {
+		c.mu.Lock()
+		sup := c.supervisor
+		executionID := c.currentExecutionID
+		c.mu.Unlock()
+		if sup == nil || !sup.IsSessionAlive() {
+			return fmt.Errorf("session died during reconnection replay")
+		}
+		if executionID == "" {
+			return fmt.Errorf("barrier state incoherent: live agent without an execution")
+		}
+		launch := sup.LastLaunchResult()
+		ready := AcpInitializedParams{
+			SessionID:    liveSession.SessionID,
+			AgentName:    launch.AgentName,
+			AgentVersion: launch.AgentVersion,
+			ExecutionID:  executionID,
+			Reconnect:    true,
+		}
+		if err := c.sendNotification("env.acp_initialized", ready); err != nil {
+			log.Printf("[ACP] Failed to send reconnect barrier (env.acp_initialized): %v", err)
+			return err
+		}
+	}
 
 	return nil
 }
