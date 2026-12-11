@@ -324,6 +324,7 @@ class EnvironmentRegisterRpcHandlerTest {
     @Test
     void handle_withReconnect_shouldReplaceSession() {
         ExecutionEnvironment env = createEnvironment();
+        env.setType(ExecutionEnvironmentType.CONNECTOR);
         when(executionEnvironmentRepository.findByAuthToken(authToken)).thenReturn(Optional.of(env));
         String oldSessionId = "ws-old";
         when(sessionRegistry.replaceSessionForEnvironment(any(String.class), eq(envId)))
@@ -344,12 +345,62 @@ class EnvironmentRegisterRpcHandlerTest {
 
         verify(sessionRegistry).replaceSessionForEnvironment(any(String.class), eq(envId));
         verify(executionEnvironmentRepository).save(env);
+        // A CONNECTOR environment is ready as soon as its WebSocket is live.
         assertThat(env.getStatus()).isEqualTo(EnvironmentStatus.CONNECTED);
         assertThat(env.getLastHeartbeat()).isNotNull();
         assertThat(env.getLastActivityAt()).isNotNull();
 
         verify(eventPublisher).publishEvent(any(TeamEntityChangedEvent.class));
         verify(eventPublisher, never()).publishEvent(any(EnvironmentRegisteredEvent.class));
+    }
+
+    @Test
+    void handle_withReconnectingSandboxWithActiveAgent_holdsReconnectionBarrier() {
+        // The sidecar must first replay stored state and announce the re-attached
+        // session via env.acp_initialized(reconnect); until then no CONNECTED, no
+        // reconcile, no dispatch.
+        ExecutionEnvironment env = createEnvironment();
+        env.setType(ExecutionEnvironmentType.SANDBOX);
+        when(executionEnvironmentRepository.findByAuthToken(authToken)).thenReturn(Optional.of(env));
+        when(sessionRegistry.replaceSessionForEnvironment(any(String.class), eq(envId)))
+                .thenReturn("ws-old");
+
+        EnvironmentRpcPayload.Register params =
+                new EnvironmentRpcPayload.Register(authToken, true, "acp-session-123", true, 42L, null, 1, "0.1.0");
+        JsonRpcInboundRequest request =
+                new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
+
+        EnvironmentResponsePayload response =
+                handler.handle("ws-new", request, params).blockLast();
+
+        assertThat(response).isNotNull();
+        EnvironmentRegisterResult result = (EnvironmentRegisterResult) response;
+        assertThat(result.status()).isEqualTo(EnvironmentRegisterStatus.RECONNECTED);
+
+        verify(executionEnvironmentRepository).save(env);
+        assertThat(env.getStatus()).isEqualTo(EnvironmentStatus.PENDING_CONNECT);
+        assertThat(env.getLastHeartbeat()).isNotNull();
+
+        verify(eventPublisher).publishEvent(any(TeamEntityChangedEvent.class));
+        verify(eventPublisher, never()).publishEvent(any(EnvironmentRegisteredEvent.class));
+    }
+
+    @Test
+    void handle_withReconnectingConnector_skipsBarrier() {
+        ExecutionEnvironment env = createEnvironment();
+        env.setType(ExecutionEnvironmentType.CONNECTOR);
+        when(executionEnvironmentRepository.findByAuthToken(authToken)).thenReturn(Optional.of(env));
+        when(sessionRegistry.replaceSessionForEnvironment(any(String.class), eq(envId)))
+                .thenReturn("ws-old");
+
+        EnvironmentRpcPayload.Register params =
+                new EnvironmentRpcPayload.Register(authToken, true, "acp-session-123", true, 42L, null, 1, "0.1.0");
+        JsonRpcInboundRequest request =
+                new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
+
+        handler.handle("ws-new", request, params).blockLast();
+
+        assertThat(env.getStatus()).isEqualTo(EnvironmentStatus.CONNECTED);
     }
 
     @Test

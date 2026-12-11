@@ -85,6 +85,21 @@ class WebSocketDispatchTest {
     }
 
     @Test
+    void streamClientResponses_rpcErrorForNotification_sendsNoErrorFrame() throws Exception {
+        dispatch.streamClientResponses(
+                mockSession, null, Flux.error(new RpcErrorException(JsonRpcError.InvalidParams("bad"))));
+
+        verify(mockSession, never()).sendMessage(any(TextMessage.class));
+    }
+
+    @Test
+    void streamClientResponses_genericErrorForNotification_sendsNoErrorFrame() throws Exception {
+        dispatch.streamClientResponses(mockSession, null, Flux.error(new IllegalArgumentException("bad uuid")));
+
+        verify(mockSession, never()).sendMessage(any(TextMessage.class));
+    }
+
+    @Test
     void streamClientResponses_sendFailureDropsSubscriptionWithoutPropagating() throws Exception {
         doThrow(new IOException("Broken pipe")).when(mockSession).sendMessage(any());
         Sinks.Many<ClientPayload> sink = Sinks.many().replay().all();

@@ -138,7 +138,7 @@ public class EnvironmentWebSocketHandler extends TextWebSocketHandler {
             serialExecutorFor(session.getId()).execute(() -> processRequest(safeSession, envelope));
         } catch (Exception e) {
             logger.error("Error handling environment message {}", payload, e);
-            streamEnvironmentError(safeSession, null, JsonRpcError.InternalError(e));
+            dispatch.streamParseError(safeSession, JsonRpcError.InternalError(e));
         }
     }
 
@@ -153,7 +153,7 @@ public class EnvironmentWebSocketHandler extends TextWebSocketHandler {
             handleRequest(session, request);
         } catch (Exception e) {
             logger.error("Error handling environment message {}", envelope, e);
-            streamEnvironmentError(session, null, JsonRpcError.InternalError(e));
+            dispatch.streamParseError(session, JsonRpcError.InternalError(e));
         }
     }
 

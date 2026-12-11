@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"kratis-connector/acp"
 	"kratis-connector/runner"
 	"net"
@@ -2347,13 +2348,24 @@ func TestClient_Register_WithActiveAcpSession(t *testing.T) {
 	c := connectClient(t, wsURL(srv), "test-token")
 	defer c.Close()
 
-	// Set up an active ACP session
+	// Set up an active ACP session with live streams so IsSessionAlive holds.
 	session := &acp.AcpSession{
 		SessionID: "acp-session-123",
 	}
 	termMgr := acp.NewTerminalManager("")
 	c.supervisor = runner.NewAgentSupervisor(c.workspace, termMgr, nil)
 	runner.SetTestTimeouts(c.supervisor)
+	_, stdinWriter := io.Pipe()
+	stdoutReader, stdoutWriter := io.Pipe()
+	stderrReader, stderrWriter := io.Pipe()
+	supTransport := acp.NewAcpTransport(stdinWriter, stdoutReader, stderrReader, nil, nil)
+	supTransport.Start()
+	c.supervisor.TestSetTransport(supTransport)
+	defer func() {
+		_ = stdinWriter.Close()
+		_ = stdoutWriter.Close()
+		_ = stderrWriter.Close()
+	}()
 	c.supervisor.TestSetSession(session)
 
 	errChan := make(chan error, 1)
@@ -2369,5 +2381,98 @@ func TestClient_Register_WithActiveAcpSession(t *testing.T) {
 	}
 	if !receivedParams.HasActiveAgent {
 		t.Error("expected HasActiveAgent to be true when acpSession exists")
+	}
+}
+
+func TestRegister_ReconnectBarrierOrdersReplaysBeforeReadySignal(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+
+	srv := newTestServer(t, func(conn *websocket.Conn) {
+		defer func() { _ = conn.Close() }()
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req JsonRpcRequest
+			if err := json.Unmarshal(msg, &req); err != nil {
+				return
+			}
+			switch req.Method {
+			case "env.register":
+				raw, _ := json.Marshal(RegisterResult{Type: "env_register", Status: "registered", EnvironmentID: "env-123"})
+				_ = conn.WriteJSON(JsonRpcResponse{JsonRPC: "2.0", Result: raw, ID: req.ID})
+			case "env.acp_prompt_complete", "env.acp_initialized":
+				mu.Lock()
+				order = append(order, req.Method)
+				mu.Unlock()
+			}
+		}
+	})
+
+	c := connectClient(t, wsURL(srv), "test-token")
+	defer c.Close()
+	errChan := make(chan error, 1)
+	go c.readLoop(errChan)
+
+	// First (cold) registration must not send the barrier notification.
+	if err := c.register(); err != nil {
+		t.Fatalf("first register failed: %v", err)
+	}
+
+	mu.Lock()
+	got := len(order)
+	mu.Unlock()
+	if got != 0 {
+		t.Fatalf("cold registration must not replay anything, got %v", order)
+	}
+
+	// Simulate a reconnect with a live agent and a completion stored during
+	// the disconnect. Timeouts are needed because register() runs SendRequest.
+	c.supervisor = runner.NewAgentSupervisor(c.workspace, acp.NewTerminalManager(""), nil)
+	runner.SetTestTimeouts(c.supervisor)
+	session := &acp.AcpSession{SessionID: "ses-1"}
+	_, stdinWriter := io.Pipe()
+	stdoutReader, stdoutWriter := io.Pipe()
+	stderrReader, stderrWriter := io.Pipe()
+	supTransport := acp.NewAcpTransport(stdinWriter, stdoutReader, stderrReader, nil, nil)
+	supTransport.Start()
+	c.supervisor.TestSetTransport(supTransport)
+	defer func() {
+		_ = stdinWriter.Close()
+		_ = stdoutWriter.Close()
+		_ = stderrWriter.Close()
+	}()
+	c.supervisor.TestSetSession(session)
+	c.supervisor.TestSetLastLaunchResult(runner.LaunchResult{Session: session, AgentName: "kilo", AgentVersion: "1"})
+	c.mu.Lock()
+	c.currentExecutionID = "exec-1"
+	c.pendingPromptComplete = &AcpPromptCompleteParams{
+		SessionID:   "ses-1",
+		StopReason:  StopReasonEndTurn,
+		ExecutionID: "exec-1",
+	}
+	c.mu.Unlock()
+
+	if err := c.register(); err != nil {
+		t.Fatalf("reconnect register failed: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		got := append([]string(nil), order...)
+		mu.Unlock()
+		if len(got) >= 2 {
+			if got[0] != "env.acp_prompt_complete" || got[1] != "env.acp_initialized" {
+				t.Fatalf("expected completion replay before the barrier signal, got %v", got)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected [completion, initialized] after reconnect register, got %v", got)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

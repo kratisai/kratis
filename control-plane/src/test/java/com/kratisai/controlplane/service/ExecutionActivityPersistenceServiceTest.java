@@ -134,7 +134,7 @@ class ExecutionActivityPersistenceServiceTest {
         when(executionRepository.findById(executionId)).thenReturn(Optional.of(execution(executionId, teamId)));
         when(repository.nextSequence(executionId)).thenReturn(3L);
 
-        service.recordTurnComplete(executionId, "prompt-1", StopReason.END_TURN);
+        service.recordTurnComplete(executionId, StopReason.END_TURN);
 
         assertThat(queuedBash.getStatus()).isEqualTo(ActivityStatus.COMPLETED);
         assertThat(awaitingHitl.getStatus()).isEqualTo(ActivityStatus.PENDING);
@@ -154,7 +154,7 @@ class ExecutionActivityPersistenceServiceTest {
         when(executionRepository.findById(executionId)).thenReturn(Optional.of(execution(executionId, teamId)));
         when(repository.nextSequence(executionId)).thenReturn(2L);
 
-        service.recordTurnComplete(executionId, "prompt-1", StopReason.END_TURN);
+        service.recordTurnComplete(executionId, StopReason.END_TURN);
 
         assertThat(trailing.getStatus()).isEqualTo(ActivityStatus.COMPLETED);
         verify(repository).saveAll(List.of(trailing));
@@ -183,14 +183,14 @@ class ExecutionActivityPersistenceServiceTest {
                 .when(repository)
                 .save(any());
 
-        service.recordTurnComplete(executionId, "prompt-1", null);
+        service.recordTurnComplete(executionId, null);
 
         ArgumentCaptor<SandboxExecutionActivityEvent> captor =
                 ArgumentCaptor.forClass(SandboxExecutionActivityEvent.class);
         verify(eventPublisher).publishEvent(captor.capture());
         assertThat(captor.getValue().teamId()).isEqualTo(teamId);
         assertThat(captor.getValue().activityType()).isEqualTo(ActivityType.END_TURN);
-        assertThat(captor.getValue().actionId()).isEqualTo("turn:prompt-1");
+        assertThat(captor.getValue().actionId()).isNull();
         assertThat(captor.getValue().createdAt()).isEqualTo(createdAt);
     }
 
@@ -1294,16 +1294,15 @@ class ExecutionActivityPersistenceServiceTest {
         execution.setId(executionId);
         execution.setChat(chat);
         when(executionRepository.findById(executionId)).thenReturn(Optional.of(execution));
-        when(repository.findByExecutionIdAndActionId(executionId, "steer:p1")).thenReturn(Optional.empty());
         when(repository.nextSequence(executionId)).thenReturn(1L);
 
         String text = "### Additional Guidance\n\nUse pnpm.\n\n```sh\npnpm test\n```";
-        service.recordSteeringUserMessage(executionId, text, "p1");
+        service.recordSteeringUserMessage(executionId, text);
 
         SandboxExecutionActivity saved = capturedSave();
-        assertInsertedRow(saved, executionId, 1, "steer:p1", ActivityType.MESSAGE, ActivityStatus.COMPLETED, text);
+        assertInsertedRow(saved, executionId, 1, null, ActivityType.MESSAGE, ActivityStatus.COMPLETED, text);
         ActivityDetail detail = service.detailOf(saved);
-        assertThat(detail.messageId()).isEqualTo("steer:p1");
+        assertThat(detail.messageId()).isNull();
         assertThat(detail.role()).isEqualTo(MessageRole.USER.getValue());
 
         ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
@@ -1311,11 +1310,11 @@ class ExecutionActivityPersistenceServiceTest {
         SandboxExecutionActivityEvent event = (SandboxExecutionActivityEvent) eventCaptor.getValue();
         assertThat(event.teamId()).isEqualTo(teamId);
         assertThat(event.description()).isEqualTo(text);
-        assertThat(event.actionId()).isEqualTo("steer:p1");
+        assertThat(event.actionId()).isNull();
     }
 
     @Test
-    void recordSteeringUserMessage_mergesByActionId() {
+    void recordSteeringUserMessage_insertsSeparateRowsPerCall() {
         UUID executionId = UUID.randomUUID();
         UUID teamId = UUID.randomUUID();
         Team team = new Team();
@@ -1326,30 +1325,36 @@ class ExecutionActivityPersistenceServiceTest {
         SandboxExecution execution = new SandboxExecution();
         execution.setId(executionId);
         execution.setChat(chat);
-        SandboxExecutionActivity existing =
-                row(executionId, 1, "steer:p1", ActivityType.MESSAGE, ActivityStatus.IN_PROGRESS, "stale");
         when(executionRepository.findById(executionId)).thenReturn(Optional.of(execution));
-        when(repository.findByExecutionIdAndActionId(executionId, "steer:p1"))
-                .thenReturn(Optional.empty())
-                .thenReturn(Optional.of(existing));
-        when(repository.nextSequence(executionId)).thenReturn(1L);
-        doAnswer(invocation -> invocation.getArgument(0)).when(repository).save(any());
+        when(repository.nextSequence(executionId)).thenReturn(1L, 2L);
 
-        service.recordSteeringUserMessage(executionId, "first", "p1");
-        service.recordSteeringUserMessage(executionId, "second", "p1");
+        service.recordSteeringUserMessage(executionId, "first");
+        service.recordSteeringUserMessage(executionId, "second");
 
-        verify(repository, times(1)).nextSequence(executionId);
-        verify(repository, times(2)).save(any());
-        verify(repository).save(existing);
-        assertThat(existing.getDescription()).isEqualTo("second");
-        assertThat(existing.getStatus()).isEqualTo(ActivityStatus.COMPLETED);
+        ArgumentCaptor<SandboxExecutionActivity> captor = ArgumentCaptor.forClass(SandboxExecutionActivity.class);
+        verify(repository, times(2)).save(captor.capture());
+        List<SandboxExecutionActivity> saved = captor.getAllValues();
+        // The lookup-driven merge must not fire: merged rows would collapse both messages.
+        assertThat(saved)
+                .hasSize(2)
+                .satisfiesExactly(
+                        first -> {
+                            assertThat(first.getActionId()).isNull();
+                            assertThat(first.getSequence()).isEqualTo(1L);
+                            assertThat(first.getDescription()).isEqualTo("first");
+                        },
+                        second -> {
+                            assertThat(second.getActionId()).isNull();
+                            assertThat(second.getSequence()).isEqualTo(2L);
+                            assertThat(second.getDescription()).isEqualTo("second");
+                        });
     }
 
     @Test
     void recordSteeringUserMessage_blankTextIsSkipped() {
         UUID executionId = UUID.randomUUID();
 
-        service.recordSteeringUserMessage(executionId, "   ", "p1");
+        service.recordSteeringUserMessage(executionId, "   ");
 
         verify(repository, never()).save(any());
         verify(eventPublisher, never()).publishEvent(any());

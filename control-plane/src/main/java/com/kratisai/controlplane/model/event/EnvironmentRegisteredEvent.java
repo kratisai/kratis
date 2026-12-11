@@ -3,6 +3,10 @@ package com.kratisai.controlplane.model.event;
 import java.util.UUID;
 
 /**
- * Event published when a sidecar execution environment registers successfully.
+ * Event published when a sidecar execution environment is ready to reconcile: either an
+ * agentless registration ({@code hasActiveAgent=false}) or a sandbox whose reconnection barrier
+ * just opened ({@code hasActiveAgent=true}), so stale replay frames can no longer race a
+ * dispatch. {@code hasActiveAgent} drives whether executions are re-driven or left to the
+ * sidecar's own chains.
  */
-public record EnvironmentRegisteredEvent(UUID environmentId) {}
+public record EnvironmentRegisteredEvent(UUID environmentId, boolean hasActiveAgent) {}

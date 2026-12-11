@@ -84,9 +84,12 @@ public class SandboxExecutionService {
     static final int MAX_AUTOMATIC_RELAUNCHES = 3;
     static final int MAX_TRACKED_AUTOMATIC_RELAUNCHES = 512;
 
-    final Map<UUID, String> activePromptIds = new ConcurrentHashMap<>();
     private final Set<UUID> automaticRelaunchInFlight = ConcurrentHashMap.newKeySet();
     final Map<UUID, Integer> automaticRelaunchCounts = Collections.synchronizedMap(new BoundedRelaunchCounts());
+
+    // Dedupes reconcile rounds inside a single dispatchExecutor worker (same shape as
+    // automaticRelaunchInFlight); scope-protected by try/finally, nothing to sweep later.
+    private final Set<UUID> reconcileInFlight = ConcurrentHashMap.newKeySet();
 
     /** LRU-bounded so abandoned capped executions cannot grow this state forever. */
     private static final class BoundedRelaunchCounts extends LinkedHashMap<UUID, Integer> {
@@ -168,14 +171,12 @@ public class SandboxExecutionService {
 
             requireTeamMembership(userId, chat.getTeam().getId());
 
-            // Resolve canvas document
             CanvasEntity canvas = canvasService.getCanvas(chatId, request.canvasId());
             if (canvas == null) {
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "Canvas document not found: " + request.canvasId());
             }
 
-            // Resolve or create environment record
             ExecutionEnvironment environment;
             boolean isNewEnvironment = false;
             String token = null;
@@ -184,6 +185,14 @@ public class SandboxExecutionService {
                 environment = executionEnvironmentRepository
                         .findByTeamIdAndId(chat.getTeam().getId(), request.environmentId())
                         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Environment not found"));
+                // A mid-replay PENDING_CONNECT sandbox with a routable session must not take a
+                // new task; the row is not persisted on this path, so a retry cannot orphan it.
+                if (environment.getType() == ExecutionEnvironmentType.SANDBOX
+                        && environment.getStatus() == EnvironmentStatus.PENDING_CONNECT
+                        && sessionRegistry.getSessionForEnvironment(environment.getId()) != null) {
+                    throw new ResponseStatusException(
+                            HttpStatus.SERVICE_UNAVAILABLE, "Environment is connecting; retry shortly");
+                }
             } else if (request.providerId() != null) {
                 EnvironmentProvider provider = environmentProviderRepository
                         .findById(request.providerId())
@@ -193,7 +202,6 @@ public class SandboxExecutionService {
                     throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Provider does not belong to this team");
                 }
 
-                // Create a new execution environment of type SANDBOX
                 environment = new ExecutionEnvironment();
                 environment.setTeam(chat.getTeam());
                 environment.setName("Sandbox - " + provider.getName());
@@ -223,7 +231,6 @@ public class SandboxExecutionService {
                 newRepoName = canvas.getNewRepoName();
             }
 
-            // Resolve model provider (required)
             ModelProvider modelProvider = modelProviderRepository
                     .findByTeamIdAndId(chat.getTeam().getId(), request.modelProviderId())
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Model provider not found"));
@@ -234,7 +241,6 @@ public class SandboxExecutionService {
             eventPublisher.publishEvent(
                     new ExecutionStatusChangedEvent(chat.getTeam().getId(), chat.getId(), execution.getId()));
 
-            // Eagerly access lazy fields needed outside transaction
             touchEnvironmentProvider(environment);
 
             return new DbResult(environment, execution, isNewEnvironment, token);
@@ -247,7 +253,6 @@ public class SandboxExecutionService {
             try {
                 sandboxProvisioningService.provisionEnvironment(environment, dbResult.token());
 
-                // Publish inside a short TX so AFTER_COMMIT UI fan-out is deferred correctly.
                 transactionTemplate.executeWithoutResult(status -> eventPublisher.publishEvent(
                         new TeamEntityChangedEvent(environment.getTeam().getId(), TeamEntityType.ENVIRONMENTS)));
 
@@ -264,17 +269,14 @@ public class SandboxExecutionService {
     }
 
     private void validateRequest(CreateSandboxExecutionRequest request) {
-        // Validate canvasId is present
         if (request.canvasId() == null || request.canvasId().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "canvasId is required");
         }
 
-        // Validate modelProviderId is present
         if (request.modelProviderId() == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "modelProviderId is required");
         }
 
-        // Validate modelName is present
         if (request.modelName() == null || request.modelName().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "modelName is required");
         }
@@ -393,9 +395,6 @@ public class SandboxExecutionService {
         }
     }
 
-    // Getter calls intentionally force Hibernate lazy associations to
-    // load while the session is open so detached consumers can read
-    // them without LazyInitializationException.
     @SuppressFBWarnings({
         "RV_RETURN_VALUE_IGNORED",
         "RV_RETURN_VALUE_IGNORED_NO_SIDE_EFFECT",
@@ -436,17 +435,15 @@ public class SandboxExecutionService {
         }
         String taskPrompt =
                 ActiveTaskPrompt.buildTaskPrompt(canvas.getContent(), sandboxProperties.getActiveTaskFile());
-        dispatchAcpPrompt(execution, taskPrompt, true, false, UUID.randomUUID().toString());
+        dispatchAcpPrompt(execution, taskPrompt, true, false);
     }
 
-    public void dispatchSteeringPrompt(SandboxExecution execution, String promptText, String promptId) {
-        Objects.requireNonNull(promptId, "promptId");
-        dispatchAcpPrompt(execution, promptText, false, true, promptId);
+    public void dispatchSteeringPrompt(SandboxExecution execution, String promptText) {
+        dispatchAcpPrompt(execution, promptText, false, true);
     }
 
     private void dispatchAcpPrompt(
-            SandboxExecution execution, String promptText, boolean failOnError, boolean isSteering, String promptId) {
-        Objects.requireNonNull(promptId, "promptId");
+            SandboxExecution execution, String promptText, boolean failOnError, boolean isSteering) {
         UUID executionId = execution.getId();
         UUID environmentId = execution.getEnvironment().getId();
         Runnable task = () -> {
@@ -456,7 +453,6 @@ public class SandboxExecutionService {
                         new EnvironmentRpcPayload.AcpPrompt(
                                 promptText != null ? promptText : "",
                                 executionId.toString(),
-                                promptId,
                                 isSteering ? Boolean.TRUE : null));
                 if (result == null || result.status() == PromptStatus.FAILED) {
                     handlePromptDispatchFailure(
@@ -466,10 +462,9 @@ public class SandboxExecutionService {
                             failOnError);
                 } else {
                     logger.info(
-                            "Dispatched ACP prompt to execution environment {} for execution {} (promptId={})",
+                            "Dispatched ACP prompt to execution environment {} for execution {}",
                             environmentId,
-                            executionId,
-                            promptId);
+                            executionId);
                 }
             } catch (EnvironmentRpcClient.EnvironmentRpcException e) {
                 logger.warn(
@@ -500,12 +495,10 @@ public class SandboxExecutionService {
             registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    activePromptIds.put(executionId, promptId);
                     dispatchExecutor.execute(task);
                 }
             });
         } else {
-            activePromptIds.put(executionId, promptId);
             dispatchExecutor.execute(task);
         }
     }
@@ -553,23 +546,9 @@ public class SandboxExecutionService {
     }
 
     public void dispatchSystemSteering(UUID executionId, String promptText) {
-        requiresNewTransactionTemplate.executeWithoutResult(status -> {
-            SandboxExecution execution =
-                    sandboxExecutionRepository.findById(executionId).orElse(null);
-            if (execution == null || execution.getEnvironment() == null) {
-                logger.warn(
-                        "Cannot dispatch system steering: execution {} not found or has no environment", executionId);
-                return;
-            }
-            if (execution.getStatus() != SandboxExecutionStatus.RUNNING
-                    && execution.getStatus() != SandboxExecutionStatus.IDLE) {
-                logger.info(
-                        "Skipping system steering for execution {} in state {}", executionId, execution.getStatus());
-                return;
-            }
-
-            beginAndDispatchTurn(execution, promptText);
-        });
+        // Same predicate as user steering: dispatch when connected, queue on transiently
+        // unavailable environments (waking SLEEPING), skip terminal ones.
+        steerOrWakeExecution(executionId, promptText);
     }
 
     /**
@@ -644,9 +623,8 @@ public class SandboxExecutionService {
         eventPublisher.publishEvent(
                 new ExecutionStatusChangedEvent(chat.getTeam().getId(), chat.getId(), executionId));
 
-        String promptId = UUID.randomUUID().toString();
-        activityPersistenceService.recordSteeringUserMessage(executionId, promptText, promptId);
-        dispatchAcpPrompt(execution, promptText, !wasRunning, wasRunning, promptId);
+        activityPersistenceService.recordSteeringUserMessage(executionId, promptText);
+        dispatchAcpPrompt(execution, promptText, !wasRunning, wasRunning);
     }
 
     /**
@@ -826,7 +804,6 @@ public class SandboxExecutionService {
         ExecutionEnvironmentType environmentType = environment != null ? environment.getType() : null;
 
         cancelPendingPermissions(execution, "execution halted");
-        forgetActivePrompt(executionId);
         settleHaltedExecution(executionId);
 
         if (environmentId == null) {
@@ -846,7 +823,6 @@ public class SandboxExecutionService {
             if (execution == null || execution.getStatus() == SandboxExecutionStatus.COMPLETED) {
                 return;
             }
-            activePromptIds.remove(executionId);
             automaticRelaunchCounts.remove(executionId);
             execution.setStatus(SandboxExecutionStatus.COMPLETED);
             execution.setCompletedAt(Instant.now());
@@ -925,9 +901,6 @@ public class SandboxExecutionService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Environment WebSocket session is not connected");
         }
 
-        // Cancel any pending permissions before terminating; this also updates the UI
-        // activity log
-        // and persisted activity rows via the CANCELLED resolution event.
         cancelPendingPermissions(execution, "execution terminated");
 
         try {
@@ -990,34 +963,15 @@ public class SandboxExecutionService {
                 changeSet.getPrChecksState());
     }
 
-    /** Drops prompt-id correlation once an execution is terminal so the map stays bounded. */
-    public void forgetActivePrompt(UUID executionId) {
-        activePromptIds.remove(executionId);
-    }
-
     @Transactional
-    public void completeAcpPrompt(UUID executionId, String promptId, StopReason stopReason) {
+    public void completeAcpPrompt(UUID executionId, StopReason stopReason) {
         SandboxExecution execution = sandboxExecutionRepository
                 .findById(executionId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found"));
 
-        if (execution.getStatus() != SandboxExecutionStatus.RUNNING
-                && execution.getStatus() != SandboxExecutionStatus.IDLE) {
-            logger.warn(
-                    "completeAcpPrompt called for execution {} but status is already {}",
-                    executionId,
-                    execution.getStatus());
-            return;
-        }
-
-        String latestPromptId = activePromptIds.get(executionId);
-        if (latestPromptId != null && promptId != null && !latestPromptId.equals(promptId)) {
-            logger.info(
-                    "Ignoring stale ACP prompt completion for execution {} (completion promptId={},"
-                            + " latest promptId={}); a newer turn is in flight",
-                    executionId,
-                    promptId,
-                    latestPromptId);
+        if (execution.getStatus() != SandboxExecutionStatus.RUNNING) {
+            logger.debug(
+                    "Ignoring ACP prompt completion for execution {} in status {}", executionId, execution.getStatus());
             return;
         }
 
@@ -1025,7 +979,6 @@ public class SandboxExecutionService {
         UUID teamId = execution.getChat().getTeam().getId();
 
         if (stopReason == StopReason.REFUSAL) {
-            activePromptIds.remove(executionId);
             execution.setStatus(SandboxExecutionStatus.IDLE);
             execution.setCompletedAt(Instant.now());
             chatRepository.touchUpdatedAt(execution.getChat().getId(), Instant.now());
@@ -1048,7 +1001,7 @@ public class SandboxExecutionService {
             eventPublisher.publishEvent(
                     new ExecutionStatusChangedEvent(teamId, execution.getChat().getId(), execution.getId()));
 
-            activityPersistenceService.recordTurnComplete(executionId, promptId, stopReason);
+            activityPersistenceService.recordTurnComplete(executionId, stopReason);
 
             logger.info(
                     "ACP prompt turn complete for execution {} with stopReason='{}' → status=IDLE",
@@ -1084,6 +1037,30 @@ public class SandboxExecutionService {
         markIdleAndPublish(execution, reason);
     }
 
+    @Transactional
+    public void completeReconnectionBarrier(UUID environmentId) {
+        Boolean flipped = requiresNewTransactionTemplate.execute(status -> {
+            ExecutionEnvironment env =
+                    executionEnvironmentRepository.findById(environmentId).orElse(null);
+            // The barrier only gates sandboxes; a CONNECTOR is ready at env.register.
+            if (env == null
+                    || env.getType() != ExecutionEnvironmentType.SANDBOX
+                    || env.getStatus() == EnvironmentStatus.CONNECTED) {
+                return false;
+            }
+            env.setStatus(EnvironmentStatus.CONNECTED);
+            env.setLastActivityAt(Instant.now());
+            executionEnvironmentRepository.save(env);
+            eventPublisher.publishEvent(new TeamEntityChangedEvent(env.getTeam().getId(), TeamEntityType.ENVIRONMENTS));
+            return true;
+        });
+        if (Boolean.TRUE.equals(flipped)) {
+            // Publish only on a real transition so a repeated barrier delivery (consecutive
+            // registration retries) runs the reconcile at most once per reconnection.
+            eventPublisher.publishEvent(new EnvironmentRegisteredEvent(environmentId, true));
+        }
+    }
+
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void handleEnvironmentRegistered(EnvironmentRegisteredEvent event) {
         logger.info("Handling environment registered event for environment {}", event.environmentId());
@@ -1091,15 +1068,16 @@ public class SandboxExecutionService {
         List<SandboxExecution> pendingExecutions = sandboxExecutionRepository.findByEnvironmentIdAndStatus(
                 event.environmentId(), SandboxExecutionStatus.RUNNING);
         if (!pendingExecutions.isEmpty()) {
-            WebSocketSession envSession = sessionRegistry.getSessionForEnvironment(event.environmentId());
-            if (envSession != null && envSession.isOpen()) {
-                for (SandboxExecution exec : pendingExecutions) {
-                    dispatchExecution(exec, envSession);
+            for (SandboxExecution exec : pendingExecutions) {
+                if (event.hasActiveAgent()) {
+                    // The sidecar owns any chain still in flight; its stored completion replays
+                    // before the barrier and settles the execution. Re-sending a prompt would
+                    // queue a duplicate chain with nothing to reject it.
+                    continue;
                 }
-            } else {
-                logger.warn(
-                        "WebSocket session for environment {} not found or closed during asynchronous dispatch",
-                        event.environmentId());
+                // Schedule directly: a synchronization registered during the afterCommit
+                // traversal never runs.
+                dispatchExecutor.execute(() -> dispatchReconciledExecution(exec.getId()));
             }
             return;
         }
@@ -1113,22 +1091,69 @@ public class SandboxExecutionService {
                 .orElse(null));
         if (latest != null && latest.getStatus() == SandboxExecutionStatus.IDLE) {
             automaticRelaunchCounts.remove(latest.getId());
-            logger.info(
-                    "Launching agent for idle execution {} on resumed environment {}",
-                    latest.getId(),
-                    event.environmentId());
-            // Credentials live only in the connector's memory; the resumed sandbox needs them, and
-            // the agent is launched here so a later prompt only sends the turn.
             dispatchExecutor.execute(() -> {
                 reestablishGitCredentials(event.environmentId());
-                if (runDispatch(latest.getId(), true)) {
+                if (event.hasActiveAgent()) {
                     consumePendingSystemSteering(latest.getId());
+                    return;
+                }
+                if (!reconcileInFlight.add(latest.getId())) {
+                    return;
+                }
+                logger.info(
+                        "Launching agent for idle execution {} on resumed environment {}",
+                        latest.getId(),
+                        event.environmentId());
+                // Credentials live only in the connector's memory; the resumed sandbox needs
+                // them, and the agent is launched here so a later prompt only sends the turn.
+                try {
+                    if (relaunchIdleExecution(
+                            event.environmentId(), latest.getId().toString())) {
+                        consumePendingSystemSteering(latest.getId());
+                    }
+                } finally {
+                    reconcileInFlight.remove(latest.getId());
                 }
             });
             return;
         }
         reestablishGitCredentials(event.environmentId());
         markEnvironmentConnected(event.environmentId());
+    }
+
+    private void dispatchReconciledExecution(UUID executionId) {
+        if (!reconcileInFlight.add(executionId)) {
+            return;
+        }
+        try {
+            runDispatch(executionId, false);
+        } finally {
+            reconcileInFlight.remove(executionId);
+        }
+    }
+
+    private boolean relaunchIdleExecution(UUID environmentId, String executionId) {
+        return relaunchIdleTransition(environmentId) && runDispatch(UUID.fromString(executionId), true);
+    }
+
+    private boolean relaunchIdleTransition(UUID environmentId) {
+        Boolean ok = requiresNewTransactionTemplate.execute(status -> {
+            SandboxExecution execution = sandboxExecutionRepository
+                    .findFirstByEnvironmentIdOrderByStartedAtDesc(environmentId)
+                    .orElse(null);
+            ExecutionEnvironment env =
+                    executionEnvironmentRepository.findById(environmentId).orElse(null);
+            // A wake/suspend cycle moving the row out of IDLE/PENDING_CONNECT between the event
+            // and this worker means another flow already owns the relaunch.
+            return execution != null
+                    && env != null
+                    && execution.getStatus() == SandboxExecutionStatus.IDLE
+                    && env.getStatus() != EnvironmentStatus.SLEEPING
+                    && env.getStatus() != EnvironmentStatus.TERMINATED
+                    && (env.getType() != ExecutionEnvironmentType.SANDBOX
+                            || env.getStatus() != EnvironmentStatus.CONNECTED);
+        });
+        return Boolean.TRUE.equals(ok);
     }
 
     private void markEnvironmentPending(UUID environmentId) {
@@ -1138,8 +1163,6 @@ public class SandboxExecutionService {
         requiresNewTransactionTemplate.executeWithoutResult(status -> {
             ExecutionEnvironment env =
                     executionEnvironmentRepository.findById(environmentId).orElse(null);
-            // A CONNECTOR daemon is ready as soon as its WebSocket is live; only a sandbox has a
-            // separate agent-launch readiness step.
             if (env == null
                     || env.getType() != ExecutionEnvironmentType.SANDBOX
                     || env.getStatus() == EnvironmentStatus.PENDING_CONNECT) {
@@ -1288,7 +1311,6 @@ public class SandboxExecutionService {
                 try {
                     transactionTemplate.executeWithoutResult(status -> markIdleAndPublish(fallback, logMessage));
                 } catch (Exception ignored) {
-                    // best effort for unit tests without a real TM
                 }
             }
             logger.error("Failed to persist execution failure for {}", executionId, nested);
@@ -1300,7 +1322,6 @@ public class SandboxExecutionService {
     }
 
     private void markIdleAndPublish(SandboxExecution execution, String reason) {
-        activePromptIds.remove(execution.getId());
         execution.setStatus(SandboxExecutionStatus.IDLE);
         execution.setCompletedAt(Instant.now());
         sandboxExecutionRepository.save(execution);

@@ -15,4 +15,7 @@ properties:
     type: string
   executionId:
     type: string
+  reconnect:
+    type: boolean
+    description: Marks the notification as the reconnection barrier — all stored state replayed after env.register has been delivered. The control plane keeps a reconnecting sandbox environment PENDING_CONNECT until this arrives. Omitted on the initial launch.
 additionalProperties: false

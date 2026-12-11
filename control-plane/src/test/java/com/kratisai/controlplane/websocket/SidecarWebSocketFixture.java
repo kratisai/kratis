@@ -15,7 +15,6 @@ import org.springframework.web.socket.WebSocketSession;
 public class SidecarWebSocketFixture extends WebSocketFixture<SidecarWebSocketFixture> {
 
     private volatile String currentExecutionId;
-    private volatile String currentPromptId;
 
     /** Default permission options mirroring the sidecar's synthesized set when the agent sends none. */
     public static List<Map<String, String>> defaultPermissionOptions() {
@@ -241,9 +240,7 @@ public class SidecarWebSocketFixture extends WebSocketFixture<SidecarWebSocketFi
                             "stopReason",
                             StopReason.END_TURN.getValue(),
                             "executionId",
-                            getExecutionId(),
-                            "promptId",
-                            currentPromptId != null ? currentPromptId : "")),
+                            getExecutionId())),
                     null);
             session.sendMessage(new TextMessage(objectMapper.writeValueAsString(promptComplete)));
         });
@@ -257,20 +254,7 @@ public class SidecarWebSocketFixture extends WebSocketFixture<SidecarWebSocketFi
     }
 
     private void sendAcpPromptResult(WebSocketSession session, String payload) throws Exception {
-        currentPromptId = extractPromptId(payload);
         sendResult(session, payload, Map.of("status", "accepted"));
-    }
-
-    private String extractPromptId(String payload) {
-        try {
-            var tree = objectMapper.readTree(payload);
-            var params = tree.get("params");
-            if (params != null && params.hasNonNull("promptId")) {
-                return params.get("promptId").asText();
-            }
-        } catch (Exception ignored) {
-        }
-        return null;
     }
 
     private void sendAcpPromptNotifications(WebSocketSession session) throws Exception {
@@ -290,9 +274,6 @@ public class SidecarWebSocketFixture extends WebSocketFixture<SidecarWebSocketFi
         completion.put("sessionId", "test-session-123");
         completion.put("stopReason", StopReason.END_TURN.getValue());
         completion.put("executionId", getExecutionId());
-        if (currentPromptId != null) {
-            completion.put("promptId", currentPromptId);
-        }
         JsonRpcInboundRequest promptComplete = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.AcpPromptComplete.METHOD, objectMapper.valueToTree(completion), null);
         session.sendMessage(new TextMessage(objectMapper.writeValueAsString(promptComplete)));

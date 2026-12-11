@@ -229,7 +229,7 @@ sleep 30
 		t.Fatalf("async history replay must stay suppressed until the wire goes quiet, got activities: %+v", sink.activities)
 	}
 
-	if _, err := sup.Prompt("task", ""); err != nil {
+	if _, err := sup.Prompt("task"); err != nil {
 		t.Fatalf("Prompt failed: %v", err)
 	}
 

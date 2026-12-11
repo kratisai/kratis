@@ -72,6 +72,15 @@ public class WebSocketDispatch {
         subscribeAndSend(to, requestId, flux, this::sendResponse);
     }
 
+    /** Emits an error frame for an unparseable envelope (serialized without {@code id}). */
+    public void streamParseError(WebSocketSession to, JsonRpcError error) {
+        try {
+            sendError(to, null, error);
+        } catch (RuntimeException e) {
+            logger.warn("Failed to send parse-error frame to session {}", to.getId(), e);
+        }
+    }
+
     <P extends ClientPayload> void broadcastNotificationToTeam(UUID teamId, P payload) {
         JsonRpcResponse<P> notification = new JsonRpcResponse<>(payload, null);
         Set<String> sessionIds = subscriptionRegistry.getSubscribers(teamId);
@@ -180,10 +189,20 @@ public class WebSocketDispatch {
                     disposeAndUnregister(disposableRef.get(), sessionId, subscriptions);
                     try {
                         if (error instanceof RpcErrorException rpcError) {
+                            if (requestId == null) {
+                                logger.warn(
+                                        "Notification rejected with no response channel (session={}: {})",
+                                        sessionId,
+                                        rpcError.error().message());
+                                return;
+                            }
                             sendError(to, requestId, rpcError.error());
                             return;
                         }
                         logger.error("WebSocket stream failed for session {}", sessionId, error);
+                        if (requestId == null) {
+                            return;
+                        }
                         sendError(to, requestId, JsonRpcError.InternalError(error));
                     } catch (RuntimeException sendFailure) {
                         logger.warn(

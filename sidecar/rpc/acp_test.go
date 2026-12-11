@@ -313,7 +313,6 @@ sleep 30
 	// Now send prompt
 	promptParams := AcpPromptParams{
 		TaskPrompt: "Implement code",
-		PromptID:   "prompt-1",
 	}
 
 	go c.ExecuteAcpPrompt(promptParams, uint64(102))
@@ -372,9 +371,6 @@ sleep 30
 	}
 	if promptComplete.StopReason != "end_turn" {
 		t.Errorf("expected stopReason 'end_turn', got '%s'", promptComplete.StopReason)
-	}
-	if promptComplete.PromptID != "prompt-1" {
-		t.Errorf("expected promptId 'prompt-1', got '%s'", promptComplete.PromptID)
 	}
 
 	// The acknowledgement carries no stop reason; the outcome arrives via the notification.
@@ -3979,4 +3975,25 @@ sleep 30
 	}
 
 	c.Close()
+}
+
+func TestExecuteAcpPrompt_ClearsSupersededPendingCompletion(t *testing.T) {
+	c := &Client{}
+	c.pendingPromptComplete = &AcpPromptCompleteParams{
+		SessionID:   "ses-old",
+		StopReason:  StopReasonEndTurn,
+		ExecutionID: "exec-old",
+	}
+
+	// The dispatch was accepted or failed, but either way the stored
+	// completion from a finished chain must not survive it.
+	c.ExecuteAcpPrompt(
+		AcpPromptParams{TaskPrompt: "new task", ExecutionID: "exec-new"}, uint64(1))
+
+	c.mu.Lock()
+	cleared := c.pendingPromptComplete == nil
+	c.mu.Unlock()
+	if !cleared {
+		t.Fatalf("expected pendingPromptComplete to be cleared by a new dispatch")
+	}
 }

@@ -52,14 +52,12 @@ public class EnvironmentAcpPromptCompleteRpcHandler
         String acpSessionId = params.sessionId();
 
         logger.info(
-                "ACP prompt complete for execution {} (sessionId={}, stopReason={}, promptId={})."
-                        + " Completing turn.",
+                "ACP prompt complete for execution {} (sessionId={}, stopReason={}). Completing turn.",
                 execution.getId(),
                 acpSessionId,
-                stopReason,
-                params.promptId());
+                stopReason);
 
-        sandboxExecutionService.completeAcpPrompt(execution.getId(), params.promptId(), stopReason);
+        sandboxExecutionService.completeAcpPrompt(execution.getId(), stopReason);
 
         return Flux.empty();
     }
