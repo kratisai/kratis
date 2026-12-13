@@ -535,6 +535,22 @@ export function DiffHunkViewer({
   )
 }
 
+export function getFileLanguage(filePath: string): string {
+  const fileName = filePath.split('/').pop() ?? filePath
+  const langs = langMap.languages(fileName)
+  if (langs.length > 0 && langs[0]) {
+    return langs[0].toLowerCase()
+  }
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? ''
+  if (ext) {
+    const extLangs = langMap.languages(ext)
+    if (extLangs.length > 0 && extLangs[0]) {
+      return extLangs[0].toLowerCase()
+    }
+  }
+  return ext || 'plaintext'
+}
+
 function buildEffectivePatch(
   rawPatch: string,
   topLines: string[],
@@ -599,22 +615,6 @@ function buildEffectivePatch(
 
 function formatContextLines(lines: string[]): string {
   return `${lines.map((line) => ` ${line}`).join('\n')}\n`
-}
-
-function getFileLanguage(filePath: string): string {
-  const fileName = filePath.split('/').pop() ?? filePath
-  const langs = langMap.languages(fileName)
-  if (langs.length > 0 && langs[0]) {
-    return langs[0].toLowerCase()
-  }
-  const ext = fileName.split('.').pop()?.toLowerCase() ?? ''
-  if (ext) {
-    const extLangs = langMap.languages(ext)
-    if (extLangs.length > 0 && extLangs[0]) {
-      return extLangs[0].toLowerCase()
-    }
-  }
-  return ext || 'plaintext'
 }
 
 function isSameExpander(a: ExpanderTarget, b: ExpanderTarget): boolean {

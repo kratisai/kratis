@@ -90,9 +90,10 @@ describe('ActivityApproval', () => {
       />,
     )
 
-    expect(screen.getByText('src/a.ts')).toBeInTheDocument()
-    expect(screen.getByText('const a = 2')).toBeInTheDocument()
-    expect(screen.getByText('const a = 1')).toBeInTheDocument()
+    const viewer = screen.getByTestId('activity-diff-viewer')
+    expect(viewer).toHaveTextContent('src/a.ts')
+    expect(viewer).toHaveTextContent('const a = 2')
+    expect(viewer).toHaveTextContent('const a = 1')
   })
 
   it('always shows a Cancel button even when no reject option is offered', () => {
@@ -637,8 +638,22 @@ describe('ActivityApproval', () => {
       />,
     )
 
-    const path = screen.getByText('src/a.ts')
-    expect(path.parentElement).toHaveClass('overflow-x-auto')
+    const viewer = screen.getByTestId('activity-diff-viewer')
+    expect(viewer.querySelector('.overflow-x-auto')).not.toBeNull()
+  })
+
+  it('does not render a change-summary chip (approval cards have no collapsed state)', () => {
+    render(
+      <ActivityApproval
+        activity={pendingActivity({
+          permissionDiff: { newText: 'const a = 1\nconst b = 2', oldText: 'const a = 2', path: 'src/a.ts' },
+        })}
+        executionId="exec-1"
+      />,
+    )
+
+    expect(screen.queryByText('-1')).not.toBeInTheDocument()
+    expect(screen.queryByText('+2')).not.toBeInTheDocument()
   })
 
   it('shows feedback and refreshes activity state when resolution fails', async () => {

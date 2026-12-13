@@ -64,6 +64,7 @@ import {
   ACTIVITY_ACCENTS,
   type ActivityAccent,
 } from '@/components/session/activities/activity-artifact-card'
+import { ActivityDiffViewer, DiffSummaryChip } from '@/components/session/activities/activity-diff'
 import { ActivityElicitation } from '@/components/session/activities/activity-elicitation'
 import {
   AttachmentImageStrip,
@@ -1424,23 +1425,7 @@ function ToolExecutionActivityItem({
             {activity.thought && (
               <p className="text-muted-foreground text-xs break-words">{activity.thought}</p>
             )}
-            {activity.detail?.diff && (
-              <div className="overflow-x-auto rounded bg-zinc-950 p-2 font-mono text-xs text-zinc-100">
-                {activity.detail.diff.path && (
-                  <div className="text-zinc-400">{activity.detail.diff.path}</div>
-                )}
-                {activity.detail.diff.oldText && (
-                  <div className="whitespace-pre text-red-400 line-through">
-                    {activity.detail.diff.oldText}
-                  </div>
-                )}
-                {activity.detail.diff.newText && (
-                  <div className="whitespace-pre text-green-400">
-                    {activity.detail.diff.newText}
-                  </div>
-                )}
-              </div>
-            )}
+            {activity.detail?.diff && <ActivityDiffViewer diff={activity.detail.diff} />}
             {activity.detail?.output && activity.detail.output.length > 0 && (
               <div className="overflow-x-auto rounded bg-zinc-950 p-2 font-mono text-xs whitespace-pre text-zinc-100">
                 {activity.detail.output}
@@ -1460,6 +1445,7 @@ function ToolExecutionActivityItem({
       executionId={executionId}
       icon={statusIcon(activity)}
       title={hasApprovalResolution(activity) ? approvalTitle(activity) : activityTitle(activity)}
+      trailing={activity.detail?.diff && <DiffSummaryChip diff={activity.detail.diff} />}
     />
   )
 }

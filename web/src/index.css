@@ -855,7 +855,7 @@ html:not(.dark) .diff-tailwindcss-wrapper .diff-style-root,
   --diff-hunk-content-color--: oklch(0.4 0 0) !important;
   --diff-plain-lineNumber-color--: oklch(0.55 0 0) !important;
   --diff-plain-content--: transparent !important;
-  --diff-plain-lineNumber--: oklch(0.22 0 0) !important;
+  --diff-plain-lineNumber--: var(--card) !important;
 }
 
 /* Shift @@ hunk text closer to the left edge of its cell */

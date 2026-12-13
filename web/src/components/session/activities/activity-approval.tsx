@@ -9,6 +9,7 @@ import type {
 } from '@/types/execution-activity-types'
 import type { CreateHitlRuleRequest } from '@/types/hitl-rule-types'
 
+import { ActivityDiffViewer } from '@/components/session/activities/activity-diff'
 import { HitlFeedbackField } from '@/components/session/activities/hitl-feedback-field'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -138,15 +139,7 @@ export function ActivityApproval({ activity, executionId }: ActivityApprovalProp
           )}
         </div>
 
-        {diff && (
-          <div className="overflow-x-auto rounded bg-zinc-950 p-2 font-mono text-xs text-zinc-100">
-            {diff.path && <div className="text-zinc-400">{diff.path}</div>}
-            {diff.oldText && (
-              <div className="whitespace-pre text-red-400 line-through">{diff.oldText}</div>
-            )}
-            {diff.newText && <div className="whitespace-pre text-green-400">{diff.newText}</div>}
-          </div>
-        )}
+        {diff && <ActivityDiffViewer diff={diff} />}
 
         {segments.length > 0 && (
           <div className="space-y-2">
