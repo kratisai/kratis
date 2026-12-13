@@ -70,6 +70,8 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
                         case Exec ignored -> EnvironmentConnectorResult.Exec.class;
                         case LaunchAcpAgent ignored -> EnvironmentConnectorResult.LaunchAcpAgent.class;
                         case AcpPrompt ignored -> EnvironmentConnectorResult.AcpPrompt.class;
+                        case Steer ignored -> EnvironmentConnectorResult.Steer.class;
+                        case ApplySkills ignored -> EnvironmentConnectorResult.ApplySkills.class;
                         case CancelAgent ignored -> EnvironmentConnectorResult.CancelAgent.class;
                         case RegisterGitAuth ignored -> EnvironmentConnectorResult.RegisterGitAuth.class;
                         case RegisterGitIdentity ignored -> EnvironmentConnectorResult.RegisterGitIdentity.class;
@@ -609,8 +611,7 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
     /** Send the task prompt to an ACP agent session. */
     record AcpPrompt(
             @JsonProperty("taskPrompt") String taskPrompt,
-            @JsonProperty("executionId") String executionId,
-            @JsonProperty("isSteering") Boolean isSteering)
+            @JsonProperty("executionId") String executionId)
             implements OutboundRequestPayload<EnvironmentConnectorResult.AcpPrompt> {
         public static final String METHOD = "env.acp_prompt";
 
@@ -619,13 +620,60 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
             return METHOD;
         }
 
-        public AcpPrompt(String taskPrompt, String executionId) {
-            this(taskPrompt, executionId, null);
-        }
-
         public AcpPrompt {
             Objects.requireNonNull(taskPrompt, "taskPrompt is required");
             Objects.requireNonNull(executionId, "executionId is required");
+        }
+    }
+
+    /** Log steering guidance into the sandbox ACTIVE_TASK.md and deliver it to a running agent turn. */
+    record Steer(
+            @JsonProperty("taskPrompt") String taskPrompt,
+            @JsonProperty("executionId") String executionId,
+            @JsonProperty("promptId") String promptId)
+            implements OutboundRequestPayload<EnvironmentConnectorResult.Steer> {
+        public static final String METHOD = "env.steer";
+
+        @Override
+        public String method() {
+            return METHOD;
+        }
+
+        public Steer {
+            Objects.requireNonNull(taskPrompt, "taskPrompt is required");
+            Objects.requireNonNull(executionId, "executionId is required");
+            Objects.requireNonNull(promptId, "promptId is required");
+        }
+    }
+
+    /** One resolved skill in the sandbox skill catalog. */
+    record ApplySkill(
+            @JsonProperty("name") String name,
+            @JsonProperty("description") String description,
+            @JsonProperty("relativeDocsPath") String relativeDocsPath) {
+        public ApplySkill {
+            Objects.requireNonNull(name, "name is required");
+            Objects.requireNonNull(description, "description is required");
+            Objects.requireNonNull(relativeDocsPath, "relativeDocsPath is required");
+        }
+    }
+
+    /** Replace the skills table inside the sandbox ACTIVE_TASK.md with this catalog. */
+    record ApplySkills(
+            @JsonProperty("executionId") String executionId,
+            @JsonProperty("skills") List<ApplySkill> skills)
+            implements OutboundRequestPayload<EnvironmentConnectorResult.ApplySkills> {
+        public static final String METHOD = "env.apply_skills";
+
+        @Override
+        public String method() {
+            return METHOD;
+        }
+
+        public ApplySkills {
+            Objects.requireNonNull(executionId, "executionId is required");
+            Objects.requireNonNull(skills, "skills is required");
+            skills = List.copyOf(skills);
         }
     }
 

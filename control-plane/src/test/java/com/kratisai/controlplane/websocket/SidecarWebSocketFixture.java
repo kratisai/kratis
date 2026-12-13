@@ -91,6 +91,17 @@ public class SidecarWebSocketFixture extends WebSocketFixture<SidecarWebSocketFi
             sendAcpPromptNotifications(session);
         }));
 
+        rules.add(new Rule(payload -> payload.contains("\"method\":\"env.steer\""), (session, payload) -> {
+            updateExecutionId(payload);
+            String promptId = extractPromptIdOrEmpty(payload);
+            sendResult(session, payload, Map.of("status", "accepted", "promptId", promptId));
+            sendAcpPromptNotifications(session);
+        }));
+
+        rules.add(new Rule(payload -> payload.contains("\"method\":\"env.apply_skills\""), (session, payload) -> {
+            sendResult(session, payload, Map.of("status", "applied"));
+        }));
+
         rules.add(new Rule(payload -> payload.contains("\"method\":\"env.acp_cancel\""), (session, payload) -> {
             JsonRpcInboundRequest completeLine = new JsonRpcInboundRequest(
                     EnvironmentRpcPayload.Complete.METHOD,
@@ -208,6 +219,17 @@ public class SidecarWebSocketFixture extends WebSocketFixture<SidecarWebSocketFi
         });
     }
 
+    /** Reject every env.steer dispatch immediately with PromptStatus.FAILED. */
+    public SidecarWebSocketFixture withSteerFailure(String error) {
+        return whenMethod("env.steer", (session, payload) -> {
+            updateExecutionId(payload);
+            sendResult(
+                    session,
+                    payload,
+                    Map.of("status", "failed", "promptId", extractPromptIdOrEmpty(payload), "error", error));
+        });
+    }
+
     /** Configure this sidecar to stream an ACP tool failure to the UI during the prompt phase. */
     public SidecarWebSocketFixture withAcpErrorOutput(String error) {
         return whenMethod("env.acp_prompt", (session, payload) -> {
@@ -255,6 +277,23 @@ public class SidecarWebSocketFixture extends WebSocketFixture<SidecarWebSocketFi
 
     private void sendAcpPromptResult(WebSocketSession session, String payload) throws Exception {
         sendResult(session, payload, Map.of("status", "accepted"));
+    }
+
+    private String extractPromptId(String payload) {
+        try {
+            var tree = objectMapper.readTree(payload);
+            var params = tree.get("params");
+            if (params != null && params.hasNonNull("promptId")) {
+                return params.get("promptId").asText();
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private String extractPromptIdOrEmpty(String payload) {
+        String promptId = extractPromptId(payload);
+        return promptId != null ? promptId : "";
     }
 
     private void sendAcpPromptNotifications(WebSocketSession session) throws Exception {

@@ -504,7 +504,7 @@ sleep 30
 	waitForState(runner.StatePrompting)
 
 	// Send the steering prompt; it must interrupt, not reject.
-	c.ExecuteAcpPrompt(AcpPromptParams{TaskPrompt: "steering guidance", IsSteering: true}, uint64(103))
+	c.ExecuteSteer(SteerParams{TaskPrompt: "steering guidance", ExecutionID: "exec-steer-102", PromptID: "prompt-steer-103"}, uint64(103))
 
 	// The main prompt must report the final turn's stop reason (end_turn).
 	deadline := time.Now().Add(5 * time.Second)
@@ -3469,7 +3469,6 @@ sleep 30
 
 	promptParams := AcpPromptParams{
 		TaskPrompt: "Primary user instruction",
-		IsSteering: false,
 	}
 	go c.ExecuteAcpPrompt(promptParams, uint64(2002))
 
@@ -3608,12 +3607,12 @@ sleep 10
 		t.Fatal("Timeout waiting for agent launch")
 	}
 
-	promptParams := AcpPromptParams{
+	promptParams := SteerParams{
 		TaskPrompt:  "Please refactor the error handling",
-		IsSteering:  true,
 		ExecutionID: "exec-steering-test-1",
+		PromptID:    "prompt-steer-3002",
 	}
-	go c.ExecuteAcpPrompt(promptParams, uint64(3002))
+	go c.ExecuteSteer(promptParams, uint64(3002))
 
 	select {
 	case <-promptDone:

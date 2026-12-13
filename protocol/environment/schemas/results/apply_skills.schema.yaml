@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: ApplySkillsResult
+type: object
+required:
+- status
+properties:
+  status:
+    type: string
+    enum:
+    - "applied"
+    - "failed"
+  error:
+    type:
+    - string
+    - "null"
+additionalProperties: false

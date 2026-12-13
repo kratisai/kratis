@@ -107,6 +107,14 @@ const (
 	CancelAgentCancelled CancelAgentStatus = "cancelled"
 )
 
+// ApplySkillsStatus is the closed set of env.apply_skills result status values.
+type ApplySkillsStatus string
+
+const (
+	ApplySkillsApplied ApplySkillsStatus = "applied"
+	ApplySkillsFailed  ApplySkillsStatus = "failed"
+)
+
 // RegisterResultType is the discriminator for the env.register result payload.
 type RegisterResultType string
 
@@ -400,7 +408,6 @@ type LaunchAcpAgentResult struct {
 type AcpPromptParams struct {
 	TaskPrompt  string `json:"taskPrompt"`
 	ExecutionID string `json:"executionId"`
-	IsSteering  bool   `json:"isSteering,omitempty"`
 }
 
 // AcpPromptResult is the success response payload for env.acp_prompt.
@@ -408,6 +415,39 @@ type AcpPromptResult struct {
 	Status     PromptStatus `json:"status"`
 	StopReason StopReason   `json:"stopReason,omitempty"`
 	Error      string       `json:"error,omitempty"`
+}
+
+// SteerParams is the parameters payload for the env.steer method.
+type SteerParams struct {
+	TaskPrompt  string `json:"taskPrompt"`
+	ExecutionID string `json:"executionId"`
+	PromptID    string `json:"promptId"`
+}
+
+// SteerResult is the success response payload for env.steer.
+type SteerResult struct {
+	Status   PromptStatus `json:"status"`
+	PromptID string       `json:"promptId"`
+	Error    string       `json:"error,omitempty"`
+}
+
+// ApplySkill is one resolved skill row of the env.apply_skills catalog.
+type ApplySkill struct {
+	Name             string `json:"name"`
+	Description      string `json:"description"`
+	RelativeDocsPath string `json:"relativeDocsPath"`
+}
+
+// ApplySkillsParams is the parameters payload for the env.apply_skills method.
+type ApplySkillsParams struct {
+	ExecutionID string       `json:"executionId"`
+	Skills      []ApplySkill `json:"skills"`
+}
+
+// ApplySkillsResult is the success response payload for env.apply_skills.
+type ApplySkillsResult struct {
+	Status ApplySkillsStatus `json:"status"`
+	Error  string            `json:"error,omitempty"`
 }
 
 // CancelAgentParams is the parameters payload for the env.cancel_agent method.

@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: SteerParams
+type: object
+required:
+- taskPrompt
+- executionId
+- promptId
+properties:
+  taskPrompt:
+    type: string
+  executionId:
+    type: string
+  promptId:
+    type: string
+additionalProperties: false

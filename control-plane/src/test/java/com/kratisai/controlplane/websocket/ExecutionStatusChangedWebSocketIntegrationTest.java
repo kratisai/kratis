@@ -242,6 +242,11 @@ class ExecutionStatusChangedWebSocketIntegrationTest {
                         Object id = request.id() != null ? request.id() : 0;
                         wsSession.sendMessage(new TextMessage(objectMapper.writeValueAsString(Map.of(
                                 "jsonrpc", "2.0", "id", id, "result", Map.of("status", "completed", "exitCode", 0)))));
+                    } else if (payload.contains("env.apply_skills")) {
+                        JsonRpcInboundRequest request = objectMapper.readValue(payload, JsonRpcInboundRequest.class);
+                        Object id = request.id() != null ? request.id() : 0;
+                        wsSession.sendMessage(new TextMessage(objectMapper.writeValueAsString(
+                                Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("status", "applied")))));
                     } else if (payload.contains("env.launch_acp_agent")) {
                         commandLatch.countDown();
                         wsSession.sendMessage(new TextMessage(objectMapper.writeValueAsString(new JsonRpcInboundRequest(

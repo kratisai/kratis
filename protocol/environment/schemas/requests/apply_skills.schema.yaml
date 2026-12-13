@@ -1,0 +1,25 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: ApplySkillsParams
+type: object
+required:
+- executionId
+- skills
+properties:
+  executionId:
+    type: string
+  skills:
+    type: array
+    items:
+      type: object
+      required:
+      - name
+      - description
+      - relativeDocsPath
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        relativeDocsPath:
+          type: string
+additionalProperties: false

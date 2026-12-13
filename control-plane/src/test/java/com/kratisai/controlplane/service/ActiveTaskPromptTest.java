@@ -2,10 +2,17 @@ package com.kratisai.controlplane.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -88,10 +95,11 @@ class ActiveTaskPromptTest {
 
     @Test
     void buildActiveTaskDocument_containsImmutableSectionsAndAgentScratch() {
-        String document = ActiveTaskPrompt.buildActiveTaskDocument("# Plan\nDo stuff", List.of(), skillsDir());
+        String document = ActiveTaskPrompt.buildActiveTaskDocument("# Plan\nDo stuff");
 
         assertThat(document).contains("## USER TASK (platform, immutable)");
         assertThat(document).contains("# Plan\nDo stuff");
+        assertThat(document).contains("## Guidance updates (newest last)");
         assertThat(document).contains("## DOCKER (platform, immutable)");
         assertThat(document).contains("$TESTCONTAINERS_HOST_OVERRIDE");
         assertThat(document).contains("## OUTPUT (platform, immutable)");
@@ -99,7 +107,7 @@ class ActiveTaskPromptTest {
         assertThat(document).contains("## REPORT (platform, immutable)");
         assertThat(document).contains("### Report");
         assertThat(document).contains("- [ ] Evidence shared — command + printed URL:");
-        assertThat(document).contains("## Agent scratch (agent owns below this line)");
+        assertThat(document).contains(ActiveTaskPrompt.AGENT_SCRATCH_HEADING);
         assertThat(document).contains("### Plan");
         assertThat(document).contains("- [ ] step — exit: <command + expected>");
         assertThat(document).contains("### DoD (from canvas + repo docs)");
@@ -107,52 +115,109 @@ class ActiveTaskPromptTest {
     }
 
     @Test
-    void buildActiveTaskDocument_rendersAvailableSkillsTable() {
-        List<SkillDefinition> skills = List.of(
-                new SkillDefinition(
-                        "sandbox-service-export",
-                        "Expose a local network port for user verification",
-                        Path.of("skills/teams/x/sandbox-service-export.tar.gz"),
-                        SkillSource.TEAM),
-                new SkillDefinition(
-                        "repo-db-migration",
-                        "Execute database migrations using existing project Liquibase scripts",
-                        Path.of("skills/teams/x/repo-db-migration.tar.gz"),
-                        SkillSource.TEAM));
+    void buildActiveTaskDocument_shipsGuidanceAndSkillsPlaceholdersWithoutATable() {
+        String document = ActiveTaskPrompt.buildActiveTaskDocument("# Canvas");
 
-        String document = ActiveTaskPrompt.buildActiveTaskDocument("# Canvas", skills, skillsDir());
+        assertThat(document.indexOf("## Guidance updates (newest last)"))
+                .as("The guidance section must follow the user task")
+                .isLessThan(document.indexOf(ActiveTaskPrompt.SKILLS_SECTION_HEADING));
+        assertThat(document.substring(document.indexOf("## Guidance updates")))
+                .containsSubsequence("## Guidance updates (newest last)", ActiveTaskPrompt.GUIDANCE_PLACEHOLDER);
+        assertThat(document).contains(ActiveTaskPrompt.SKILLS_SECTION_HEADING);
+        assertThat(document).contains(ActiveTaskPrompt.SKILLS_START_MARKER);
+        assertThat(document).contains(ActiveTaskPrompt.SKILLS_END_MARKER);
+        // The sidecar renders the table via env.apply_skills; the skeleton must stay table-free.
+        assertThat(document).doesNotContain("| Skill Name | Path | When to Use |");
+        assertThat(document).doesNotContain("Repository skills checked into this repository");
 
-        assertThat(document).contains("## Available Skills");
-        assertThat(document).contains("| Skill Name | Path | When to Use |");
-        assertThat(document)
-                .contains("| sandbox-service-export | `" + skillsDir() + "/sandbox-service-export/SKILL.md` | "
-                        + "Expose a local network port for user verification |");
-        assertThat(document)
-                .contains("| repo-db-migration | `" + skillsDir() + "/repo-db-migration/SKILL.md` | "
-                        + "Execute database migrations using existing project Liquibase scripts |");
-        assertThat(document).contains("Read the referenced `SKILL.md` file before performing a task");
-        assertThat(document).contains("# Canvas");
+        String betweenMarkers = document.substring(
+                document.indexOf(ActiveTaskPrompt.SKILLS_START_MARKER) + ActiveTaskPrompt.SKILLS_START_MARKER.length(),
+                document.indexOf(ActiveTaskPrompt.SKILLS_END_MARKER));
+        assertThat(betweenMarkers.trim()).isEqualTo(ActiveTaskPrompt.GUIDANCE_PLACEHOLDER);
+        // Both placeholders share the sentinel placeholder; the guidance one sits above the
+        // skills heading so the sidecar can turn it into the first guidance entry.
+        assertThat(document.indexOf(ActiveTaskPrompt.GUIDANCE_PLACEHOLDER)
+                        + ActiveTaskPrompt.GUIDANCE_PLACEHOLDER.length())
+                .isLessThan(document.indexOf(ActiveTaskPrompt.SKILLS_SECTION_HEADING));
     }
 
     @Test
-    void availableSkillsSectionDirectsAgentToDiscoverRepositorySkills() {
-        String section = ActiveTaskPrompt.buildAvailableSkillsSection(List.of(), skillsDir());
+    void buildApplySkillsPayload_carriesCatalogAsRenderedDocsPaths() {
+        List<SkillDefinition> skills = List.of(new SkillDefinition(
+                "sandbox-service-export",
+                "Expose | a | port\nfor verification",
+                Path.of("skills/teams/x/sandbox-service-export.tar.gz"),
+                SkillSource.TEAM));
 
-        assertThat(section)
-                .contains("Repository skills checked into this repository are not listed above")
-                .contains("Perform your own discovery of repository-skills")
-                .contains("Repository skills take precedence over the above skills.");
+        var payload = ActiveTaskPrompt.buildApplySkillsPayload("exec-1", skills, "/kratis/workspace/.kratis/skills");
+
+        assertThat(payload.method()).isEqualTo("env.apply_skills");
+        assertThat(payload.skills()).hasSize(1);
+        assertThat(payload.skills().getFirst().name()).isEqualTo("sandbox-service-export");
+        assertThat(payload.skills().getFirst().relativeDocsPath())
+                .isEqualTo("/kratis/workspace/.kratis/skills/sandbox-service-export/SKILL.md");
+        assertThat(ActiveTaskPrompt.buildApplySkillsPayload("exec-1", null, skillsDir())
+                        .skills())
+                .isEmpty();
     }
 
     @Test
-    void buildAvailableSkillsSection_emptyUsesNoneRow() {
-        assertThat(ActiveTaskPrompt.buildAvailableSkillsSection(List.of(), skillsDir()))
-                .contains("| _None_ | | |");
+    void activeTaskContract_constantsMatchTheSidecarByteForByte() throws Exception {
+        Map<String, String> sidecarConstants = sidecarActiveTaskConstants();
+
+        assertThat(sidecarConstants.get("activeTaskSkillsStartMarker")).isEqualTo(ActiveTaskPrompt.SKILLS_START_MARKER);
+        assertThat(sidecarConstants.get("activeTaskSkillsEndMarker")).isEqualTo(ActiveTaskPrompt.SKILLS_END_MARKER);
+        assertThat(sidecarConstants.get("activeTaskSkillsHeading")).isEqualTo(ActiveTaskPrompt.SKILLS_SECTION_HEADING);
+        assertThat(sidecarConstants.get("noneYetPlaceholder")).isEqualTo(ActiveTaskPrompt.GUIDANCE_PLACEHOLDER);
+        assertThat(sidecarConstants.get("activeTaskAgentScratchHeading"))
+                .isEqualTo(ActiveTaskPrompt.AGENT_SCRATCH_HEADING);
+        assertThat(sidecarConstants.get("guidanceSentinelPrefix"))
+                .isEqualTo(ActiveTaskPrompt.GUIDANCE_SENTINEL_FORMAT.substring(
+                        0, ActiveTaskPrompt.GUIDANCE_SENTINEL_FORMAT.indexOf("%s")));
+        assertThat(sidecarConstants.get("activeTaskGuidanceDir")).isEqualTo(ActiveTaskPrompt.GUIDANCE_DIR);
+        assertThat(sidecarConstants.get("activeTaskInlinePromptLimit"))
+                .isEqualTo(Integer.toString(ActiveTaskPrompt.INLINE_PROMPT_LIMIT));
+        assertThat(sidecarConstants.get("activeTaskHeadChars"))
+                .isEqualTo(Integer.toString(ActiveTaskPrompt.HEAD_CHARS));
+    }
+
+    // Reads the Go constants file so the contract cannot drift between the renderers.
+    private static Map<String, String> sidecarActiveTaskConstants() throws IOException {
+        Path sidecarRoot = repoRoot().resolve("sidecar");
+        Path constantsFile = sidecarRoot.resolve("rpc/activetask_constants.go");
+        assertThat(constantsFile)
+                .as("Sidecar constants file %s must exist; run this test from the control-plane module", constantsFile)
+                .exists();
+        String source = Files.readString(constantsFile);
+        Pattern quoted = Pattern.compile("(\\w+)\\s*=\\s*\"([^\"]*)\"");
+        Map<String, String> values = new HashMap<>();
+        Matcher matcher = quoted.matcher(source);
+        while (matcher.find()) {
+            values.put(matcher.group(1), matcher.group(2));
+        }
+        Pattern numbers = Pattern.compile("(\\w+)\\s*=\\s*(\\d+)");
+        Matcher numbersMatcher = numbers.matcher(source);
+        while (numbersMatcher.find()) {
+            values.putIfAbsent(numbersMatcher.group(1), numbersMatcher.group(2));
+        }
+        return values;
+    }
+
+    private static Path repoRoot() {
+        Path dir = Paths.get("").toAbsolutePath();
+        while (dir != null && !(dir.resolve("sidecar").toFile().isDirectory())) {
+            dir = dir.getParent();
+        }
+        if (dir == null) {
+            throw new IllegalStateException(
+                    "Cannot locate the sidecar directory; run tests from the control-plane module");
+        }
+        return dir;
     }
 
     @Test
     void buildWriteCommands_targetsActiveTaskPathAndRoundTrips() {
-        String document = ActiveTaskPrompt.buildActiveTaskDocument("# Plan\nDo stuff", List.of(), skillsDir());
+        String document = ActiveTaskPrompt.buildActiveTaskDocument("# Plan\nDo stuff");
 
         List<String> commands = ActiveTaskPrompt.buildWriteCommands(document, activeTaskPath(), platformDir());
 

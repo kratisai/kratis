@@ -279,6 +279,32 @@ methods:
     name: result
     schema:
       $ref: ./schemas/results/acp_prompt.schema.yaml
+- name: env.steer
+  summary: Log and deliver steering guidance to the running ACP agent
+  x-kratis-direction: control-plane-to-connector
+  x-kratis-message-kind: request
+  params:
+  - name: params
+    required: true
+    schema:
+      $ref: ./schemas/requests/steer.schema.yaml
+  result:
+    name: result
+    schema:
+      $ref: ./schemas/results/steer.schema.yaml
+- name: env.apply_skills
+  summary: Replace the skills table in the sandbox ACTIVE_TASK.md
+  x-kratis-direction: control-plane-to-connector
+  x-kratis-message-kind: request
+  params:
+  - name: params
+    required: true
+    schema:
+      $ref: ./schemas/requests/apply_skills.schema.yaml
+  result:
+    name: result
+    schema:
+      $ref: ./schemas/results/apply_skills.schema.yaml
 - name: env.cancel_agent
   summary: Cancel running agent execution process
   description: Cancels the agent process group inside the sandbox workspace while keeping the sandbox environment container active

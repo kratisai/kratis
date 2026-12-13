@@ -368,6 +368,7 @@ var enumClosedSets = map[string][]string{
 	"kratis-connector/rpc.LaunchStatus":             {"launched", "failed"},
 	"kratis-connector/rpc.PromptStatus":             {"accepted", "completed", "failed"},
 	"kratis-connector/rpc.CancelAgentStatus":        {"completed", "cancelled"},
+	"kratis-connector/rpc.ApplySkillsStatus":        {"applied", "failed"},
 	"kratis-connector/rpc.RegisterResultType":       {"env_register"},
 	"kratis-connector/rpc.RegisterStatus":           {"registered", "reconnected"},
 	"kratis-connector/rpc.HeartbeatResultType":      {"env_heartbeat"},

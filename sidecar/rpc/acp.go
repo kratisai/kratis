@@ -154,7 +154,7 @@ func (c *Client) ExecuteAcpPrompt(params AcpPromptParams, reqID interface{}) {
 	sup := c.supervisor
 	c.mu.Unlock()
 
-	if sup == nil {
+	if sup == nil || sup.Session() == nil {
 		c.sendSuccessResponse(reqID, AcpPromptResult{
 			Status: PromptFailed,
 			Error:  "no active ACP session found",
@@ -163,14 +163,6 @@ func (c *Client) ExecuteAcpPrompt(params AcpPromptParams, reqID interface{}) {
 	}
 
 	session := sup.Session()
-	if session == nil {
-		c.sendSuccessResponse(reqID, AcpPromptResult{
-			Status: PromptFailed,
-			Error:  "no active ACP session found",
-		})
-		return
-	}
-
 	c.SendOutput(fmt.Sprintf("[ACP] Sending session/prompt (task length: %d chars)", len(params.TaskPrompt)), "stdout")
 
 	promptPreview := params.TaskPrompt
@@ -185,20 +177,23 @@ func (c *Client) ExecuteAcpPrompt(params AcpPromptParams, reqID interface{}) {
 	promptSentTime := time.Now()
 	log.Printf("[ACP][TIMING] Sending session/prompt at %v (delay since prompt received: %v)", promptSentTime, promptSentTime.Sub(promptReceivedTime))
 
-	taskPrompt := params.TaskPrompt
-	var result *runner.PromptResult
-	var err error
-	if params.IsSteering {
-		steerPrompt := "[User provided additional information. Please consider this alongside all previous prompts]\n\n" + taskPrompt
-		result, err = sup.Steer(steerPrompt)
-	} else {
-		result, err = sup.Prompt(taskPrompt)
-	}
+	result, err := sup.Prompt(params.TaskPrompt)
 	promptResponseTime := time.Now()
 	log.Printf("[ACP][TIMING] Received session/prompt response at %v (duration: %v)", promptResponseTime, promptResponseTime.Sub(promptSentTime))
 
+	c.finishPromptTurn(sup, session.SessionID, executionID, true, result, err)
+}
+
+// ExecuteSteer is in steer.go: it logs the guidance entry before delivery and reuses
+// finishPromptTurn with the wrap-up prompt disabled.
+
+// finishPromptTurn runs the completion mechanics every turn shares: wrap-up
+// prompting is skipped for steering, and the terminal outcome arrives as
+// env.acp_prompt_complete (success) or env.complete (fatal failure).
+func (c *Client) finishPromptTurn(
+	sup *runner.AgentSupervisor, sessionID, executionID string, runWrapUp bool, result *runner.PromptResult, err error) {
 	if err != nil {
-		c.reportPromptFailure(session.SessionID, err, "", "")
+		c.reportPromptFailure(sessionID, err, "", "")
 		return
 	}
 
@@ -206,7 +201,7 @@ func (c *Client) ExecuteAcpPrompt(params AcpPromptParams, reqID interface{}) {
 	promptErr := result.Error
 
 	// If normal prompt turn completed with end_turn, prompt the agent for quality verification and final commit.
-	if !params.IsSteering && promptErr == nil && stopReason == StopReasonEndTurn {
+	if runWrapUp && promptErr == nil && stopReason == StopReasonEndTurn {
 		c.SendOutput("[ACP] Turn complete — prompting agent for quality verification and final commit", "stdout")
 		wrapUpPrompt := "If you have completed the user's task: 1) check what quality and verification steps are required for this project (e.g. test suites, type checking, linting, builds) and run any that have not been run, 2) tidy any temporary or transient files, 3) generate a sensible commit message and commit all relevant changes if there are modifications."
 		autoResult, autoErr := sup.Prompt(wrapUpPrompt)
@@ -230,7 +225,7 @@ func (c *Client) ExecuteAcpPrompt(params AcpPromptParams, reqID interface{}) {
 		// check; re-check so they reach the diff before the turn is reported.
 		c.diffCheckAfterQuiet(activityBeforeQuiet)
 		completionParams := AcpPromptCompleteParams{
-			SessionID:   session.SessionID,
+			SessionID:   sessionID,
 			StopReason:  stopReason,
 			ExecutionID: executionID,
 		}
@@ -243,7 +238,7 @@ func (c *Client) ExecuteAcpPrompt(params AcpPromptParams, reqID interface{}) {
 		}
 	} else if promptErr != nil || (stopReason != "" && !ValidStopReasons[stopReason]) {
 		errMessage := result.ErrMessage
-		c.reportPromptFailure(session.SessionID, promptErr, errMessage, stopReason)
+		c.reportPromptFailure(sessionID, promptErr, errMessage, stopReason)
 	}
 }
 
