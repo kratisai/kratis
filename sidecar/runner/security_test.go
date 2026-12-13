@@ -155,7 +155,7 @@ func TestVerifyProcessChain(t *testing.T) {
 func TestCredentialServer_SocketLifecycle(t *testing.T) {
 	// Start socket server in background
 	pat := "super-secret-pat-123"
-	socketPath, err := StartCredentialServer(func() string {
+	socketPath, err := StartCredentialServer(t.TempDir(), func() string {
 		return pat
 	})
 	if err != nil {
@@ -292,7 +292,7 @@ func TestCredentialServer_SuccessFlow(t *testing.T) {
 	cmdline := "git\x00clone\x00"
 	_ = os.WriteFile(filepath.Join(ppidDir, "cmdline"), []byte(cmdline), 0644)
 
-	socketPath, err := StartCredentialServer(func() string {
+	socketPath, err := StartCredentialServer(t.TempDir(), func() string {
 		return "secret-token-123"
 	})
 	if err != nil {
@@ -566,7 +566,7 @@ func TestHandleCredentialConnection_EmptyPAT(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(ppidDir, "cmdline"), []byte(cmdline), 0644)
 
 	// Start credential server with empty PAT provider
-	socketPath, err := StartCredentialServer(func() string {
+	socketPath, err := StartCredentialServer(t.TempDir(), func() string {
 		return "" // Empty PAT
 	})
 	if err != nil {
@@ -605,7 +605,7 @@ func TestHandleCredentialConnection_EmptyPAT(t *testing.T) {
 // TestStartCredentialServer_SocketPermissions tests that the credential server
 // creates the socket file with restricted permissions (0600).
 func TestStartCredentialServer_SocketPermissions(t *testing.T) {
-	socketPath, err := StartCredentialServer(func() string { return "test" })
+	socketPath, err := StartCredentialServer(t.TempDir(), func() string { return "test" })
 	if err != nil {
 		t.Fatalf("failed to start credential server: %v", err)
 	}
@@ -622,15 +622,14 @@ func TestStartCredentialServer_SocketPermissions(t *testing.T) {
 	}
 }
 
-// TestStartCredentialServer_AllocatesUniqueSockets proves each server owns a
-// distinct path: a new sidecar process can never steal or orphan another
-// process's socket, and both serve concurrently.
+// TestStartCredentialServer_AllocatesUniqueSockets proves each call binds a
+// distinct path; concurrent servers in one process never collide.
 func TestStartCredentialServer_AllocatesUniqueSockets(t *testing.T) {
-	first, err := StartCredentialServer(func() string { return "first" })
+	first, err := StartCredentialServer(t.TempDir(), func() string { return "first" })
 	if err != nil {
 		t.Fatalf("failed to start first server: %v", err)
 	}
-	second, err := StartCredentialServer(func() string { return "second" })
+	second, err := StartCredentialServer(t.TempDir(), func() string { return "second" })
 	if err != nil {
 		t.Fatalf("failed to start second server: %v", err)
 	}
@@ -644,4 +643,25 @@ func TestStartCredentialServer_AllocatesUniqueSockets(t *testing.T) {
 		}
 		_ = conn.Close()
 	}
+}
+
+func TestStartCredentialServerRemovesStaleSockets(t *testing.T) {
+	baseDir := t.TempDir()
+	stale := filepath.Join(baseDir, "kratis-git-staleprocess")
+	if err := os.MkdirAll(stale, 0700); err != nil {
+		t.Fatalf("mkdir stale: %v", err)
+	}
+	socketPath, err := StartCredentialServer(baseDir, func() string { return "token" })
+	if err != nil {
+		t.Fatalf("failed to start credential server: %v", err)
+	}
+
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("expected stale socket dir %q to be removed, still present", stale)
+	}
+	conn, err := net.Dial("unix", socketPath)
+	if err != nil {
+		t.Fatalf("new server socket not reachable: %v", err)
+	}
+	_ = conn.Close()
 }

@@ -166,14 +166,23 @@ func VerifyProcessChain(pid int) (bool, error) {
 	return true, nil
 }
 
-// StartCredentialServer binds a process-private credential socket and serves
-// git credentials on it. Each call allocates a unique path, so one sidecar
-// process owns exactly one socket for its lifetime: reconnects and
-// re-registrations reuse it, and a new sidecar process can never steal or
-// orphan another process's socket. The sidecar must (re)write its credential
-// helper with the returned path when the socket opens.
-func StartCredentialServer(gitPATProvider func() string) (string, error) {
-	dir, err := os.MkdirTemp("", "kratis-git-*")
+// StartCredentialServer serves git credentials on a process-private Unix
+// socket under baseDir (the state dir; /tmp cleanup would orphan the helper).
+// One sidecar process owns a baseDir; predecessor socket dirs belong to dead
+// processes and are removed on start.
+func StartCredentialServer(baseDir string, gitPATProvider func() string) (string, error) {
+	if baseDir == "" {
+		return "", fmt.Errorf("empty base dir")
+	}
+	if stale, err := os.ReadDir(baseDir); err == nil {
+		for _, entry := range stale {
+			if strings.HasPrefix(entry.Name(), "kratis-git-") {
+				_ = os.RemoveAll(filepath.Join(baseDir, entry.Name()))
+			}
+		}
+	}
+
+	dir, err := os.MkdirTemp(baseDir, "kratis-git-*")
 	if err != nil {
 		return "", err
 	}

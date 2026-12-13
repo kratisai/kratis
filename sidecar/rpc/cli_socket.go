@@ -39,7 +39,18 @@ type CliSocketResponse struct {
 }
 
 func (c *Client) startCliServer() {
-	sockDir, err := os.MkdirTemp("", "kratis-cli-*")
+	// Bind under the state dir: /tmp cleanup orphans the shims mid-session.
+	// One sidecar process owns the state root; predecessor socket dirs belong
+	// to dead processes and are swept.
+	baseDir := c.stateRoot()
+	if stale, err := os.ReadDir(baseDir); err == nil {
+		for _, entry := range stale {
+			if strings.HasPrefix(entry.Name(), "kratis-cli-") {
+				_ = os.RemoveAll(filepath.Join(baseDir, entry.Name()))
+			}
+		}
+	}
+	sockDir, err := os.MkdirTemp(baseDir, "kratis-cli-*")
 	if err != nil {
 		log.Printf("[CLI] failed to create socket temp dir: %v", err)
 		return
@@ -174,8 +185,7 @@ func (c *Client) ensureCliShims(socketPath string) {
 }
 
 // prepareAgentEnv refreshes the CLI shims for the current socket and snapshots the
-// agent environment in a single critical section, so a concurrent closeCliServer cannot
-// leave shims pointing at a removed socket. Callers must not hold c.mu.
+// agent environment in one critical section (callers must not hold c.mu).
 func (c *Client) prepareAgentEnv() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -185,9 +195,8 @@ func (c *Client) prepareAgentEnv() []string {
 	return c.agentEnvLocked()
 }
 
-// agentEnvLocked returns the environment for the ACP agent and its terminals with the
-// shared CLI shim directory prepended to PATH and socket environment variables populated.
-// Callers must hold c.mu.
+// agentEnvLocked returns the agent/terminal environment (shim dir on PATH, socket
+// env vars set). Callers must hold c.mu.
 func (c *Client) agentEnvLocked() []string {
 	env := os.Environ()
 	binDir := c.cliBinDir()
@@ -240,9 +249,8 @@ func (c *Client) handleCliConnection(conn *net.UnixConn) {
 		c.writeCliResponse(conn, CliSocketResponse{OK: false, Error: "invalid CLI request: " + err.Error()})
 		return
 	}
-	// Only the consult domain parks on a human decision for minutes; give its
-	// response (posted after the decision) a window past the inner HITL timeout.
-	// Other handlers answer quickly, so they keep the short write deadline.
+	// The consult domain parks on a human decision that can outlast inner HITL timeouts.
+
 	if req.Domain == "pr" && req.Pr != nil && req.Pr.Type == "consult" {
 		_ = conn.SetWriteDeadline(time.Now().Add(prConsultTimeout + prConsultResponseSlack))
 	}

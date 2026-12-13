@@ -3,6 +3,8 @@ package rpc
 import (
 	"bytes"
 	"encoding/json"
+	"kratis-connector/runner"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -290,6 +292,49 @@ func TestShareCLI_SurfacesControlPlaneError(t *testing.T) {
 	if !strings.Contains(stderr.String(), "Invalid attachmentId") {
 		t.Errorf("stderr = %q, want control plane rejection", stderr.String())
 	}
+}
+
+func TestCliSocket_SweepsStaleServerDirs(t *testing.T) {
+	c := newTestClient(t, t.TempDir())
+	t.Cleanup(c.Close)
+	stale := filepath.Join(c.stateDir, "kratis-cli-staleprocess")
+	if err := os.MkdirAll(stale, 0o700); err != nil {
+		t.Fatalf("mkdir stale cli dir: %v", err)
+	}
+
+	c.startCliServer()
+
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("expected stale cli socket dir %q removed, still present", stale)
+	}
+	if st, err := os.Stat(c.cliSocket); err != nil || st == nil {
+		t.Fatalf("new cli socket %q missing: %v", c.cliSocket, err)
+	}
+}
+
+func TestCliSocket_SharesStateRootWithCredentialSocket(t *testing.T) {
+	// Production binds every sidecar socket under one state root; the two
+	// sweep prefixes must not cross and the sockets must coexist.
+	c := newTestClient(t, t.TempDir())
+	t.Cleanup(c.Close)
+	credPath, err := runner.StartCredentialServer(c.stateDir, func() string { return "token" })
+	if err != nil {
+		t.Fatalf("credential server: %v", err)
+	}
+
+	c.startCliServer()
+
+	if _, err := os.Stat(credPath); err != nil {
+		t.Errorf("cli sweep must not touch the credential socket: %v", err)
+	}
+	if st, err := os.Stat(c.cliSocket); err != nil || st == nil {
+		t.Fatalf("cli socket %q missing after credential server started: %v", c.cliSocket, err)
+	}
+	conn, err := net.Dial("unix", credPath)
+	if err != nil {
+		t.Fatalf("credential socket not reachable: %v", err)
+	}
+	_ = conn.Close()
 }
 
 func TestShareShim_WrittenAndIncludedInAgentEnv(t *testing.T) {
