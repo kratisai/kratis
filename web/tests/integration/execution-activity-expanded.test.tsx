@@ -1,3 +1,4 @@
+import { within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Activity, AttachmentActivity } from '@/types/execution-activity-types'
@@ -1039,6 +1040,73 @@ describe('Execution Activity Log - Expanded/Collapsed States', () => {
 
     expect(await screen.findByRole('button', { name: 'Open file 1: Notes 1' })).toBeInTheDocument()
     expect(document.querySelector('[data-slot="card"]')).not.toBeInTheDocument()
+  })
+
+  it('shows a change-summary chip on a collapsed tool row that carries a diff', async () => {
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    seedActivities([
+      {
+        collapsed: true,
+        detail: {
+          diff: {
+            newText: 'const a = 1\nconst b = 3\nconst c = 3',
+            oldText: 'const a = 1\nconst b = 2\nconst c = 3',
+            path: 'src/calc.ts',
+          },
+        },
+        endedAt: '2024-06-15T10:31:00.000Z',
+        executionId: EXECUTION_ID,
+        id: 'tool-diff-collapsed',
+        startedAt: '2024-06-15T10:30:00.000Z',
+        state: 'completed',
+        taskId: 'task-diff-1',
+        thought: 'Editing src/calc.ts',
+        toolName: 'edit_file',
+        type: 'tool_execution',
+      },
+    ])
+
+    const summary = await screen.findByText('edit_file')
+    const row = summary.closest('[role="button"]') as HTMLElement
+    expect(within(row).getByText('-1')).toBeInTheDocument()
+    expect(within(row).getByText('+1')).toBeInTheDocument()
+    expect(screen.queryByTestId('activity-diff-viewer')).not.toBeInTheDocument()
+  })
+
+  it('renders a unified diff in the expanded body of a tool row', async () => {
+    const { user } = renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    seedActivities([
+      {
+        collapsed: true,
+        detail: {
+          diff: {
+            newText: 'const a = 1\nconst b = 3\nconst c = 3',
+            oldText: 'const a = 1\nconst b = 2\nconst c = 3',
+            path: 'src/calc.ts',
+          },
+        },
+        endedAt: '2024-06-15T10:31:00.000Z',
+        executionId: EXECUTION_ID,
+        id: 'tool-diff-expanded',
+        startedAt: '2024-06-15T10:30:00.000Z',
+        state: 'completed',
+        taskId: 'task-diff-2',
+        thought: 'Editing src/calc.ts',
+        toolName: 'edit_file',
+        type: 'tool_execution',
+      },
+    ])
+
+    await user.click(
+      (await screen.findByText('edit_file')).closest('[role="button"]') as HTMLElement,
+    )
+
+    const viewer = await screen.findByTestId('activity-diff-viewer')
+    expect(viewer).toHaveTextContent('src/calc.ts')
+    expect(viewer).toHaveTextContent('const b = 2')
+    expect(viewer).toHaveTextContent('const b = 3')
   })
 })
 
