@@ -162,9 +162,6 @@ class SandboxExecutionDiffControllerTest {
                             case "env.steer" -> {
                                 ObjectNode result = response.putObject("result");
                                 result.put("status", "accepted");
-                                result.put(
-                                        "promptId",
-                                        envelope.path("params").path("promptId").asText(""));
                                 environmentRpcClient.completeResponse(response);
                             }
                             case "env.apply_skills" -> {

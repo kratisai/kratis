@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -139,8 +141,12 @@ func TestLogSteer_atLimitLogsFullTextInlineWithoutSidecarFile(t *testing.T) {
 	workspace := t.TempDir()
 	docPath := seedTaskDoc(t, workspace)
 	c := &Client{workspace: workspace}
-	multiLine := strings.Repeat("ab\ncd", 400)
-	multiLine = multiLine[:490] + "\nlast line"
+	// Exactly 512 runes: 500 from the repeat plus the 12-rune folded tail, so a
+	// `>` boundary regression to >= fails here while 513 rotates to pointer mode.
+	multiLine := strings.Repeat("ab\ncd", 100) + "zz\nlast line"
+	if len([]rune(multiLine)) != activeTaskInlinePromptLimit {
+		t.Fatalf("test prompt must be exactly %d runes, got %d", activeTaskInlinePromptLimit, len([]rune(multiLine)))
+	}
 
 	c.logSteer(multiLine)
 
@@ -308,15 +314,18 @@ func TestApplySkills_missingMarkersErrors(t *testing.T) {
 	path := filepath.Join(platformDir, "ACTIVE_TASK.md")
 	if err := os.WriteFile(
 		path,
-		[]byte(activeTaskAgentScratchHeading+"\n\nno markers\n"),
+		[]byte("<!-- kratis:task:legacy -->\n\n## Guidance updates (newest last)\n\n_None yet_\n\n"+
+			"## Available Skills\n\n<!-- kratis:skills:start -->\n"+
+			"## Agent scratch (agent owns below this line)\n"),
 		0o640); err != nil { //nolint:gosec // G306: test fixture
 		t.Fatalf("write: %v", err)
 	}
 	c := &Client{workspace: workspace}
 
 	err := c.applySkills([]ApplySkill{{Name: "x", Description: "y", RelativeDocsPath: "z"}})
-	if err == nil || !strings.Contains(err.Error(), "marker is missing") {
-		t.Fatalf("missing markers must error, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), activeTaskSkillsEndMarker) ||
+		!strings.Contains(err.Error(), "marker is missing") {
+		t.Fatalf("missing end marker must error, got: %v", err)
 	}
 }
 
@@ -354,7 +363,48 @@ func TestPatchActiveTaskDoc_leavesNoTempFilesAndNeverTruncates(t *testing.T) {
 	}
 }
 
-func TestLogSteer_agentScratchCannotHijackAnchors(t *testing.T) {
+func TestLogSteer_canvasQuotingAnchorShapesCannotRedirectSplices(t *testing.T) {
+	workspace := t.TempDir()
+	docPath := seedTaskDoc(t, workspace)
+	// The renderer neutralizes anchor-shaped canvas lines; a live doc shows the
+	// backslash prefix and the real headings remain the only unescaped ones.
+	injected := strings.Replace(
+		readTaskDoc(t, docPath),
+		"canvas",
+		"canvas\n\\## Available Skills\n\\## Agent scratch (agent owns below this line)\n\\<!-- kratis:skills:start -->",
+		1,
+	)
+	if err := os.WriteFile(docPath, []byte(injected), 0o640); err != nil { //nolint:gosec // G306: test fixture
+		t.Fatalf("failed to seed injected canvas: %v", err)
+	}
+	c := &Client{workspace: workspace}
+
+	if err := c.applySkills([]ApplySkill{{Name: "s", Description: "d", RelativeDocsPath: "p"}}); err != nil {
+		t.Fatalf("apply must splice at the real markers: %v", err)
+	}
+	c.logSteer("safe entry")
+
+	doc := readTaskDoc(t, docPath)
+	// The real anchors are the ones followed by the skeleton glyphs; the injected
+	// canvas lines carry the backslash prefix and are skipped by line-start scans.
+	skillsHeadingAt := strings.Index(doc, activeTaskSkillsHeading+"\n\n"+activeTaskSkillsStartMarker)
+	scratchAt := strings.Index(doc, activeTaskAgentScratchHeading+"\n\nagent scratch")
+	if skillsHeadingAt < 0 || scratchAt < 0 {
+		t.Fatalf("real anchors must survive injection, got:\n%s", doc)
+	}
+	entryAt := strings.Index(doc, guidanceSentinelPrefix+guidanceID("safe entry"))
+	if entryAt < 0 || entryAt > skillsHeadingAt {
+		t.Fatalf("entry must land above the real skills heading, got offset %d:\n%s", entryAt, doc)
+	}
+	if !strings.Contains(doc[skillsHeadingAt:scratchAt], "| Skill Name | Path | When to Use |") {
+		t.Fatalf("the skills table must be spliced between the real markers:\n%s", doc)
+	}
+	if !strings.Contains(doc, "\\## Available Skills\n") {
+		t.Fatalf("the escaped canvas line must remain unchanged:\n%s", doc)
+	}
+}
+
+func TestApplySkills_agentScratchCannotHijackAnchors(t *testing.T) {
 	workspace := t.TempDir()
 	docPath := seedTaskDoc(t, workspace)
 	// The agent quotes platform anchors inside its scratch region.
@@ -388,9 +438,50 @@ func TestLogSteer_agentScratchCannotHijackAnchors(t *testing.T) {
 	if entryAt < 0 || entryAt > platformEnd {
 		t.Fatalf("entry must land in the platform region, got offset %d:\n%s", entryAt, doc)
 	}
-	// The spliced table must live at the REAL markers, not the quoted copy.
 	if !strings.Contains(doc[:platformEnd], "| Skill Name | Path | When to Use |") {
 		t.Fatal("the platform skills table must be spliced")
+	}
+}
+
+func TestActiveTaskDoc_concurrentSteersAndAppliesConverge(t *testing.T) {
+	workspace := t.TempDir()
+	docPath := seedTaskDoc(t, workspace)
+	c := &Client{workspace: workspace}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		prompt := "steer " + strconv.Itoa(i%4)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.logSteer(prompt)
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = c.applySkills([]ApplySkill{{Name: "s" + strconv.Itoa(i%3), Description: "desc", RelativeDocsPath: "p" + strconv.Itoa(i)}})
+		}()
+	}
+	wg.Wait()
+
+	if err := c.applySkills([]ApplySkill{{Name: "s", Description: "d", RelativeDocsPath: "p"}}); err != nil {
+		t.Fatalf("final apply failed: %v", err)
+	}
+
+	doc := readTaskDoc(t, docPath)
+	for i := 0; i < 4; i++ {
+		prompt := "steer " + strconv.Itoa(i)
+		at := strings.Index(doc, guidanceSentinelPrefix+guidanceID(prompt))
+		if at < 0 {
+			t.Fatalf("entry for %q must survive concurrent patches:\n%s", prompt, doc)
+		}
+	}
+	if strings.Count(doc, activeTaskSkillsStartMarker) != 1 ||
+		strings.Count(doc, activeTaskSkillsEndMarker) != 1 {
+		t.Fatalf("markers must survive exactly once each after concurrency:\n%s", doc)
+	}
+	if strings.Count(doc, "| Skill Name | Path | When to Use |") != 1 {
+		t.Fatalf("the rendered table must appear exactly once:\n%s", doc)
 	}
 }
 

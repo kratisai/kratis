@@ -478,11 +478,16 @@ public class SandboxExecutionService {
         Runnable task = () -> {
             try {
                 TurnRequest.Outcome outcome = request.run();
-                if (outcome == null || outcome.status() == PromptStatus.FAILED) {
+                // A null result or status means the connector never answered; treat it like
+                // a rejected dispatch so a failOnError execution does not strand RUNNING
+                // with no completion coming.
+                if (outcome == null || outcome.status() == null || outcome.status() == PromptStatus.FAILED) {
                     handlePromptDispatchFailure(
                             executionId,
                             "Turn dispatch rejected for execution " + executionId
-                                    + (outcome != null ? ": " + outcome.error() : " (no result)"),
+                                    + (outcome != null && outcome.error() != null
+                                            ? ": " + outcome.error()
+                                            : " (no result)"),
                             failOnError);
                 } else {
                     logger.info(

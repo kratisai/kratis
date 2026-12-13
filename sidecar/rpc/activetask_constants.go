@@ -4,6 +4,8 @@ package rpc
 // renderer (service/ActiveTaskPrompt.java). Parity tests in both codebases fail
 // the build when either copy drifts, so edit both sides together.
 const (
+	activeTaskTaskMarkerPrefix    = "<!-- kratis:task:"
+	activeTaskGuidanceHeading     = "## Guidance updates (newest last)"
 	activeTaskSkillsStartMarker   = "<!-- kratis:skills:start -->"
 	activeTaskSkillsEndMarker     = "<!-- kratis:skills:end -->"
 	activeTaskSkillsHeading       = "## Available Skills"

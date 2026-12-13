@@ -21,6 +21,17 @@ class ActiveTaskPromptTest {
     @TempDir
     Path directory;
 
+    /** Counts whole-line occurrences: mid-line quotes in table rows never match. */
+    private static int countLiteralLines(String haystack, String needle) {
+        int total = 0;
+        for (String line : haystack.split("\n", -1)) {
+            if (line.equals(needle)) {
+                total++;
+            }
+        }
+        return total;
+    }
+
     private String workspace() {
         return directory.resolve("workspace").toString();
     }
@@ -99,6 +110,17 @@ class ActiveTaskPromptTest {
 
         assertThat(document).contains("## USER TASK (platform, immutable)");
         assertThat(document).contains("# Plan\nDo stuff");
+        assertThat(document).contains(ActiveTaskPrompt.taskMarker(ActiveTaskPrompt.canvasHash("# Plan\nDo stuff")));
+        // The marker must sit on the last platform line: only a completed chunked write can
+        // make the launch grep pass, so an interruption after an earlier chunk self-heals.
+        String marker = ActiveTaskPrompt.taskMarker(ActiveTaskPrompt.canvasHash("# Plan\nDo stuff"));
+        int markerAt = document.indexOf(marker);
+        int scratchHeadingAt = document.lastIndexOf(ActiveTaskPrompt.AGENT_SCRATCH_HEADING);
+        assertThat(markerAt).isLessThan(scratchHeadingAt);
+        assertThat(document.substring(markerAt + marker.length(), scratchHeadingAt)
+                        .strip())
+                .as("the marker must be the last platform-owned line")
+                .isEmpty();
         assertThat(document).contains("## Guidance updates (newest last)");
         assertThat(document).contains("## DOCKER (platform, immutable)");
         assertThat(document).contains("$TESTCONTAINERS_HOST_OVERRIDE");
@@ -162,6 +184,38 @@ class ActiveTaskPromptTest {
     }
 
     @Test
+    void buildActiveTaskDocument_neutralizesAnchorShapedCanvasLines() {
+        String canvas = String.join(
+                "\n",
+                "# Task",
+                "## Available Skills",
+                "## Guidance updates (newest last)",
+                "## Agent scratch (agent owns below this line)",
+                "<!-- kratis:skills:start -->",
+                "<!-- kratis:skills:end -->",
+                "_None yet_");
+
+        String document = ActiveTaskPrompt.buildActiveTaskDocument(canvas);
+        String sanitized =
+                document.substring(document.indexOf("# Task"), document.lastIndexOf(ActiveTaskPrompt.GUIDANCE_HEADING));
+
+        for (String anchor : List.of(
+                ActiveTaskPrompt.SKILLS_SECTION_HEADING,
+                ActiveTaskPrompt.GUIDANCE_HEADING,
+                ActiveTaskPrompt.AGENT_SCRATCH_HEADING,
+                ActiveTaskPrompt.SKILLS_START_MARKER,
+                ActiveTaskPrompt.SKILLS_END_MARKER)) {
+            assertThat(countLiteralLines(sanitized, anchor))
+                    .as("no unescaped anchor-shaped line may remain in the canvas region: %s", anchor)
+                    .isZero();
+        }
+        // The placeholder only appears in the skeleton's own two slots.
+        assertThat(countLiteralLines(document, ActiveTaskPrompt.GUIDANCE_PLACEHOLDER))
+                .isEqualTo(2);
+        assertThat(sanitized).contains("\\## Available Skills");
+    }
+
+    @Test
     void activeTaskContract_constantsMatchTheSidecarByteForByte() throws Exception {
         Map<String, String> sidecarConstants = sidecarActiveTaskConstants();
 
@@ -171,6 +225,8 @@ class ActiveTaskPromptTest {
         assertThat(sidecarConstants.get("noneYetPlaceholder")).isEqualTo(ActiveTaskPrompt.GUIDANCE_PLACEHOLDER);
         assertThat(sidecarConstants.get("activeTaskAgentScratchHeading"))
                 .isEqualTo(ActiveTaskPrompt.AGENT_SCRATCH_HEADING);
+        assertThat(sidecarConstants.get("activeTaskGuidanceHeading")).isEqualTo(ActiveTaskPrompt.GUIDANCE_HEADING);
+        assertThat(sidecarConstants.get("activeTaskTaskMarkerPrefix")).isEqualTo(ActiveTaskPrompt.TASK_MARKER_PREFIX);
         assertThat(sidecarConstants.get("guidanceSentinelPrefix")).isEqualTo(ActiveTaskPrompt.GUIDANCE_SENTINEL_PREFIX);
         assertThat(sidecarConstants.get("activeTaskGuidanceDir")).isEqualTo(ActiveTaskPrompt.GUIDANCE_DIR);
         assertThat(sidecarConstants.get("activeTaskInlinePromptLimit"))
@@ -220,16 +276,20 @@ class ActiveTaskPromptTest {
         List<String> commands = ActiveTaskPrompt.buildWriteCommands(document, activeTaskPath(), platformDir());
 
         assertThat(commands).isNotEmpty();
-        assertThat(commands.getLast()).contains(activeTaskPath());
+        String tempPath = platformDir() + "/.ACTIVE_TASK.tmp";
+        // Chunks land in the platform's temp file; the final command moves it into place.
+        assertThat(commands.getLast())
+                .contains("mv '" + tempPath + "' '" + activeTaskPath() + "'")
+                .doesNotContain("base64 -d")
+                .contains("test -s '" + activeTaskPath() + "'");
         StringBuilder encoded = new StringBuilder();
         for (String command : commands.subList(0, commands.size() - 1)) {
-            assertThat(command).contains(activeTaskPath());
+            assertThat(command).contains(tempPath);
             int start = command.indexOf("echo '") + "echo '".length();
             int end = command.indexOf("' | base64 -d");
             encoded.append(command, start, end);
         }
         assertThat(new String(Base64.getDecoder().decode(encoded.toString()), StandardCharsets.UTF_8))
                 .isEqualTo(document);
-        assertThat(commands.getLast()).contains("git check-ignore -q '.kratis/ACTIVE_TASK.md'");
     }
 }

@@ -259,9 +259,12 @@ public class SandboxProvisioningService {
     private void writeActiveTaskFile(SandboxExecution execution, List<SkillDefinition> skills)
             throws InterruptedException, TimeoutException {
         String activeTaskFile = sandboxProperties.getActiveTaskFile();
-        // The skeleton is written once; applying skills unconditionally keeps relaunches fresh
-        // even though the first-launch skeleton only carries the placeholder block.
-        if (!activeTaskFileExists(execution, activeTaskFile)) {
+        // The skeleton is written once per canvas: a doc is reused only when it still carries
+        // the current task marker, so a reused environment whose canvas changed (or whose doc
+        // was interrupted mid-write, or predates the patch contract) gets rebuilt with the
+        // current task instead of silently steering the agent by the previous execution's doc.
+        // Applying skills unconditionally keeps relaunches fresh regardless.
+        if (!activeTaskDocMatchesCanvas(execution, activeTaskFile)) {
             runSetupCommand(
                     execution,
                     ActiveTaskPrompt.buildWriteCommands(
@@ -281,12 +284,13 @@ public class SandboxProvisioningService {
 
     // A failed probe cannot distinguish an absent doc from a transient sandbox error, so it
     // resolves to the skeleton path: rewriting the template is the safe converging choice.
-    private boolean activeTaskFileExists(SandboxExecution execution, String activeTaskFile)
+    private boolean activeTaskDocMatchesCanvas(SandboxExecution execution, String activeTaskFile)
             throws InterruptedException, TimeoutException {
+        String marker = ActiveTaskPrompt.taskMarker(ActiveTaskPrompt.canvasHash(canvasContent(execution)));
         EnvironmentConnectorResult.Exec probe = environmentRpcClient.request(
                 environmentId(execution),
                 new EnvironmentRpcPayload.Exec(
-                        "test -s '" + activeTaskFile + "'",
+                        "test -s '" + activeTaskFile + "' && grep -qF '" + marker + "' '" + activeTaskFile + "'",
                         false,
                         execution.getId().toString()));
         return probe != null && probe.status() == ExecStatus.COMPLETED && probe.exitCode() == 0;
