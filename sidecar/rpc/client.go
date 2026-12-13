@@ -199,7 +199,7 @@ func NewClient(serverURL, token, workspace string) *Client {
 	// credentials (e.g. GitHub App installation tokens) stay fresh for the whole
 	// sandbox lifetime. The socket is process-private and bound once: later
 	// reconnects and credential re-registrations keep serving the same path.
-	socketPath, err := runner.StartCredentialServer(func() string {
+	socketPath, err := runner.StartCredentialServer(stateDir, func() string {
 		return c.fetchGitToken()
 	})
 	if err != nil {
