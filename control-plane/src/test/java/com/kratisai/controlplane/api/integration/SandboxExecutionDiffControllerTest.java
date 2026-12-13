@@ -159,6 +159,19 @@ class SandboxExecutionDiffControllerTest {
                                 result.put("status", "completed");
                                 environmentRpcClient.completeResponse(response);
                             }
+                            case "env.steer" -> {
+                                ObjectNode result = response.putObject("result");
+                                result.put("status", "accepted");
+                                result.put(
+                                        "promptId",
+                                        envelope.path("params").path("promptId").asText(""));
+                                environmentRpcClient.completeResponse(response);
+                            }
+                            case "env.apply_skills" -> {
+                                ObjectNode result = response.putObject("result");
+                                result.put("status", "applied");
+                                environmentRpcClient.completeResponse(response);
+                            }
                             default -> {
                                 // Ignore unrecognized methods in mock
                             }

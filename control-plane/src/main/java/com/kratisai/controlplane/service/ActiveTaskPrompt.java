@@ -1,13 +1,27 @@
 package com.kratisai.controlplane.service;
 
+import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 
+/** Renders the sandbox ACTIVE_TASK.md skeleton used by the write-once launch path. */
 public final class ActiveTaskPrompt {
 
     private static final int WRITE_CHUNK_CHARS = 8000;
+
+    // Wire values of the ACTIVE_TASK patch contract shared with sidecar/rpc/activetask_constants.go.
+    // The parity tests in both codebases fail the build when either copy drifts.
+    public static final String SKILLS_SECTION_HEADING = "## Available Skills";
+    public static final String SKILLS_START_MARKER = "<!-- kratis:skills:start -->";
+    public static final String SKILLS_END_MARKER = "<!-- kratis:skills:end -->";
+    public static final String GUIDANCE_PLACEHOLDER = "_None yet_";
+    public static final String AGENT_SCRATCH_HEADING = "## Agent scratch (agent owns below this line)";
+    public static final String GUIDANCE_SENTINEL_FORMAT = "kratis-guidance:%s";
+    public static final String GUIDANCE_DIR = ".kratis/active-task/guidance/";
+    public static final int INLINE_PROMPT_LIMIT = 512;
+    public static final int HEAD_CHARS = 200;
 
     private static final String DOCKER_GUIDANCE = """
             Docker talks to a rootless Docker-in-Docker sibling over TCP (`DOCKER_HOST`; there is no \
@@ -99,7 +113,9 @@ public final class ActiveTaskPrompt {
                 """.formatted(activeTaskPath, OUTPUT_GUIDANCE, canvas);
     }
 
-    public static String buildActiveTaskDocument(String canvasContent, List<SkillDefinition> skills, String skillsDir) {
+    // The skills section ships as a marker pair with a placeholder only: the sidecar renders and
+    // splices the table via env.apply_skills, so no shell quoting of free text happens here.
+    public static String buildActiveTaskDocument(String canvasContent) {
         String canvas = canvasContent != null ? canvasContent : "";
         return """
                 > Source of truth. Re-read fresh at each gate below.
@@ -109,9 +125,15 @@ public final class ActiveTaskPrompt {
 
                 %s
 
-                ## Available Skills
+                ## Guidance updates (newest last)
 
                 %s
+
+                %s
+
+                <!-- kratis:skills:start -->
+                %s
+                <!-- kratis:skills:end -->
 
                 ## DOCKER (platform, immutable)
 
@@ -133,7 +155,7 @@ public final class ActiveTaskPrompt {
                 - Claim a share only after `kratis-share` exits 0 and prints a URL.
                 - Never commit report artifacts. `.kratis/` is git-excluded.
 
-                ## Agent scratch (agent owns below this line)
+                %s
 
                 ### Plan
 
@@ -149,36 +171,24 @@ public final class ActiveTaskPrompt {
 
                 - [ ] Summary message — what changed, how verified:
                 - [ ] Evidence shared — command + printed URL:
-                """.formatted(canvas, buildAvailableSkillsSection(skills, skillsDir), DOCKER_GUIDANCE, OUTPUT_GUIDANCE);
+                """.formatted(
+                        canvas,
+                        GUIDANCE_PLACEHOLDER,
+                        SKILLS_SECTION_HEADING,
+                        GUIDANCE_PLACEHOLDER,
+                        DOCKER_GUIDANCE,
+                        OUTPUT_GUIDANCE,
+                        AGENT_SCRATCH_HEADING);
     }
 
-    public static String buildAvailableSkillsSection(List<SkillDefinition> skills, String skillsDir) {
-        StringBuilder section = new StringBuilder();
-        section.append("Read the referenced `SKILL.md` file before performing a task that matches the "
-                + "skill's description. Do not read every skill up front.\n\n");
-        section.append("| Skill Name | Path | When to Use |\n");
-        section.append("| :--- | :--- | :--- |\n");
-        if (skills == null || skills.isEmpty()) {
-            section.append("| _None_ | | |\n");
-        } else {
-            for (SkillDefinition skill : skills) {
-                section.append("| ")
-                        .append(escapeTableCell(skill.name()))
-                        .append(" | `")
-                        .append(escapeTableCell(skill.catalogPath(skillsDir)))
-                        .append("` | ")
-                        .append(escapeTableCell(skill.description()))
-                        .append(" |\n");
-            }
-        }
-        section.append("\n");
-        section.append("Repository skills checked into this repository are not listed above. Perform your "
-                + "own discovery of repository-skills. Repository skills take precedence over the above skills.");
-        return section.toString();
-    }
-
-    private static String escapeTableCell(String value) {
-        return value == null ? "" : value.replace("|", "\\|").replace("\n", " ").replace("\r", " ");
+    public static EnvironmentRpcPayload.ApplySkills buildApplySkillsPayload(
+            String executionId, List<SkillDefinition> skills, String skillsDir) {
+        List<EnvironmentRpcPayload.ApplySkill> items = (skills == null ? List.<SkillDefinition>of() : skills)
+                .stream()
+                        .map(skill -> new EnvironmentRpcPayload.ApplySkill(
+                                skill.name(), skill.description(), skill.catalogPath(skillsDir)))
+                        .toList();
+        return new EnvironmentRpcPayload.ApplySkills(executionId, items);
     }
 
     public static List<String> buildWriteCommands(String document, String activeTaskPath, String platformDir) {

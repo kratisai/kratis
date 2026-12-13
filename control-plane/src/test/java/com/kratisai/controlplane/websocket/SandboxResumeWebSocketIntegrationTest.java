@@ -173,7 +173,7 @@ class SandboxResumeWebSocketIntegrationTest {
         try (WsPair second =
                 WsPair.connectSidecar(port, scenario, sidecar -> sidecar.withPersistedSession("persisted-session")
                         .expectTrigger("env.launch_acp_agent", 1)
-                        .expectTrigger("env.acp_prompt", 1))) {
+                        .expectTrigger("env.steer", 1))) {
             assertThat(second.sidecar().awaitTrigger("env.launch_acp_agent", 15, TimeUnit.SECONDS))
                     .isTrue();
 
@@ -188,7 +188,7 @@ class SandboxResumeWebSocketIntegrationTest {
                     scenario.executionId(),
                     new SteerExecutionRequest("Try editing the right file", List.of()));
 
-            assertThat(second.sidecar().awaitTrigger("env.acp_prompt", 15, TimeUnit.SECONDS))
+            assertThat(second.sidecar().awaitTrigger("env.steer", 15, TimeUnit.SECONDS))
                     .isTrue();
             Awaitility.await("steered recovery turn reaches IDLE")
                     .atMost(Duration.ofSeconds(15))
@@ -207,9 +207,9 @@ class SandboxResumeWebSocketIntegrationTest {
 
         try (WsPair second =
                 WsPair.connectSidecar(port, scenario, sidecar -> sidecar.withPersistedSession("persisted-session")
-                        .withAcpPromptFailure("rejected immediately")
+                        .withSteerFailure("rejected immediately")
                         .expectTrigger("env.launch_acp_agent", 1)
-                        .expectTrigger("env.acp_prompt", 1))) {
+                        .expectTrigger("env.steer", 1))) {
             assertThat(second.sidecar().awaitTrigger("env.launch_acp_agent", 15, TimeUnit.SECONDS))
                     .isTrue();
             awaitEnvironmentConnected(scenario.envId());
@@ -220,7 +220,7 @@ class SandboxResumeWebSocketIntegrationTest {
                     scenario.executionId(),
                     new SteerExecutionRequest("Recover", List.of()));
 
-            assertThat(second.sidecar().awaitTrigger("env.acp_prompt", 15, TimeUnit.SECONDS))
+            assertThat(second.sidecar().awaitTrigger("env.steer", 15, TimeUnit.SECONDS))
                     .isTrue();
             Awaitility.await("rejected recovery prompt settles IDLE instead of stranding RUNNING")
                     .atMost(Duration.ofSeconds(15))

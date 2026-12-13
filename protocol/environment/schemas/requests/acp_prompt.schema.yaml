@@ -9,6 +9,4 @@ properties:
     type: string
   executionId:
     type: string
-  isSteering:
-    type: boolean
 additionalProperties: false

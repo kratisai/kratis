@@ -53,6 +53,8 @@ var EnvironmentMethods = []MethodDef{
 	{Name: "env.checkout", MessageKind: Notification, Direction: ControlPlaneToConnector, Params: &CheckoutParams{}},
 	{Name: "env.launch_acp_agent", MessageKind: Request, Direction: ControlPlaneToConnector, Params: &LaunchAcpAgentParams{}, Result: &LaunchAcpAgentResult{}},
 	{Name: "env.acp_prompt", MessageKind: Request, Direction: ControlPlaneToConnector, Params: &AcpPromptParams{}, Result: &AcpPromptResult{}},
+	{Name: "env.steer", MessageKind: Request, Direction: ControlPlaneToConnector, Params: &SteerParams{}, Result: &SteerResult{}},
+	{Name: "env.apply_skills", MessageKind: Request, Direction: ControlPlaneToConnector, Params: &ApplySkillsParams{}, Result: &ApplySkillsResult{}},
 	{Name: "env.cancel_agent", MessageKind: Request, Direction: ControlPlaneToConnector, Params: &CancelAgentParams{}, Result: &CancelAgentResult{}},
 	{Name: "env.read_file_slice", MessageKind: Request, Direction: ControlPlaneToConnector, Params: &ReadFileSliceParams{}, Result: &ReadFileSliceResult{}},
 	{Name: "env.get_logs", MessageKind: Request, Direction: ControlPlaneToConnector, Params: &GetLogsParams{}, Result: &GetLogsResult{}},

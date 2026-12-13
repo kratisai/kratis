@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import com.kratisai.controlplane.api.restdto.TeamSkillResponse;
+import com.kratisai.controlplane.api.wsdto.ApplySkillsStatus;
 import com.kratisai.controlplane.api.wsdto.EnvironmentConnectorResult;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
 import com.kratisai.controlplane.api.wsdto.ExecStatus;
@@ -188,12 +189,18 @@ class SkillProvisioningIntegrationTest {
         assertOwnedBySandboxUser(".kratis/skills/e2e-team-skill/SKILL.md");
         assertOwnedBySandboxUser(".kratis/skills/e2e-duplicate-skill/SKILL.md");
 
-        String document = ActiveTaskPrompt.buildActiveTaskDocument(
-                "## Task\n\nVerify the available skills.", skills, sandboxProperties.getSkillsDir());
+        String document = ActiveTaskPrompt.buildActiveTaskDocument("## Task\n\nVerify the available skills.");
         for (String command : ActiveTaskPrompt.buildWriteCommands(
                 document, sandboxProperties.getActiveTaskFile(), sandboxProperties.getPlatformDir())) {
             runOnConnector(command);
         }
+
+        EnvironmentConnectorResult.ApplySkills apply = environmentRpcClient.request(
+                environment.getId(),
+                ActiveTaskPrompt.buildApplySkillsPayload(
+                        execution.getId().toString(), skills, sandboxProperties.getSkillsDir()));
+        assertThat(apply).isNotNull();
+        assertThat(apply.status()).isEqualTo(ApplySkillsStatus.APPLIED);
 
         String activeTask = String.join("\n", readSandboxFile(".kratis/ACTIVE_TASK.md"));
         int skillsSectionStart = activeTask.indexOf("## Available Skills");
@@ -202,6 +209,8 @@ class SkillProvisioningIntegrationTest {
         assertThat(nextSectionStart).isGreaterThan(skillsSectionStart);
         String availableSkills = activeTask.substring(skillsSectionStart, nextSectionStart);
         assertThat(availableSkills)
+                .contains(ActiveTaskPrompt.SKILLS_START_MARKER)
+                .contains(ActiveTaskPrompt.SKILLS_END_MARKER)
                 .contains("| Skill Name | Path | When to Use |")
                 .contains("e2e-team-skill")
                 .contains(sandboxProperties.getSkillsDir() + "/e2e-team-skill/SKILL.md")
@@ -250,5 +259,111 @@ class SkillProvisioningIntegrationTest {
                 new EnvironmentRpcPayload.Exec(command, false, UUID.randomUUID().toString()));
         assertThat(result.status()).as(String.valueOf(result.error())).isEqualTo(ExecStatus.COMPLETED);
         assertThat(result.exitCode()).isZero();
+    }
+
+    private static int count(String haystack, String needle) {
+        int total = 0;
+        for (int index = haystack.indexOf(needle); index >= 0; index = haystack.indexOf(needle, index + 1)) {
+            total++;
+        }
+        return total;
+    }
+
+    @Test
+    void steersLogIntoActiveTaskAndApplySkillsSurvivesRelaunch() throws Exception {
+        SandboxExecution execution = new SandboxExecution();
+        execution.setId(UUID.randomUUID());
+        execution.setEnvironment(environment);
+        ChatEntity chat = new ChatEntity();
+        chat.setTeam(testContext.team());
+        execution.setChat(chat);
+
+        List<SkillDefinition> skills = skillProvisioningService.provisionSkills(execution);
+        String document = ActiveTaskPrompt.buildActiveTaskDocument("## Task\n\nSteering log scenario.");
+        for (String command : ActiveTaskPrompt.buildWriteCommands(
+                document, sandboxProperties.getActiveTaskFile(), sandboxProperties.getPlatformDir())) {
+            runOnConnector(command);
+        }
+        EnvironmentConnectorResult.ApplySkills firstApply = environmentRpcClient.request(
+                environment.getId(),
+                ActiveTaskPrompt.buildApplySkillsPayload(
+                        execution.getId().toString(), skills, sandboxProperties.getSkillsDir()));
+        assertThat(firstApply.status()).isEqualTo(ApplySkillsStatus.APPLIED);
+
+        String shortPrompt = "Please keep the failing test green";
+        environmentRpcClient.request(
+                environment.getId(),
+                new EnvironmentRpcPayload.Steer(shortPrompt, execution.getId().toString(), "steer-short-1"));
+
+        String bigPrompt = ("<task>\n"
+                + "Large steering payload used to exercise the ACTIVE_TASK pointer mode. "
+                + "x".repeat(5200)
+                + "\nTAIL-SENTINEL-9\n</task>");
+        environmentRpcClient.request(
+                environment.getId(),
+                new EnvironmentRpcPayload.Steer(bigPrompt, execution.getId().toString(), "steer-big-2"));
+
+        String activeTask = String.join("\n", readSandboxFile(".kratis/ACTIVE_TASK.md"));
+        assertThat(activeTask)
+                .contains("- kratis-guidance:steer-short-1")
+                .contains(shortPrompt)
+                .contains("- kratis-guidance:steer-big-2 ")
+                .contains("… — see more: .kratis/active-task/guidance/steer-big-2.md");
+
+        // Both entries must sit inside the guidance section, before the skills section, with the
+        // guidance placeholder consumed by the first entry.
+        int guidanceHeading = activeTask.indexOf("## Guidance updates (newest last)");
+        int skillsHeading = activeTask.lastIndexOf(ActiveTaskPrompt.SKILLS_SECTION_HEADING);
+        int shortEntryAt = activeTask.indexOf("- kratis-guidance:steer-short-1");
+        int bigEntryAt = activeTask.indexOf("- kratis-guidance:steer-big-2 ");
+        assertThat(shortEntryAt).isBetween(guidanceHeading, skillsHeading);
+        assertThat(bigEntryAt).isGreaterThan(shortEntryAt);
+        assertThat(bigEntryAt).isLessThan(skillsHeading);
+        assertThat(count(activeTask, ActiveTaskPrompt.GUIDANCE_PLACEHOLDER)).isZero();
+
+        // Agent-scratch placeholder stays untouched; both markers survive once each.
+        assertThat(activeTask)
+                .contains(ActiveTaskPrompt.AGENT_SCRATCH_HEADING)
+                .contains(ActiveTaskPrompt.SKILLS_START_MARKER)
+                .contains(ActiveTaskPrompt.SKILLS_END_MARKER);
+        assertThat(count(activeTask, ActiveTaskPrompt.SKILLS_START_MARKER)).isEqualTo(1);
+
+        // The sidecar file exists only for the large prompt and carries the verbatim text.
+        String sidecarFile = String.join("\n", readSandboxFile(".kratis/active-task/guidance/steer-big-2.md"));
+        assertThat(sidecarFile)
+                .startsWith("# Steering guidance steer-big-2 (20")
+                .contains("TAIL-SENTINEL-9")
+                .contains("x".repeat(2000));
+        runOnConnector("test ! -e '.kratis/active-task/guidance/steer-short-1.md'");
+
+        // Relaunch-cycle: publish a new team skill and re-apply; the table refreshes, the
+        // guidance entries and the agent scratch region stay byte-identical.
+        uploadTeamSkill("steer-integration-new", "Steering integration new skill", "New skill body.");
+        List<SkillDefinition> refreshed = skillProvisioningService.provisionSkills(execution);
+        EnvironmentConnectorResult.ApplySkills secondApply = environmentRpcClient.request(
+                environment.getId(),
+                ActiveTaskPrompt.buildApplySkillsPayload(
+                        execution.getId().toString(), refreshed, sandboxProperties.getSkillsDir()));
+        assertThat(secondApply.status()).isEqualTo(ApplySkillsStatus.APPLIED);
+
+        String relaunchedDoc = String.join("\n", readSandboxFile(".kratis/ACTIVE_TASK.md"));
+        assertThat(relaunchedDoc)
+                .contains("- kratis-guidance:steer-short-1")
+                .contains("- kratis-guidance:steer-big-2 ")
+                .contains("steer-integration-new");
+
+        // A later steer still appends and still delivers (queued as a follow-up turn).
+        EnvironmentConnectorResult.Steer lateSteer = environmentRpcClient.request(
+                environment.getId(),
+                new EnvironmentRpcPayload.Steer(
+                        "follow-up guidance after relaunch", execution.getId().toString(), "steer-late-3"));
+        assertThat(lateSteer).isNotNull();
+        assertThat(lateSteer.promptId()).isEqualTo("steer-late-3");
+
+        String finalDoc = String.join("\n", readSandboxFile(".kratis/ACTIVE_TASK.md"));
+        assertThat(finalDoc).contains("- kratis-guidance:steer-late-3 ");
+        assertThat(finalDoc.lastIndexOf("- kratis-guidance:steer-late-3 "))
+                .as("the post-relaunch entry must stay inside the guidance section")
+                .isLessThan(finalDoc.lastIndexOf(ActiveTaskPrompt.SKILLS_SECTION_HEADING));
     }
 }

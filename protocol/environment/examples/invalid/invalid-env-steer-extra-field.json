@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "method": "env.steer",
+  "params": {
+    "taskPrompt": "Do the work",
+    "executionId": "123e4567-e89b-12d3-a456-426614174000",
+    "extraField": "should_fail"
+  },
+  "id": 15
+}

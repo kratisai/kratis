@@ -976,6 +976,8 @@ class ProtocolConformanceTest {
             case "env.exec" -> EnvironmentConnectorResult.Exec.class;
             case "env.launch_acp_agent" -> EnvironmentConnectorResult.LaunchAcpAgent.class;
             case "env.acp_prompt" -> EnvironmentConnectorResult.AcpPrompt.class;
+            case "env.steer" -> EnvironmentConnectorResult.Steer.class;
+            case "env.apply_skills" -> EnvironmentConnectorResult.ApplySkills.class;
             case "env.cancel_agent" -> EnvironmentConnectorResult.CancelAgent.class;
             case "env.registerGitAuth" -> EnvironmentConnectorResult.RegisterGitAuth.class;
             case "env.registerGitIdentity" -> EnvironmentConnectorResult.RegisterGitIdentity.class;
@@ -1004,6 +1006,8 @@ class ProtocolConformanceTest {
             case "exec" -> EnvironmentConnectorResult.Exec.class;
             case "launch_acp_agent" -> EnvironmentConnectorResult.LaunchAcpAgent.class;
             case "acp_prompt" -> EnvironmentConnectorResult.AcpPrompt.class;
+            case "steer" -> EnvironmentConnectorResult.Steer.class;
+            case "apply_skills" -> EnvironmentConnectorResult.ApplySkills.class;
             case "cancel_agent" -> EnvironmentConnectorResult.CancelAgent.class;
             case "register_git_auth" -> EnvironmentConnectorResult.RegisterGitAuth.class;
             case "register_git_identity" -> EnvironmentConnectorResult.RegisterGitIdentity.class;

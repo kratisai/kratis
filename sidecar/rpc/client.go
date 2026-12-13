@@ -11,12 +11,13 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -515,8 +516,7 @@ func (c *Client) cleanupCredentials() {
 	c.mu.Unlock()
 
 	if sshAgentPID != "" {
-		cmd := exec.Command("kill", sshAgentPID) //nolint:gosec // G204: kills the ssh-agent helper this client spawned
-		_ = cmd.Run()
+		terminateSpawnedAgent(sshAgentPID)
 	}
 	if helperScript != "" {
 		_ = os.Remove(helperScript)
@@ -1169,6 +1169,34 @@ func (c *Client) handleServerRequest(req JsonRpcRequest) {
 
 		go c.ExecuteAcpPrompt(params, req.ID)
 
+	case "env.steer":
+		var params SteerParams
+		rawBytes, err := json.Marshal(req.Params)
+		if err != nil {
+			c.sendErrorResponse(req.ID, -32602, "Invalid parameters", err.Error())
+			return
+		}
+		if err := json.Unmarshal(rawBytes, &params); err != nil {
+			c.sendErrorResponse(req.ID, -32602, "Invalid parameters", err.Error())
+			return
+		}
+
+		go c.ExecuteSteer(params, req.ID)
+
+	case "env.apply_skills":
+		var params ApplySkillsParams
+		rawBytes, err := json.Marshal(req.Params)
+		if err != nil {
+			c.sendErrorResponse(req.ID, -32602, "Invalid parameters", err.Error())
+			return
+		}
+		if err := json.Unmarshal(rawBytes, &params); err != nil {
+			c.sendErrorResponse(req.ID, -32602, "Invalid parameters", err.Error())
+			return
+		}
+
+		go c.ExecuteApplySkills(params, req.ID)
+
 	case "env.cancel_agent":
 		var params CancelAgentParams
 		rawBytes, err := json.Marshal(req.Params)
@@ -1579,4 +1607,20 @@ func convertPermissionOptions(options []acp.PermissionOption) []PermissionOption
 		out = append(out, PermissionOption{OptionID: opt.OptionID, Name: opt.Name, Kind: ApprovalOptionKind(opt.Kind)})
 	}
 	return out
+}
+
+// terminateSpawnedAgent signals the ssh-agent (or its stand-in in tests) this
+// client spawned. The signal goes through os.Process instead of the external
+// kill binary, which the runner-base sandbox image does not install; a
+// missing or non-numeric pid is a no-op.
+func terminateSpawnedAgent(pidValue string) {
+	pid, err := strconv.Atoi(strings.TrimSpace(pidValue))
+	if err != nil || pid <= 0 {
+		return
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return
+	}
+	_ = proc.Signal(syscall.SIGTERM)
 }

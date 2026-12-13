@@ -2,6 +2,7 @@ package com.kratisai.controlplane.service;
 
 import static org.apache.commons.lang3.StringUtils.isBlank;
 
+import com.kratisai.controlplane.api.wsdto.ApplySkillsStatus;
 import com.kratisai.controlplane.api.wsdto.EnvironmentConnectorResult;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
 import com.kratisai.controlplane.api.wsdto.ExecStatus;
@@ -257,13 +258,38 @@ public class SandboxProvisioningService {
 
     private void writeActiveTaskFile(SandboxExecution execution, List<SkillDefinition> skills)
             throws InterruptedException, TimeoutException {
-        runSetupCommand(
-                execution,
-                ActiveTaskPrompt.buildWriteCommands(
-                        ActiveTaskPrompt.buildActiveTaskDocument(
-                                canvasContent(execution), skills, sandboxProperties.getSkillsDir()),
-                        sandboxProperties.getActiveTaskFile(),
-                        sandboxProperties.getPlatformDir()));
+        String activeTaskFile = sandboxProperties.getActiveTaskFile();
+        // The skeleton is written once; applying skills unconditionally keeps relaunches fresh
+        // even though the first-launch skeleton only carries the placeholder block.
+        if (!activeTaskFileExists(execution, activeTaskFile)) {
+            runSetupCommand(
+                    execution,
+                    ActiveTaskPrompt.buildWriteCommands(
+                            ActiveTaskPrompt.buildActiveTaskDocument(canvasContent(execution)),
+                            activeTaskFile,
+                            sandboxProperties.getPlatformDir()));
+        }
+        EnvironmentConnectorResult.ApplySkills result = environmentRpcClient.request(
+                environmentId(execution),
+                ActiveTaskPrompt.buildApplySkillsPayload(
+                        execution.getId().toString(), skills, sandboxProperties.getSkillsDir()));
+        if (result == null || result.status() == ApplySkillsStatus.FAILED) {
+            throw new IllegalStateException("Failed to apply skills table in " + sandboxProperties.getActiveTaskFile()
+                    + ": " + (result != null && result.error() != null ? result.error() : "no result"));
+        }
+    }
+
+    // A failed probe cannot distinguish an absent doc from a transient sandbox error, so it
+    // resolves to the skeleton path: rewriting the template is the safe converging choice.
+    private boolean activeTaskFileExists(SandboxExecution execution, String activeTaskFile)
+            throws InterruptedException, TimeoutException {
+        EnvironmentConnectorResult.Exec probe = environmentRpcClient.request(
+                environmentId(execution),
+                new EnvironmentRpcPayload.Exec(
+                        "test -s '" + activeTaskFile + "'",
+                        false,
+                        execution.getId().toString()));
+        return probe != null && probe.status() == ExecStatus.COMPLETED && probe.exitCode() == 0;
     }
 
     // Harness definitions are pure data, so files they need (e.g. the gemini ACP patch) are declared

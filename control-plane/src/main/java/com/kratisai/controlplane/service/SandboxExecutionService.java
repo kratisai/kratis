@@ -435,54 +435,76 @@ public class SandboxExecutionService {
         }
         String taskPrompt =
                 ActiveTaskPrompt.buildTaskPrompt(canvas.getContent(), sandboxProperties.getActiveTaskFile());
-        dispatchAcpPrompt(execution, taskPrompt, true, false);
+        dispatchPrompt(execution, taskPrompt, true);
     }
 
     public void dispatchSteeringPrompt(SandboxExecution execution, String promptText) {
-        dispatchAcpPrompt(execution, promptText, false, true);
+        dispatchSteer(execution, promptText, UUID.randomUUID().toString(), false);
     }
 
-    private void dispatchAcpPrompt(
-            SandboxExecution execution, String promptText, boolean failOnError, boolean isSteering) {
+    private void dispatchPrompt(SandboxExecution execution, String promptText, boolean failOnError) {
+        dispatchTurn(execution, failOnError, () -> {
+            EnvironmentConnectorResult.AcpPrompt result = environmentRpcClient.request(
+                    execution.getEnvironment().getId(),
+                    new EnvironmentRpcPayload.AcpPrompt(
+                            promptText != null ? promptText : "",
+                            execution.getId().toString()));
+            return new TurnRequest.Outcome(
+                    result != null ? result.status() : null, result != null ? result.error() : null);
+        });
+    }
+
+    // Steering delivery goes through env.steer: the sidecar logs the guidance entry in
+    // ACTIVE_TASK.md (sentinel-keyed on promptId, so retries are no-ops), then interrupts any
+    // in-flight turn and queues this prompt as a follow-up. Failures never mark the execution
+    // failed; a failed dispatch settles an execution that was idle back to IDLE and leaves an
+    // in-flight one RUNNING, mirroring the pre-env.steer call chain.
+    private void dispatchSteer(SandboxExecution execution, String promptText, String promptId, boolean failOnError) {
+        dispatchTurn(execution, failOnError, () -> {
+            EnvironmentConnectorResult.Steer result = environmentRpcClient.request(
+                    execution.getEnvironment().getId(),
+                    new EnvironmentRpcPayload.Steer(
+                            promptText != null ? promptText : "",
+                            execution.getId().toString(),
+                            promptId));
+            return new TurnRequest.Outcome(
+                    result != null ? result.status() : null, result != null ? result.error() : null);
+        });
+    }
+
+    private void dispatchTurn(SandboxExecution execution, boolean failOnError, TurnRequest request) {
         UUID executionId = execution.getId();
         UUID environmentId = execution.getEnvironment().getId();
         Runnable task = () -> {
             try {
-                EnvironmentConnectorResult.AcpPrompt result = environmentRpcClient.request(
-                        environmentId,
-                        new EnvironmentRpcPayload.AcpPrompt(
-                                promptText != null ? promptText : "",
-                                executionId.toString(),
-                                isSteering ? Boolean.TRUE : null));
-                if (result == null || result.status() == PromptStatus.FAILED) {
+                TurnRequest.Outcome outcome = request.run();
+                if (outcome == null || outcome.status() == PromptStatus.FAILED) {
                     handlePromptDispatchFailure(
                             executionId,
-                            "ACP prompt dispatch rejected for execution " + executionId
-                                    + (result != null ? ": " + result.error() : " (no result)"),
+                            "Turn dispatch rejected for execution " + executionId
+                                    + (outcome != null ? ": " + outcome.error() : " (no result)"),
                             failOnError);
                 } else {
                     logger.info(
-                            "Dispatched ACP prompt to execution environment {} for execution {}",
-                            environmentId,
-                            executionId);
+                            "Dispatched turn to execution environment {} for execution {}", environmentId, executionId);
                 }
             } catch (EnvironmentRpcClient.EnvironmentRpcException e) {
                 logger.warn(
-                        "ACP prompt dispatch for execution {} did not receive an ack ({}); the"
+                        "Turn dispatch for execution {} did not receive an ack ({}); the"
                                 + " agent may still report completion via env.acp_prompt_complete",
                         executionId,
                         e.getMessage());
             } catch (TimeoutException e) {
                 logger.warn(
-                        "ACP prompt dispatch for execution {} timed out awaiting ack; the agent may"
+                        "Turn dispatch for execution {} timed out awaiting ack; the agent may"
                                 + " still report completion via env.acp_prompt_complete",
                         executionId);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                logger.warn("ACP prompt dispatch interrupted for execution {}", executionId);
+                logger.warn("Turn dispatch interrupted for execution {}", executionId);
             } catch (Exception e) {
                 logger.warn(
-                        "ACP prompt dispatch for execution {} raised {}: {}; the agent may still"
+                        "Turn dispatch for execution {} raised {}: {}; the agent may still"
                                 + " report completion via env.acp_prompt_complete",
                         executionId,
                         e.getClass().getSimpleName(),
@@ -623,8 +645,9 @@ public class SandboxExecutionService {
         eventPublisher.publishEvent(
                 new ExecutionStatusChangedEvent(chat.getTeam().getId(), chat.getId(), executionId));
 
+        String promptId = UUID.randomUUID().toString();
         activityPersistenceService.recordSteeringUserMessage(executionId, promptText);
-        dispatchAcpPrompt(execution, promptText, !wasRunning, wasRunning);
+        dispatchSteer(execution, promptText, promptId, !wasRunning);
     }
 
     /**
@@ -681,6 +704,14 @@ public class SandboxExecutionService {
     }
 
     private record WakeTarget(UUID teamId, UUID environmentId) {}
+
+    /** Turns the prompt-dispatch RPC into the only thing the shared turn runner cares about. */
+    @FunctionalInterface
+    private interface TurnRequest {
+        Outcome run() throws Exception;
+
+        record Outcome(PromptStatus status, String error) {}
+    }
 
     public enum SteerOutcome {
         DISPATCHED,

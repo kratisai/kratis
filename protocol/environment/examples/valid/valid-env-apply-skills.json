@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "method": "env.apply_skills",
+  "params": {
+    "executionId": "123e4567-e89b-12d3-a456-426614174000",
+    "skills": [
+      {
+        "name": "sandbox-service-export",
+        "description": "Expose a local network port for user verification",
+        "relativeDocsPath": "/kratis/workspace/.kratis/skills/sandbox-service-export/SKILL.md"
+      }
+    ]
+  },
+  "id": 16
+}
