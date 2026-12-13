@@ -1087,7 +1087,7 @@ class SandboxExecutionServiceTest {
         execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
         when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
 
         sandboxExecutionService.dispatchSystemSteering(execution.getId(), "feedback prompt");
 
@@ -1170,7 +1170,7 @@ class SandboxExecutionServiceTest {
         when(sandboxExecutionRepository.findById(EXECUTION_ID)).thenReturn(Optional.of(execution));
         when(sandboxExecutionRepository.findByIdForUpdate(EXECUTION_ID)).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
         SandboxProvisioningService provisioning = spy(sandboxProvisioningService);
         doNothing().when(provisioning).launchAgent(any());
         SandboxExecutionService service = newSandboxExecutionService(Runnable::run, provisioning);
@@ -1548,8 +1548,7 @@ class SandboxExecutionServiceTest {
     void dispatchSteeringPrompt_promptFailedResponse_keepsExecutionRunning() throws Exception {
         SandboxExecution execution = createTestExecution();
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(
-                        new EnvironmentConnectorResult.Steer(PromptStatus.FAILED, "steer-1", "no active ACP session"));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.FAILED, "no active ACP session"));
 
         sandboxExecutionService.dispatchSteeringPrompt(execution, "steering guidance");
 
@@ -1563,7 +1562,7 @@ class SandboxExecutionServiceTest {
     void dispatchSteeringPrompt_sendsEnvSteerPayload() throws Exception {
         SandboxExecution execution = createTestExecution();
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
 
         sandboxExecutionService.dispatchSteeringPrompt(execution, "steering guidance");
 
@@ -1573,7 +1572,6 @@ class SandboxExecutionServiceTest {
             verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
             assertThat(captor.getValue().taskPrompt()).isEqualTo("steering guidance");
             assertThat(captor.getValue().executionId()).isEqualTo(EXECUTION_ID.toString());
-            assertThat(captor.getValue().promptId()).isNotBlank();
         });
     }
 
@@ -2482,7 +2480,7 @@ class SandboxExecutionServiceTest {
         when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
 
         sandboxExecutionService.steerExecution(
                 USER_ID, CHAT_ID, execution.getId(), new SteerExecutionRequest("Fix tests", List.of()));
@@ -2516,7 +2514,7 @@ class SandboxExecutionServiceTest {
         when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
 
         sandboxExecutionService.steerExecution(
                 USER_ID, CHAT_ID, execution.getId(), new SteerExecutionRequest("Fix tests", List.of()));
@@ -2533,7 +2531,6 @@ class SandboxExecutionServiceTest {
             EnvironmentRpcPayload.Steer steer = captor.getValue();
             assertThat(steer.taskPrompt()).isEqualTo("Fix tests");
             assertThat(steer.executionId()).isEqualTo(EXECUTION_ID.toString());
-            assertThat(steer.promptId()).isNotBlank();
         });
     }
 
@@ -2545,7 +2542,7 @@ class SandboxExecutionServiceTest {
         when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
 
         sandboxExecutionService.steerExecution(
                 USER_ID, CHAT_ID, execution.getId(), new SteerExecutionRequest("Also fix lint", List.of()));
@@ -2558,7 +2555,6 @@ class SandboxExecutionServiceTest {
             EnvironmentRpcPayload.Steer steer = captor.getValue();
             assertThat(steer.taskPrompt()).isEqualTo("Also fix lint");
             assertThat(steer.executionId()).isEqualTo(EXECUTION_ID.toString());
-            assertThat(steer.promptId()).isNotBlank();
         });
     }
 
@@ -2570,7 +2566,7 @@ class SandboxExecutionServiceTest {
         when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
         ExecutionActivityPersistenceService activity = spy(activityPersistenceService);
         SandboxExecutionService service =
                 newSandboxExecutionService(Runnable::run, sandboxProvisioningService, activity);
@@ -2595,7 +2591,7 @@ class SandboxExecutionServiceTest {
         when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.FAILED, "steer-1", "busy agent"));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.FAILED, "busy agent"));
 
         sandboxExecutionService.steerExecution(
                 USER_ID, CHAT_ID, execution.getId(), new SteerExecutionRequest("More guidance", List.of()));
@@ -2642,7 +2638,7 @@ class SandboxExecutionServiceTest {
         execution.setStatus(SandboxExecutionStatus.IDLE);
         when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
 
         sandboxExecutionService.dispatchSystemSteering(execution.getId(), "no response was received");
 
@@ -2676,7 +2672,7 @@ class SandboxExecutionServiceTest {
         execution.setStatus(SandboxExecutionStatus.RUNNING);
         when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
 
         sandboxExecutionService.dispatchSystemSteering(execution.getId(), "mid-turn guidance");
 
@@ -2685,7 +2681,6 @@ class SandboxExecutionServiceTest {
                     ArgumentCaptor.forClass(EnvironmentRpcPayload.Steer.class);
             verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
             assertThat(captor.getValue().taskPrompt()).isEqualTo("mid-turn guidance");
-            assertThat(captor.getValue().promptId()).isNotBlank();
         });
     }
 
@@ -2752,7 +2747,7 @@ class SandboxExecutionServiceTest {
         execution.setStatus(SandboxExecutionStatus.IDLE);
         when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
         ExecutionActivityPersistenceService activity = spy(activityPersistenceService);
         SandboxExecutionService service =
                 newSandboxExecutionService(Runnable::run, sandboxProvisioningService, activity);
@@ -2799,7 +2794,7 @@ class SandboxExecutionServiceTest {
         when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
         ExecutionActivityPersistenceService activity = spy(activityPersistenceService);
         SandboxExecutionService service =
                 newSandboxExecutionService(Runnable::run, sandboxProvisioningService, activity);
@@ -2813,7 +2808,6 @@ class SandboxExecutionServiceTest {
                     ArgumentCaptor.forClass(EnvironmentRpcPayload.Steer.class);
             verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
             assertThat(captor.getValue().taskPrompt()).isEqualTo("fix failing CI");
-            assertThat(captor.getValue().promptId()).isNotBlank();
         });
     }
 
@@ -2826,7 +2820,7 @@ class SandboxExecutionServiceTest {
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
         when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
         SandboxExecutionService service =
                 newSandboxExecutionService(Runnable::run, sandboxProvisioningService, activityPersistenceService);
 
@@ -2849,7 +2843,7 @@ class SandboxExecutionServiceTest {
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
         when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
-                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, "steer-1", null));
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
         SandboxExecutionService service =
                 newSandboxExecutionService(Runnable::run, sandboxProvisioningService, activityPersistenceService);
 

@@ -629,8 +629,7 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
     /** Log steering guidance into the sandbox ACTIVE_TASK.md and deliver it to a running agent turn. */
     record Steer(
             @JsonProperty("taskPrompt") String taskPrompt,
-            @JsonProperty("executionId") String executionId,
-            @JsonProperty("promptId") String promptId)
+            @JsonProperty("executionId") String executionId)
             implements OutboundRequestPayload<EnvironmentConnectorResult.Steer> {
         public static final String METHOD = "env.steer";
 
@@ -642,7 +641,6 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
         public Steer {
             Objects.requireNonNull(taskPrompt, "taskPrompt is required");
             Objects.requireNonNull(executionId, "executionId is required");
-            Objects.requireNonNull(promptId, "promptId is required");
         }
     }
 

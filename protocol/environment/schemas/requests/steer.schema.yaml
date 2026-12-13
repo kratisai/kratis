@@ -4,12 +4,9 @@ type: object
 required:
 - taskPrompt
 - executionId
-- promptId
 properties:
   taskPrompt:
     type: string
   executionId:
-    type: string
-  promptId:
     type: string
 additionalProperties: false

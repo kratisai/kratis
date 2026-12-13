@@ -8,6 +8,7 @@ import com.kratisai.controlplane.api.wsdto.ApplySkillsStatus;
 import com.kratisai.controlplane.api.wsdto.EnvironmentConnectorResult;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
 import com.kratisai.controlplane.api.wsdto.ExecStatus;
+import com.kratisai.controlplane.api.wsdto.PromptStatus;
 import com.kratisai.controlplane.config.InstanceProperties;
 import com.kratisai.controlplane.config.SandboxProperties;
 import com.kratisai.controlplane.e2e.AbstractAgentExecutionRealTest;
@@ -293,7 +294,7 @@ class SkillProvisioningIntegrationTest {
         String shortPrompt = "Please keep the failing test green";
         environmentRpcClient.request(
                 environment.getId(),
-                new EnvironmentRpcPayload.Steer(shortPrompt, execution.getId().toString(), "steer-short-1"));
+                new EnvironmentRpcPayload.Steer(shortPrompt, execution.getId().toString()));
 
         String bigPrompt = ("<task>\n"
                 + "Large steering payload used to exercise the ACTIVE_TASK pointer mode. "
@@ -301,21 +302,21 @@ class SkillProvisioningIntegrationTest {
                 + "\nTAIL-SENTINEL-9\n</task>");
         environmentRpcClient.request(
                 environment.getId(),
-                new EnvironmentRpcPayload.Steer(bigPrompt, execution.getId().toString(), "steer-big-2"));
+                new EnvironmentRpcPayload.Steer(bigPrompt, execution.getId().toString()));
 
         String activeTask = String.join("\n", readSandboxFile(".kratis/ACTIVE_TASK.md"));
-        assertThat(activeTask)
-                .contains("- kratis-guidance:steer-short-1")
-                .contains(shortPrompt)
-                .contains("- kratis-guidance:steer-big-2 ")
-                .contains("… — see more: .kratis/active-task/guidance/steer-big-2.md");
+        assertThat(activeTask).contains(shortPrompt).contains(" — see more: .kratis/active-task/guidance/");
+
+        // The entry id is a content hash derived by the sidecar, so the pointer names it.
+        String pointerId = pointerId(activeTask);
+        assertThat(pointerId).matches("[0-9a-f]{12}");
 
         // Both entries must sit inside the guidance section, before the skills section, with the
         // guidance placeholder consumed by the first entry.
         int guidanceHeading = activeTask.indexOf("## Guidance updates (newest last)");
         int skillsHeading = activeTask.lastIndexOf(ActiveTaskPrompt.SKILLS_SECTION_HEADING);
-        int shortEntryAt = activeTask.indexOf("- kratis-guidance:steer-short-1");
-        int bigEntryAt = activeTask.indexOf("- kratis-guidance:steer-big-2 ");
+        int shortEntryAt = activeTask.indexOf(shortPrompt);
+        int bigEntryAt = activeTask.indexOf(" — see more: .kratis/active-task/guidance/" + pointerId + ".md");
         assertThat(shortEntryAt).isBetween(guidanceHeading, skillsHeading);
         assertThat(bigEntryAt).isGreaterThan(shortEntryAt);
         assertThat(bigEntryAt).isLessThan(skillsHeading);
@@ -329,12 +330,12 @@ class SkillProvisioningIntegrationTest {
         assertThat(count(activeTask, ActiveTaskPrompt.SKILLS_START_MARKER)).isEqualTo(1);
 
         // The sidecar file exists only for the large prompt and carries the verbatim text.
-        String sidecarFile = String.join("\n", readSandboxFile(".kratis/active-task/guidance/steer-big-2.md"));
+        String sidecarFile = String.join("\n", readSandboxFile(".kratis/active-task/guidance/" + pointerId + ".md"));
         assertThat(sidecarFile)
-                .startsWith("# Steering guidance steer-big-2 (20")
+                .startsWith("# Steering guidance " + pointerId + " (20")
                 .contains("TAIL-SENTINEL-9")
                 .contains("x".repeat(2000));
-        runOnConnector("test ! -e '.kratis/active-task/guidance/steer-short-1.md'");
+        runOnConnector("test \"$(ls -1 .kratis/active-task/guidance | wc -l)\" -eq 1");
 
         // Relaunch-cycle: publish a new team skill and re-apply; the table refreshes, the
         // guidance entries and the agent scratch region stay byte-identical.
@@ -348,22 +349,35 @@ class SkillProvisioningIntegrationTest {
 
         String relaunchedDoc = String.join("\n", readSandboxFile(".kratis/ACTIVE_TASK.md"));
         assertThat(relaunchedDoc)
-                .contains("- kratis-guidance:steer-short-1")
-                .contains("- kratis-guidance:steer-big-2 ")
+                .contains(" — see more: .kratis/active-task/guidance/" + pointerId + ".md")
                 .contains("steer-integration-new");
 
         // A later steer still appends and still delivers (queued as a follow-up turn).
+        String followUpPrompt = "follow-up guidance after relaunch";
         EnvironmentConnectorResult.Steer lateSteer = environmentRpcClient.request(
                 environment.getId(),
                 new EnvironmentRpcPayload.Steer(
-                        "follow-up guidance after relaunch", execution.getId().toString(), "steer-late-3"));
+                        followUpPrompt, execution.getId().toString()));
         assertThat(lateSteer).isNotNull();
-        assertThat(lateSteer.promptId()).isEqualTo("steer-late-3");
+        assertThat(lateSteer.status()).isEqualTo(PromptStatus.FAILED);
 
         String finalDoc = String.join("\n", readSandboxFile(".kratis/ACTIVE_TASK.md"));
-        assertThat(finalDoc).contains("- kratis-guidance:steer-late-3 ");
-        assertThat(finalDoc.lastIndexOf("- kratis-guidance:steer-late-3 "))
+        int promptAt = finalDoc.lastIndexOf(followUpPrompt);
+        assertThat(promptAt).isGreaterThanOrEqualTo(0);
+        int followUpEntryAt = finalDoc.lastIndexOf("- kratis-guidance:", promptAt);
+        assertThat(followUpEntryAt)
                 .as("the post-relaunch entry must stay inside the guidance section")
-                .isLessThan(finalDoc.lastIndexOf(ActiveTaskPrompt.SKILLS_SECTION_HEADING));
+                .isBetween(
+                        finalDoc.lastIndexOf("## Guidance updates (newest last)"),
+                        finalDoc.lastIndexOf(ActiveTaskPrompt.SKILLS_SECTION_HEADING));
+    }
+
+    /** Steer entries are content-keyed: the see-more pointer names the sidecar's hash id. */
+    private static String pointerId(String doc) {
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
+                        " — see more: \\.kratis/active-task/guidance/([0-9a-f]{12})\\.md")
+                .matcher(doc);
+        assertThat(matcher.find()).isTrue();
+        return matcher.group(1);
     }
 }

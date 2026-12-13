@@ -18,6 +18,9 @@ func (c *Client) ExecuteSteer(params SteerParams, reqID interface{}) {
 	if executionID != "" {
 		c.mu.Lock()
 		c.currentExecutionID = executionID
+		// A new chain supersedes any stored completion from a finished one; the
+		// new chain reports its own.
+		c.pendingPromptComplete = nil
 		c.mu.Unlock()
 	} else {
 		c.mu.Lock()
@@ -26,20 +29,19 @@ func (c *Client) ExecuteSteer(params SteerParams, reqID interface{}) {
 	}
 
 	// Log first so a retry after a failed delivery converges without a duplicate entry.
-	c.logSteer(params.TaskPrompt, params.PromptID)
+	c.logSteer(params.TaskPrompt)
 
 	sup := c.currentSupervisor()
 	if sup == nil || sup.Session() == nil {
 		c.sendSuccessResponse(reqID, SteerResult{
-			Status:   PromptFailed,
-			PromptID: params.PromptID,
-			Error:    "no active ACP session found",
+			Status: PromptFailed,
+			Error:  "no active ACP session found",
 		})
 		return
 	}
 
 	c.SendOutput(fmt.Sprintf("[ACP] Steering session (task length: %d chars)", len(params.TaskPrompt)), "stdout")
-	c.sendSuccessResponse(reqID, SteerResult{Status: PromptAccepted, PromptID: params.PromptID})
+	c.sendSuccessResponse(reqID, SteerResult{Status: PromptAccepted})
 
 	steerPrompt := steeringPrefix + params.TaskPrompt
 	result, err := sup.Steer(steerPrompt)

@@ -93,8 +93,7 @@ public class SidecarWebSocketFixture extends WebSocketFixture<SidecarWebSocketFi
 
         rules.add(new Rule(payload -> payload.contains("\"method\":\"env.steer\""), (session, payload) -> {
             updateExecutionId(payload);
-            String promptId = extractPromptIdOrEmpty(payload);
-            sendResult(session, payload, Map.of("status", "accepted", "promptId", promptId));
+            sendResult(session, payload, Map.of("status", "accepted"));
             sendAcpPromptNotifications(session);
         }));
 
@@ -223,10 +222,7 @@ public class SidecarWebSocketFixture extends WebSocketFixture<SidecarWebSocketFi
     public SidecarWebSocketFixture withSteerFailure(String error) {
         return whenMethod("env.steer", (session, payload) -> {
             updateExecutionId(payload);
-            sendResult(
-                    session,
-                    payload,
-                    Map.of("status", "failed", "promptId", extractPromptIdOrEmpty(payload), "error", error));
+            sendResult(session, payload, Map.of("status", "failed", "error", error));
         });
     }
 
@@ -277,23 +273,6 @@ public class SidecarWebSocketFixture extends WebSocketFixture<SidecarWebSocketFi
 
     private void sendAcpPromptResult(WebSocketSession session, String payload) throws Exception {
         sendResult(session, payload, Map.of("status", "accepted"));
-    }
-
-    private String extractPromptId(String payload) {
-        try {
-            var tree = objectMapper.readTree(payload);
-            var params = tree.get("params");
-            if (params != null && params.hasNonNull("promptId")) {
-                return params.get("promptId").asText();
-            }
-        } catch (Exception ignored) {
-        }
-        return null;
-    }
-
-    private String extractPromptIdOrEmpty(String payload) {
-        String promptId = extractPromptId(payload);
-        return promptId != null ? promptId : "";
     }
 
     private void sendAcpPromptNotifications(WebSocketSession session) throws Exception {

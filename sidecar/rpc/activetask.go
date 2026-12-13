@@ -1,6 +1,8 @@
 package rpc
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"os"
@@ -16,41 +18,52 @@ func (c *Client) activeTaskDocPath() string {
 }
 
 // logSteer records the guidance entry for one steering prompt in ACTIVE_TASK.md.
-// Logging is best effort: any file error is reported on stderr only, so delivery
-// never depends on the doc write. The sentinel keyed on the promptId makes
-// control-plane retries and redeliveries no-ops; a delivery that was logged but
-// never dispatched fails forward and the retry re-dispatches without a duplicate
-// entry.
-func (c *Client) logSteer(taskPrompt string, promptID string) {
+// The entry key is a content hash of the prompt with no wire identifier: control-
+// plane retries and redeliveries of the same guidance are no-ops, and only the
+// delivery repeats, never the log. Logging is best effort: any file error is
+// reported on stderr only, so delivery never depends on the doc write; a delivery
+// that was logged but never dispatched fails forward and the retry both re-dispatches
+// and still skips the duplicate entry.
+func (c *Client) logSteer(taskPrompt string) {
 	docPath := c.activeTaskDocPath()
 	content, err := os.ReadFile(docPath) // #nosec G304 -- doc path derives from the connector's own sandbox workspace
 	if err != nil {
-		log.Printf("[STEER] skipped logging guidance %s: read %s: %v", promptID, docPath, err)
+		log.Printf("[STEER] skipped logging guidance %s: read %s: %v", guidanceID(taskPrompt), docPath, err)
 		return
 	}
-	if strings.Contains(string(content), guidanceSentinelPrefix+promptID) {
+	entryID := guidanceID(taskPrompt)
+	if strings.Contains(string(content), guidanceSentinelPrefix+entryID) {
 		return
 	}
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	if utf8.RuneCountInString(taskPrompt) > activeTaskInlinePromptLimit {
 		guidancePath := filepath.Join(c.resolveWorkspace(), filepath.FromSlash(activeTaskGuidanceDir))
-		filePath := filepath.Join(guidancePath, promptID+".md")
-		body := fmt.Sprintf("# Steering guidance %s (%s)\n\n%s", promptID, timestamp, taskPrompt)
+		filePath := filepath.Join(guidancePath, entryID+".md")
+		body := fmt.Sprintf("# Steering guidance %s (%s)\n\n%s", entryID, timestamp, taskPrompt)
 		if err := os.MkdirAll(guidancePath, 0o750); err != nil {
-			log.Printf("[STEER] skipped logging guidance %s: mkdir %s: %v", promptID, guidancePath, err)
+			log.Printf("[STEER] skipped logging guidance %s: mkdir %s: %v", entryID, guidancePath, err)
 			return
 		}
 		if err := writeAtomicFile(filePath, []byte(body), 0o640); err != nil {
-			log.Printf("[STEER] skipped logging guidance %s: write sidecar file %s: %v", promptID, filePath, err)
+			log.Printf("[STEER] skipped logging guidance %s: write sidecar file %s: %v", entryID, filePath, err)
 			return
 		}
 	}
-	entry := guidanceEntry(promptID, timestamp, taskPrompt)
+	entry := guidanceEntry(entryID, timestamp, taskPrompt)
 	if err := patchActiveTaskDoc(docPath, func(doc string) (string, error) {
 		return insertGuidanceEntry(doc, entry)
 	}); err != nil {
-		log.Printf("[STEER] skipped logging guidance %s: %v", promptID, err)
+		log.Printf("[STEER] skipped logging guidance %s: %v", entryID, err)
 	}
+}
+
+// guidanceID derives the content-keyed identifier (12 hex chars of the SHA-256 of
+// the full prompt) used for the doc sentinel, the see-more pointer, and the
+// sidecar file name. It is stable across retries and restarts, so the same
+// guidance only ever logs an entry once.
+func guidanceID(taskPrompt string) string {
+	sum := sha256.Sum256([]byte(taskPrompt))
+	return hex.EncodeToString(sum[:])[:12]
 }
 
 // guidanceEntry renders the markdown list line for one steering prompt: full

@@ -53,12 +53,9 @@ public sealed interface EnvironmentConnectorResult {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Steer(
             @JsonProperty("status") PromptStatus status,
-            @JsonProperty("promptId") String promptId,
-            @JsonProperty("error") String error)
-            implements EnvironmentConnectorResult {
+            @JsonProperty("error") String error) implements EnvironmentConnectorResult {
         public Steer {
             Objects.requireNonNull(status, "status is required");
-            Objects.requireNonNull(promptId, "promptId is required");
         }
     }
 
