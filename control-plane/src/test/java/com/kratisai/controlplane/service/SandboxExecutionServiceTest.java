@@ -1207,7 +1207,7 @@ class SandboxExecutionServiceTest {
         CountDownLatch releaseLaunch = new CountDownLatch(1);
         doAnswer(inv -> {
                     enteredLaunch.countDown();
-                    releaseLaunch.await(5, TimeUnit.SECONDS);
+                    assertThat(releaseLaunch.await(5, TimeUnit.SECONDS)).isTrue();
                     return null;
                 })
                 .when(provisioning)

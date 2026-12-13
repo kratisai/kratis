@@ -9,6 +9,7 @@ import com.kratisai.controlplane.client.GitHubApiClient;
 import com.kratisai.controlplane.client.GitHubContentDto;
 import com.kratisai.controlplane.config.GitHubAppConfig;
 import com.kratisai.controlplane.model.RepositoryVisibility;
+import io.jsonwebtoken.Jwts;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -22,13 +23,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
-import java.security.Signature;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.RSAPrivateCrtKeySpec;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -200,26 +201,15 @@ public class GitHubApiService {
     }
 
     public String generateJwt(String appId, Path privateKeyPath) throws Exception {
-        String headerJson = "{\"alg\":\"RS256\",\"typ\":\"JWT\"}";
-        long nowSec = Instant.now().getEpochSecond();
-        long expSec = nowSec + 600; // 10 minutes max expiration
-        String claimsJson = String.format("{\"iat\":%d,\"exp\":%d,\"iss\":\"%s\"}", nowSec - 60, expSec, appId);
-
-        String encodedHeader =
-                Base64.getUrlEncoder().withoutPadding().encodeToString(headerJson.getBytes(StandardCharsets.UTF_8));
-        String encodedClaims =
-                Base64.getUrlEncoder().withoutPadding().encodeToString(claimsJson.getBytes(StandardCharsets.UTF_8));
-        String unsignedToken = encodedHeader + "." + encodedClaims;
-
         PrivateKey privateKey = loadPrivateKey(privateKeyPath);
-
-        Signature signature = Signature.getInstance("SHA256withRSA");
-        signature.initSign(privateKey);
-        signature.update(unsignedToken.getBytes(StandardCharsets.UTF_8));
-        byte[] sigBytes = signature.sign();
-
-        String encodedSignature = Base64.getUrlEncoder().withoutPadding().encodeToString(sigBytes);
-        return unsignedToken + "." + encodedSignature;
+        long nowSec = Instant.now().getEpochSecond();
+        return Jwts.builder()
+                .issuer(appId)
+                .issuedAt(Date.from(Instant.ofEpochSecond(nowSec - 60)))
+                // 9 minutes; GitHub caps JWT exp at now+10min, so leave headroom for clock skew
+                .expiration(Date.from(Instant.ofEpochSecond(nowSec + 540)))
+                .signWith(privateKey, Jwts.SIG.RS256)
+                .compact();
     }
 
     /**
@@ -1091,9 +1081,9 @@ public class GitHubApiService {
                 JsonNode startLine = node.path("start_line");
                 JsonNode endLine = node.path("end_line");
                 if (startLine.isNumber()) {
-                    line = Integer.valueOf(startLine.asInt());
+                    line = startLine.asInt();
                 } else if (endLine.isNumber()) {
-                    line = Integer.valueOf(endLine.asInt());
+                    line = endLine.asInt();
                 }
                 annotations.add(new PullRequestActivityItem.Annotation(
                         node.path("annotation_level").asText(null),

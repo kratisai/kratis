@@ -66,6 +66,22 @@ class GitHubApiServicePemParsingTest {
         assertThat(header).contains("\"alg\":\"RS256\"");
     }
 
+    @Test
+    void generateJwt_expIsWithinGitHubTenMinuteLimit() throws Exception {
+        Path keyPath = Path.of("src/test/resources/test-keys/pkcs8.pem");
+        String jwt = gitHubApiService.generateJwt("123456", keyPath);
+
+        String[] parts = jwt.split("\\.");
+        String claims = new String(java.util.Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+        long exp = new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(claims)
+                .get("exp")
+                .asLong();
+        // GitHub rejects JWTs whose exp is more than 10 minutes in its future; the minted exp
+        // sits at 9 minutes so positive host clock skew cannot push it over the limit.
+        assertThat(exp).isLessThanOrEqualTo(java.time.Instant.now().getEpochSecond() + 540);
+    }
+
     /** Uses reflection to access the private loadPrivateKey method for testing. */
     private PrivateKey invokeLoadPrivateKey(Path keyPath) throws Exception {
         java.lang.reflect.Method method = GitHubApiService.class.getDeclaredMethod("loadPrivateKey", Path.class);
