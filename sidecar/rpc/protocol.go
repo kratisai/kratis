@@ -421,14 +421,12 @@ type AcpPromptResult struct {
 type SteerParams struct {
 	TaskPrompt  string `json:"taskPrompt"`
 	ExecutionID string `json:"executionId"`
-	PromptID    string `json:"promptId"`
 }
 
 // SteerResult is the success response payload for env.steer.
 type SteerResult struct {
-	Status   PromptStatus `json:"status"`
-	PromptID string       `json:"promptId"`
-	Error    string       `json:"error,omitempty"`
+	Status PromptStatus `json:"status"`
+	Error  string       `json:"error,omitempty"`
 }
 
 // ApplySkill is one resolved skill row of the env.apply_skills catalog.

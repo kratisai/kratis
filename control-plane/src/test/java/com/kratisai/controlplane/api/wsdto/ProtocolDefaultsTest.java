@@ -48,7 +48,7 @@ class ProtocolDefaultsTest {
 
     @Test
     void environmentRpcPayload_steerAndApplySkillsDefaults() {
-        EnvironmentRpcPayload steer = new EnvironmentRpcPayload.Steer("guidance", "exec-1", "prompt-1");
+        EnvironmentRpcPayload steer = new EnvironmentRpcPayload.Steer("guidance", "exec-1");
         assertThat(steer.messageKind()).isEqualTo(MessageKind.REQUEST);
         assertThat(steer.direction()).isEqualTo(Direction.CONTROL_PLANE_TO_CONNECTOR);
         assertThat(steer.method()).isEqualTo("env.steer");

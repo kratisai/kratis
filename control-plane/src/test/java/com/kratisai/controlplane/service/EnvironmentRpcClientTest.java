@@ -259,7 +259,7 @@ class EnvironmentRpcClientTest {
                 .isEqualTo(EnvironmentConnectorResult.LaunchAcpAgent.class);
         assertThat(new EnvironmentRpcPayload.AcpPrompt("do it", "exec-1").resultType())
                 .isEqualTo(EnvironmentConnectorResult.AcpPrompt.class);
-        assertThat(new EnvironmentRpcPayload.Steer("more detail", "exec-1", "prompt-1").resultType())
+        assertThat(new EnvironmentRpcPayload.Steer("more detail", "exec-1").resultType())
                 .isEqualTo(EnvironmentConnectorResult.Steer.class);
         assertThat(new EnvironmentRpcPayload.ApplySkills("exec-1", List.of()).resultType())
                 .isEqualTo(EnvironmentConnectorResult.ApplySkills.class);
@@ -274,7 +274,7 @@ class EnvironmentRpcClientTest {
     }
 
     @Test
-    void steerResult_carriesStatusPromptIdAndError() throws Exception {
+    void steerResult_carriesStatusAndError() throws Exception {
         stubConnectedSession();
         doAnswer(inv -> {
                     TextMessage msg = inv.getArgument(0);
@@ -285,7 +285,6 @@ class EnvironmentRpcClientTest {
                     response.put("id", id);
                     ObjectNode result = response.putObject("result");
                     result.put("status", "failed");
-                    result.put("promptId", "prompt-9");
                     result.put("error", "no active ACP session found");
                     CompletableFuture.runAsync(() -> client.completeResponse(response));
                     return null;
@@ -294,10 +293,9 @@ class EnvironmentRpcClientTest {
                 .sendMessage(any(TextMessage.class));
 
         EnvironmentConnectorResult.Steer result =
-                client.request(ENVIRONMENT_ID, new EnvironmentRpcPayload.Steer("guidance", "exec-1", "prompt-9"));
+                client.request(ENVIRONMENT_ID, new EnvironmentRpcPayload.Steer("guidance", "exec-1"));
 
         assertThat(result.status()).isEqualTo(PromptStatus.FAILED);
-        assertThat(result.promptId()).isEqualTo("prompt-9");
         assertThat(result.error()).isEqualTo("no active ACP session found");
     }
 }

@@ -60,8 +60,18 @@ drives every sandbox the same way, independent of provider:
    stays visible while `GIT_CONFIG_GLOBAL` is active.
 6. Prepare the workspace: `env.checkout` for an existing repository, or `env.exec`
    `git init` for a new repository; both verify `git rev-parse --verify HEAD`.
-7. Write the canonical task file (`env.exec` chunked base64 to
-   `workspace/.kratis/ACTIVE_TASK.md`, git-ignored).
+7. Write the canonical task file once: probe `workspace/.kratis/ACTIVE_TASK.md`
+   (`env.exec`); on a miss write the skeleton (chunked base64, git-ignored). The
+   skeleton carries the user task, the guidance section, and the skills marker pair;
+   the agent-owned scratch area starts at `## Agent scratch (agent owns below this line)`.
+   Then refresh only the skills block with `env.apply_skills` on every launch (the
+   sidecar renders the table and splices between the markers atomically), and deliver
+   steering with `env.steer`: the sidecar logs a content-keyed guidance entry at the
+   bottom of the guidance section — the first entry replaces the `_None yet_`
+   placeholder, later entries stack above the skills section heading, so no steering
+   bullet ever lands inside the skills section — and then interrupts and queues the
+   follow-up turn. All patch anchors are scoped to the platform-owned region above
+   the agent-scratch heading.
 8. Run harness setup commands (`env.exec` ×N).
 9. Launch the ACP agent (`env.launch_acp_agent`). For a sandbox, the environment stays
    `PENDING_CONNECT` until this succeeds; the control plane then promotes it to `CONNECTED`

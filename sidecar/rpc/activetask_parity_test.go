@@ -56,7 +56,7 @@ func TestActiveTaskContract_matchesJavaConstants(t *testing.T) {
 		{"SKILLS_END_MARKER", activeTaskSkillsEndMarker},
 		{"GUIDANCE_PLACEHOLDER", noneYetPlaceholder},
 		{"AGENT_SCRATCH_HEADING", activeTaskAgentScratchHeading},
-		{"GUIDANCE_SENTINEL_FORMAT", guidanceSentinelPrefix + "%s"},
+		{"GUIDANCE_SENTINEL_PREFIX", guidanceSentinelPrefix},
 		{"GUIDANCE_DIR", activeTaskGuidanceDir},
 		{"INLINE_PROMPT_LIMIT", strconv.Itoa(activeTaskInlinePromptLimit)},
 		{"HEAD_CHARS", strconv.Itoa(activeTaskHeadChars)},

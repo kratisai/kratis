@@ -171,9 +171,7 @@ class ActiveTaskPromptTest {
         assertThat(sidecarConstants.get("noneYetPlaceholder")).isEqualTo(ActiveTaskPrompt.GUIDANCE_PLACEHOLDER);
         assertThat(sidecarConstants.get("activeTaskAgentScratchHeading"))
                 .isEqualTo(ActiveTaskPrompt.AGENT_SCRATCH_HEADING);
-        assertThat(sidecarConstants.get("guidanceSentinelPrefix"))
-                .isEqualTo(ActiveTaskPrompt.GUIDANCE_SENTINEL_FORMAT.substring(
-                        0, ActiveTaskPrompt.GUIDANCE_SENTINEL_FORMAT.indexOf("%s")));
+        assertThat(sidecarConstants.get("guidanceSentinelPrefix")).isEqualTo(ActiveTaskPrompt.GUIDANCE_SENTINEL_PREFIX);
         assertThat(sidecarConstants.get("activeTaskGuidanceDir")).isEqualTo(ActiveTaskPrompt.GUIDANCE_DIR);
         assertThat(sidecarConstants.get("activeTaskInlinePromptLimit"))
                 .isEqualTo(Integer.toString(ActiveTaskPrompt.INLINE_PROMPT_LIMIT));

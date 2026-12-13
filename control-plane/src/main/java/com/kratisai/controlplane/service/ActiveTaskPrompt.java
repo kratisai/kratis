@@ -12,13 +12,15 @@ public final class ActiveTaskPrompt {
     private static final int WRITE_CHUNK_CHARS = 8000;
 
     // Wire values of the ACTIVE_TASK patch contract shared with sidecar/rpc/activetask_constants.go.
-    // The parity tests in both codebases fail the build when either copy drifts.
+    // The parity tests in both codebases fail the build when either copy drifts. The guidance
+    // entry id is derived by the sidecar from the prompt's content (a hash), so nothing on the
+    // wire carries it; the sentinel prefix below is the only shared piece.
     public static final String SKILLS_SECTION_HEADING = "## Available Skills";
     public static final String SKILLS_START_MARKER = "<!-- kratis:skills:start -->";
     public static final String SKILLS_END_MARKER = "<!-- kratis:skills:end -->";
     public static final String GUIDANCE_PLACEHOLDER = "_None yet_";
     public static final String AGENT_SCRATCH_HEADING = "## Agent scratch (agent owns below this line)";
-    public static final String GUIDANCE_SENTINEL_FORMAT = "kratis-guidance:%s";
+    public static final String GUIDANCE_SENTINEL_PREFIX = "kratis-guidance:";
     public static final String GUIDANCE_DIR = ".kratis/active-task/guidance/";
     public static final int INLINE_PROMPT_LIMIT = 512;
     public static final int HEAD_CHARS = 200;

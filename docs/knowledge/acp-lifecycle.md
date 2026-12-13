@@ -435,8 +435,9 @@ prompt from it, whether the connector created a new session or re-attached a
 persisted one. `env.acp_prompt` never launches or relaunches an
 agent; the control plane launches it with `env.launch_acp_agent` while bringing up or resuming
 the environment, waits for the launch result, and only then marks a sandbox environment
-`CONNECTED`. The task prompt is dispatched by that same flow. `isSteering` is true only when
-the execution was already `RUNNING`; an `IDLE` follow-up is a normal turn.
+`CONNECTED`. The task prompt is dispatched by that same flow; every follow-up turn is
+delivered as `env.steer`, which interrupts any in-flight turn and queues the prompt,
+whether the execution was running or idle.
 
 ### 5.1 Stop Reasons
 

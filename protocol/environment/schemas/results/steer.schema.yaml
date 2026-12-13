@@ -3,7 +3,6 @@ title: SteerResult
 type: object
 required:
 - status
-- promptId
 properties:
   status:
     type: string
@@ -11,8 +10,6 @@ properties:
     - "accepted"
     - "completed"
     - "failed"
-  promptId:
-    type: string
   error:
     type:
     - string

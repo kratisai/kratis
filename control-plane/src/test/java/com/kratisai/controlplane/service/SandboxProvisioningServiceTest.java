@@ -279,7 +279,7 @@ class SandboxProvisioningServiceTest {
         assertThat(ActiveTaskPrompt.buildApplySkillsPayload("exec-1", List.of(), "dir")
                         .skills())
                 .isEmpty();
-        assertThat(new EnvironmentRpcPayload.Steer("p", "exec-1", "prompt-1").resultType())
+        assertThat(new EnvironmentRpcPayload.Steer("p", "exec-1").resultType())
                 .isEqualTo(EnvironmentConnectorResult.Steer.class);
     }
 

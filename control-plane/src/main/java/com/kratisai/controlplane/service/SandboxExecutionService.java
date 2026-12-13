@@ -439,7 +439,7 @@ public class SandboxExecutionService {
     }
 
     public void dispatchSteeringPrompt(SandboxExecution execution, String promptText) {
-        dispatchSteer(execution, promptText, UUID.randomUUID().toString(), false);
+        dispatchSteer(execution, promptText, false);
     }
 
     private void dispatchPrompt(SandboxExecution execution, String promptText, boolean failOnError) {
@@ -455,18 +455,18 @@ public class SandboxExecutionService {
     }
 
     // Steering delivery goes through env.steer: the sidecar logs the guidance entry in
-    // ACTIVE_TASK.md (sentinel-keyed on promptId, so retries are no-ops), then interrupts any
-    // in-flight turn and queues this prompt as a follow-up. Failures never mark the execution
-    // failed; a failed dispatch settles an execution that was idle back to IDLE and leaves an
-    // in-flight one RUNNING, mirroring the pre-env.steer call chain.
-    private void dispatchSteer(SandboxExecution execution, String promptText, String promptId, boolean failOnError) {
+    // ACTIVE_TASK.md (keyed on the prompt's content hash, so retries and redeliveries of the
+    // same guidance are no-ops), then interrupts any in-flight turn and queues this prompt as a
+    // follow-up. Failures never mark the execution failed; a failed dispatch settles an
+    // execution that was idle back to IDLE and leaves an in-flight one RUNNING, mirroring the
+    // pre-env.steer call chain.
+    private void dispatchSteer(SandboxExecution execution, String promptText, boolean failOnError) {
         dispatchTurn(execution, failOnError, () -> {
             EnvironmentConnectorResult.Steer result = environmentRpcClient.request(
                     execution.getEnvironment().getId(),
                     new EnvironmentRpcPayload.Steer(
                             promptText != null ? promptText : "",
-                            execution.getId().toString(),
-                            promptId));
+                            execution.getId().toString()));
             return new TurnRequest.Outcome(
                     result != null ? result.status() : null, result != null ? result.error() : null);
         });
@@ -645,9 +645,8 @@ public class SandboxExecutionService {
         eventPublisher.publishEvent(
                 new ExecutionStatusChangedEvent(chat.getTeam().getId(), chat.getId(), executionId));
 
-        String promptId = UUID.randomUUID().toString();
         activityPersistenceService.recordSteeringUserMessage(executionId, promptText);
-        dispatchSteer(execution, promptText, promptId, !wasRunning);
+        dispatchSteer(execution, promptText, !wasRunning);
     }
 
     /**
