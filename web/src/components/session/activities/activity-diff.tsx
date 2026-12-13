@@ -47,7 +47,7 @@ export function ActivityDiffViewer({ diff }: ActivityDiffViewerProps) {
     }
   }, [newText, oldText, path, theme])
 
-  if (oldText === '' && newText === '') return null
+  if (diffFile === null) return null
 
   return (
     <div
@@ -55,24 +55,27 @@ export function ActivityDiffViewer({ diff }: ActivityDiffViewerProps) {
       data-testid="activity-diff-viewer"
     >
       {path !== '' && <div className="text-muted-foreground px-2 py-1">{path}</div>}
-      {diffFile && (
-        <div className="overflow-x-auto overscroll-x-contain">
-          <DiffView
-            diffFile={diffFile}
-            diffViewFontSize={isMobile ? 9 : 11}
-            diffViewHighlight
-            diffViewMode={DiffModeEnum.Unified}
-            diffViewTheme={theme}
-            diffViewWrap={false}
-          />
-        </div>
-      )}
+      <div className="overflow-x-auto overscroll-x-contain">
+        <DiffView
+          diffFile={diffFile}
+          diffViewFontSize={isMobile ? 9 : 11}
+          diffViewHighlight
+          diffViewMode={DiffModeEnum.Unified}
+          diffViewTheme={theme}
+          diffViewWrap={false}
+        />
+      </div>
     </div>
   )
 }
 
 export function DiffSummaryChip({ diff }: { diff: ActivityDiff }) {
-  const { additions, deletions } = summarizeDiff(diff.oldText ?? '', diff.newText ?? '')
+  const oldText = diff.oldText ?? ''
+  const newText = diff.newText ?? ''
+  const { additions, deletions } = useMemo(
+    () => summarizeDiff(oldText, newText),
+    [newText, oldText],
+  )
   if (additions === 0 && deletions === 0) return null
 
   return (

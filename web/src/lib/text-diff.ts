@@ -5,9 +5,9 @@ export interface TextDiffLine {
 
 const DEFAULT_CONTEXT_SIZE = 3
 
-// An LCS table over N x M middle lines costs N*M cells; past this size a
-// whole-block replace keeps the rendered diff valid and the cost linear.
-const MAX_LCS_LINES = 3000
+// The LCS table is N*M Uint16 cells; beyond this product a whole-block replace
+// keeps the rendered diff valid and the cost linear.
+const MAX_LCS_CELLS = 9_000_000
 
 const LINE_MARKERS: Record<TextDiffLine['kind'], string> = {
   add: '+',
@@ -117,7 +117,7 @@ function diffMiddle(oldLines: string[], newLines: string[]): TextDiffLine[] {
   if (oldLines.length === 0 && newLines.length === 0) return []
   if (oldLines.length === 0) return newLines.map((text) => ({ kind: 'add', text }) as const)
   if (newLines.length === 0) return oldLines.map((text) => ({ kind: 'del', text }) as const)
-  if (oldLines.length > MAX_LCS_LINES || newLines.length > MAX_LCS_LINES) {
+  if (oldLines.length * newLines.length > MAX_LCS_CELLS) {
     return [
       ...oldLines.map((text) => ({ kind: 'del', text }) as const),
       ...newLines.map((text) => ({ kind: 'add', text }) as const),
