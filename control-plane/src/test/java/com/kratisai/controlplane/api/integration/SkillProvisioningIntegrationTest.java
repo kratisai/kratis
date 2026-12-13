@@ -352,7 +352,9 @@ class SkillProvisioningIntegrationTest {
                 .contains(" — see more: .kratis/active-task/guidance/" + pointerId + ".md")
                 .contains("steer-integration-new");
 
-        // A later steer still appends and still delivers (queued as a follow-up turn).
+        // A later steer still appends its entry; delivery itself lands on a failed result here
+        // because this fixture never brings an ACP session up — the sidecar logs first, then
+        // reports "no active ACP session found".
         String followUpPrompt = "follow-up guidance after relaunch";
         EnvironmentConnectorResult.Steer lateSteer = environmentRpcClient.request(
                 environment.getId(),
@@ -370,6 +372,54 @@ class SkillProvisioningIntegrationTest {
                 .isBetween(
                         finalDoc.lastIndexOf("## Guidance updates (newest last)"),
                         finalDoc.lastIndexOf(ActiveTaskPrompt.SKILLS_SECTION_HEADING));
+    }
+
+    private void runOnConnectorExpectingFailure(String command) throws Exception {
+        EnvironmentConnectorResult.Exec result = environmentRpcClient.request(
+                environment.getId(),
+                new EnvironmentRpcPayload.Exec(command, false, UUID.randomUUID().toString()));
+        assertThat(result).isNotNull();
+        // The connector maps a non-zero exit to ExecStatus.FAILED (commands.go).
+        assertThat(result.status()).isEqualTo(ExecStatus.FAILED);
+        assertThat(result.exitCode()).as("command must fail: " + command).isNotZero();
+    }
+
+    @Test
+    void interruptedChunkedWriteWithoutTheMarkerProbeMissesAndSelfHeals() throws Exception {
+        SandboxExecution execution = new SandboxExecution();
+        execution.setId(UUID.randomUUID());
+        execution.setEnvironment(environment);
+        ChatEntity chat = new ChatEntity();
+        chat.setTeam(testContext.team());
+        execution.setChat(chat);
+
+        // An interruption mid-write leaves only the temp file: the task path itself is
+        // missing, so the next launch's probe rewrites instead of reusing a truncated doc.
+        String interruptedCanvas = "## Task\n\nInterrupted-write proof.";
+        String document = ActiveTaskPrompt.buildActiveTaskDocument(interruptedCanvas);
+        List<String> writeCommands = ActiveTaskPrompt.buildWriteCommands(
+                document, sandboxProperties.getActiveTaskFile(), sandboxProperties.getPlatformDir());
+        runOnConnector(writeCommands.getFirst());
+        runOnConnectorExpectingFailure("test -s '" + sandboxProperties.getActiveTaskFile() + "'");
+        String taskMarker = ActiveTaskPrompt.taskMarker(ActiveTaskPrompt.canvasHash(interruptedCanvas));
+
+        // A relaunch rebuilds the skeleton inside the temp file and only then moves it into
+        // place; the marker sits on the last platform line and the probe passes.
+        for (String command : writeCommands) {
+            runOnConnector(command);
+        }
+        runOnConnector("test -s '" + sandboxProperties.getActiveTaskFile() + "' && grep -qF '" + taskMarker + "' '"
+                + sandboxProperties.getActiveTaskFile() + "'");
+        String activeTask = String.join("\n", readSandboxFile(".kratis/ACTIVE_TASK.md"));
+        int markerAt = activeTask.lastIndexOf(taskMarker);
+        assertThat(markerAt).isGreaterThan(0);
+        assertThat(activeTask
+                        .substring(
+                                markerAt + taskMarker.length(),
+                                activeTask.lastIndexOf(ActiveTaskPrompt.AGENT_SCRATCH_HEADING))
+                        .strip())
+                .as("the marker must be the last platform-owned line")
+                .isEmpty();
     }
 
     /** Steer entries are content-keyed: the see-more pointer names the sidecar's hash id. */

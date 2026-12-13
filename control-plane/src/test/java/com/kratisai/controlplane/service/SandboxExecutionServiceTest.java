@@ -307,7 +307,7 @@ class SandboxExecutionServiceTest {
     private static String decodeActiveTaskDocument(List<String> commands) {
         StringBuilder encoded = new StringBuilder();
         for (String command : commands) {
-            if (!command.contains("base64 -d") || !command.contains(".kratis/ACTIVE_TASK.md")) {
+            if (!command.contains("base64 -d") || !command.contains("ACTIVE_TASK.tmp")) {
                 continue;
             }
             int start = command.indexOf("echo '") + "echo '".length();
@@ -1556,6 +1556,43 @@ class SandboxExecutionServiceTest {
                 .request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)));
         verify(eventPublisher, never()).publishEvent(any(SandboxExecutionCompleteEvent.class));
         assertThat(execution.getStatus()).isEqualTo(SandboxExecutionStatus.RUNNING);
+    }
+
+    @Test
+    void dispatchSteeringPrompt_nullResult_keepsExecutionRunning() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
+                .thenReturn(null);
+
+        sandboxExecutionService.dispatchSteeringPrompt(execution, "steering guidance");
+
+        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> verify(environmentRpcClient)
+                .request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)));
+        // dispatchSteeringPrompt mirrors the in-flight case: delivery failures never settle
+        // the execution; the queued follow-up still completes it later.
+        assertThat(execution.getStatus()).isEqualTo(SandboxExecutionStatus.RUNNING);
+    }
+
+    @Test
+    void steerExecution_nullResultFromIdle_settlesExecutionIdle() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        when(chatRepository.findById(CHAT_ID)).thenReturn(Optional.of(execution.getChat()));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
+                .thenReturn(null);
+
+        sandboxExecutionService.steerExecution(
+                USER_ID, CHAT_ID, execution.getId(), new SteerExecutionRequest("Fix tests", List.of()));
+
+        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
+            verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class));
+            // The dispatch was failOnError for an idle execution: a connector answer without
+            // a result must not strand the just-revived execution RUNNING with no completion
+            // coming.
+            assertThat(execution.getStatus()).isEqualTo(SandboxExecutionStatus.IDLE);
+        });
     }
 
     @Test

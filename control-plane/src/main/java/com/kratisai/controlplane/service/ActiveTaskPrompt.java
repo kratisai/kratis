@@ -11,13 +11,16 @@ public final class ActiveTaskPrompt {
 
     private static final int WRITE_CHUNK_CHARS = 8000;
 
-    // Wire values of the ACTIVE_TASK patch contract shared with sidecar/rpc/activetask_constants.go.
+    // Wire values of the ACTIVE_TASK patch contract shared with sidecar/rpc/activetask*.go.
     // The parity tests in both codebases fail the build when either copy drifts. The guidance
-    // entry id is derived by the sidecar from the prompt's content (a hash), so nothing on the
-    // wire carries it; the sentinel prefix below is the only shared piece.
+    // id and the task marker are derived on one side only and then carried as opaque text:
+    // guidance ids come from the sidecar's content hash, and the task marker embeds the
+    // canvas fingerprint computed here so the launch probe can self-heal stale docs.
+    public static final String TASK_MARKER_PREFIX = "<!-- kratis:task:";
     public static final String SKILLS_SECTION_HEADING = "## Available Skills";
     public static final String SKILLS_START_MARKER = "<!-- kratis:skills:start -->";
     public static final String SKILLS_END_MARKER = "<!-- kratis:skills:end -->";
+    public static final String GUIDANCE_HEADING = "## Guidance updates (newest last)";
     public static final String GUIDANCE_PLACEHOLDER = "_None yet_";
     public static final String AGENT_SCRATCH_HEADING = "## Agent scratch (agent owns below this line)";
     public static final String GUIDANCE_SENTINEL_PREFIX = "kratis-guidance:";
@@ -116,8 +119,18 @@ public final class ActiveTaskPrompt {
     }
 
     // The skills section ships as a marker pair with a placeholder only: the sidecar renders and
-    // splices the table via env.apply_skills, so no shell quoting of free text happens here.
+    // splices the table via env.apply_skills, so no shell quoting of free text happens here. The
+    // canvas is sanitized and fingerprinted first: docs a reused environment inherited from a
+    // previous execution lack the current task marker, which is what re-triggers the skeleton
+    // write, and anchor-shaped canvas lines are backslash-escaped so quoted headings, markers,
+    // and the placeholder can never redirect or wedge the sidecar's splices. The marker sits on
+    // the LAST platform line, so only a completed chunked write can make the grep probe pass:
+    // an interruption after any earlier chunk leaves the doc without it and self-heals.
     public static String buildActiveTaskDocument(String canvasContent) {
+        return buildActiveTaskDocument(canvasContent, canvasHash(canvasContent));
+    }
+
+    static String buildActiveTaskDocument(String canvasContent, String canvasHash) {
         String canvas = canvasContent != null ? canvasContent : "";
         return """
                 > Source of truth. Re-read fresh at each gate below.
@@ -157,6 +170,8 @@ public final class ActiveTaskPrompt {
                 - Claim a share only after `kratis-share` exits 0 and prints a URL.
                 - Never commit report artifacts. `.kratis/` is git-excluded.
 
+                <!-- kratis:task:%s -->
+
                 %s
 
                 ### Plan
@@ -174,13 +189,62 @@ public final class ActiveTaskPrompt {
                 - [ ] Summary message — what changed, how verified:
                 - [ ] Evidence shared — command + printed URL:
                 """.formatted(
-                        canvas,
+                        neutralizeAnchorShapes(canvas),
                         GUIDANCE_PLACEHOLDER,
                         SKILLS_SECTION_HEADING,
                         GUIDANCE_PLACEHOLDER,
                         DOCKER_GUIDANCE,
                         OUTPUT_GUIDANCE,
+                        canvasHash,
                         AGENT_SCRATCH_HEADING);
+    }
+
+    /** The probe line pinning the doc to one canvas content. */
+    public static String taskMarker(String canvasHash) {
+        return TASK_MARKER_PREFIX + canvasHash + " -->";
+    }
+
+    /** Hex SHA-256 over the canvas content, so doc freshness is content-addressed. */
+    public static String canvasHash(String canvasContent) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest((canvasContent != null ? canvasContent : "")
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Prefixes a backslash before anchor-shaped lines (section headings, the marker pair, the
+     * placeholder) in the canvas, so quoted heading/ marker text cannot redirect or wedge the
+     * sidecar's line-anchored splices. Markdown renders the escape away, so the agent reads
+     * the text unchanged.
+     */
+    static String neutralizeAnchorShapes(String canvasContent) {
+        String canvas = canvasContent != null ? canvasContent : "";
+        if (canvas.isEmpty()) {
+            return canvas;
+        }
+        List<String> anchorLines = List.of(
+                GUIDANCE_HEADING,
+                SKILLS_SECTION_HEADING,
+                AGENT_SCRATCH_HEADING,
+                SKILLS_START_MARKER,
+                SKILLS_END_MARKER,
+                GUIDANCE_PLACEHOLDER,
+                TASK_MARKER_PREFIX);
+        return java.util.Arrays.stream(canvas.split("\n", -1))
+                .map(line -> {
+                    for (String anchor : anchorLines) {
+                        if (line.stripLeading().startsWith(anchor)) {
+                            return "\\" + line;
+                        }
+                    }
+                    return line;
+                })
+                .collect(java.util.stream.Collectors.joining("\n"));
     }
 
     public static EnvironmentRpcPayload.ApplySkills buildApplySkillsPayload(
@@ -193,12 +257,18 @@ public final class ActiveTaskPrompt {
         return new EnvironmentRpcPayload.ApplySkills(executionId, items);
     }
 
+    // Each chunk lands in a temp file inside the git-ignored platform directory and the final
+    // command moves it into place: the agent never observes a partial skeleton, and an
+    // interrupted write leaves the task path missing so the next launch's probe rewrites it.
+    // The canvas marker stays on the last platform line for the stale-doc probe.
     public static List<String> buildWriteCommands(String document, String activeTaskPath, String platformDir) {
-        String content = document != null ? document : "";
-        String encoded = Base64.getEncoder().encodeToString(content.getBytes(StandardCharsets.UTF_8));
+        String skeleton = document != null ? document : "";
+        String encoded = Base64.getEncoder().encodeToString(skeleton.getBytes(StandardCharsets.UTF_8));
+        String tempPath = platformDir + "/.ACTIVE_TASK.tmp";
         List<String> commands = new ArrayList<>();
         String quotedPath = "'" + activeTaskPath + "'";
         String quotedDir = "'" + platformDir + "'";
+        String quotedTemp = "'" + tempPath + "'";
         if (encoded.isEmpty()) {
             commands.add("mkdir -p " + quotedDir + " && test -s " + quotedPath);
             return List.copyOf(commands);
@@ -208,10 +278,11 @@ public final class ActiveTaskPrompt {
             String chunk = encoded.substring(i, Math.min(i + WRITE_CHUNK_CHARS, encoded.length()));
             String redirect = first ? ">" : ">>";
             commands.add(
-                    "mkdir -p " + quotedDir + " && echo '" + chunk + "' | base64 -d " + redirect + " " + quotedPath);
+                    "mkdir -p " + quotedDir + " && echo '" + chunk + "' | base64 -d " + redirect + " " + quotedTemp);
             first = false;
         }
-        commands.add("printf '%s\\n' '.kratis/' >> .git/info/exclude 2>/dev/null || true; "
+        commands.add("mv " + quotedTemp + " " + quotedPath
+                + " && printf '%s\\n' '.kratis/' >> .git/info/exclude 2>/dev/null || true; "
                 + "git check-ignore -q '.kratis/ACTIVE_TASK.md' 2>/dev/null || true; test -s " + quotedPath);
         return List.copyOf(commands);
     }

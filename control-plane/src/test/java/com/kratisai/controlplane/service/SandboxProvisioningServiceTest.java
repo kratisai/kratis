@@ -129,6 +129,22 @@ class SandboxProvisioningServiceTest {
                 });
     }
 
+    // The probe greps for the canvas marker; stub exit 0 only when the command greps for the
+    // fingerprint passed here, so a stale doc (no marker) and a missing doc behave alike.
+    private void stubCanvasProbe(String currentMarker) throws Exception {
+        when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Exec.class)))
+                .thenAnswer(invocation -> {
+                    String command = ((EnvironmentRpcPayload.Exec) invocation.getArgument(1)).command();
+                    if (command.startsWith(PROBE_PREFIX)) {
+                        boolean matched = currentMarker != null
+                                && !currentMarker.isEmpty()
+                                && command.contains("grep -qF '" + currentMarker + "'");
+                        return new EnvironmentConnectorResult.Exec(ExecStatus.COMPLETED, matched ? 0 : 1);
+                    }
+                    return new EnvironmentConnectorResult.Exec(ExecStatus.COMPLETED, 0, "");
+                });
+    }
+
     private void stubLaunchModel(SandboxExecution execution) {
         ModelProvider provider = execution.getModelProvider();
         lenient()
@@ -159,10 +175,10 @@ class SandboxProvisioningServiceTest {
     }
 
     @Test
-    void launchAgent_existingDoc_skipsSkeletonAndAppliesSkillsOnly() throws Exception {
+    void launchAgent_docCarryingCurrentCanvasMarker_skipsSkeletonAndAppliesSkillsOnly() throws Exception {
         SandboxExecution execution = createTestExecution();
         when(skillProvisioningService.provisionSkills(any())).thenReturn(List.of());
-        stubSandboxExec(0);
+        stubCanvasProbe(ActiveTaskPrompt.taskMarker(ActiveTaskPrompt.canvasHash("# Canvas\nDo stuff")));
         stubLaunchModel(execution);
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.ApplySkills.class)))
                 .thenReturn(new EnvironmentConnectorResult.ApplySkills(ApplySkillsStatus.APPLIED, null));
@@ -173,8 +189,11 @@ class SandboxProvisioningServiceTest {
 
         service.launchAgent(execution);
 
-        assertThat(executedCommands().stream().noneMatch(command -> command.contains("base64 -d")))
-                .as("an existing ACTIVE_TASK.md must not be rewritten")
+        // While the probe matches the current canvas marker no skeleton write may happen at
+        // all, so flagging the temp write path by name pins the regression of an
+        // unconditional rewrite (chunk commands would mention it).
+        assertThat(executedCommands().stream().noneMatch(command -> command.contains(".ACTIVE_TASK.tmp")))
+                .as("an existing ACTIVE_TASK.md with the current canvas marker must not be rewritten")
                 .isTrue();
         List<EnvironmentRpcPayload.ApplySkills> applies = capturedApplySkills();
         assertThat(applies).hasSize(1);
@@ -205,6 +224,26 @@ class SandboxProvisioningServiceTest {
         List<EnvironmentRpcPayload.ApplySkills> applies = capturedApplySkills();
         assertThat(applies).hasSize(1);
         assertThat(applies.getFirst().method()).isEqualTo("env.apply_skills");
+    }
+
+    @Test
+    void launchAgent_staleCanvasOnReusedEnvironment_rewritesSkeletonFirst() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        when(skillProvisioningService.provisionSkills(any())).thenReturn(List.of());
+        stubCanvasProbe(ActiveTaskPrompt.taskMarker(ActiveTaskPrompt.canvasHash("previous canvas")));
+        stubLaunchModel(execution);
+        when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.ApplySkills.class)))
+                .thenReturn(new EnvironmentConnectorResult.ApplySkills(ApplySkillsStatus.APPLIED, null));
+        lenient()
+                .when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.LaunchAcpAgent.class)))
+                .thenReturn(new EnvironmentConnectorResult.LaunchAcpAgent(
+                        LaunchStatus.LAUNCHED, "session-1", "opencode", "1.0.0", null));
+
+        service.launchAgent(execution);
+
+        String document = decodeSkeleton(executedCommands());
+        assertThat(document).contains(ActiveTaskPrompt.taskMarker(ActiveTaskPrompt.canvasHash("# Canvas\nDo stuff")));
+        assertThat(capturedApplySkills()).hasSize(1);
     }
 
     @Test
@@ -320,7 +359,7 @@ class SandboxProvisioningServiceTest {
     private static String decodeSkeleton(List<String> commands) {
         StringBuilder encoded = new StringBuilder();
         for (String command : commands) {
-            if (!command.contains("base64 -d") || !command.contains(".kratis/ACTIVE_TASK.md")) {
+            if (!command.contains("base64 -d") || !command.contains("ACTIVE_TASK")) {
                 continue;
             }
             int start = command.indexOf("echo '") + "echo '".length();

@@ -51,6 +51,8 @@ func TestActiveTaskContract_matchesJavaConstants(t *testing.T) {
 		javaField string
 		goValue   string
 	}{
+		{"TASK_MARKER_PREFIX", activeTaskTaskMarkerPrefix},
+		{"GUIDANCE_HEADING", activeTaskGuidanceHeading},
 		{"SKILLS_SECTION_HEADING", activeTaskSkillsHeading},
 		{"SKILLS_START_MARKER", activeTaskSkillsStartMarker},
 		{"SKILLS_END_MARKER", activeTaskSkillsEndMarker},

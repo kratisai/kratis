@@ -39,6 +39,10 @@ func (c *Client) ExecuteSteer(params SteerParams, reqID interface{}) {
 		})
 		return
 	}
+	// Capture the session once: AgentSupervisor.Session turns nil when the agent
+	// process exits during the steer, and re-dereferencing it after the turn
+	// would nil-panic off the handler goroutine.
+	session := sup.Session()
 
 	c.SendOutput(fmt.Sprintf("[ACP] Steering session (task length: %d chars)", len(params.TaskPrompt)), "stdout")
 	c.sendSuccessResponse(reqID, SteerResult{Status: PromptAccepted})
@@ -46,7 +50,7 @@ func (c *Client) ExecuteSteer(params SteerParams, reqID interface{}) {
 	steerPrompt := steeringPrefix + params.TaskPrompt
 	result, err := sup.Steer(steerPrompt)
 
-	c.finishPromptTurn(sup, sup.Session().SessionID, executionID, false, result, err)
+	c.finishPromptTurn(sup, session.SessionID, executionID, false, result, err)
 }
 
 // ExecuteApplySkills replaces the skills block in ACTIVE_TASK.md with the catalog
