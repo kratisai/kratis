@@ -93,6 +93,20 @@ describe('diffLines', () => {
     expect(result.filter((line) => line.kind === 'add')).toHaveLength(3100)
     expect(result.filter((line) => line.kind === 'context')).toHaveLength(0)
   })
+
+  it('still diffs a lopsided middle whose cell count stays under the cap', () => {
+    const oldLines = Array.from({ length: 5000 }, (_, i) => `old-${i}`)
+    const newLines = ['old-10', 'inserted', 'old-20']
+
+    const result = diffLines(oldLines.join('\n'), newLines.join('\n'))
+
+    expect(result.filter((line) => line.kind === 'context').map((line) => line.text)).toEqual([
+      'old-10',
+      'old-20',
+    ])
+    expect(result.filter((line) => line.kind === 'add')).toHaveLength(1)
+    expect(result.filter((line) => line.kind === 'del')).toHaveLength(4998)
+  })
 })
 
 describe('summarizeDiff', () => {

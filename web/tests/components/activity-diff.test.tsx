@@ -44,7 +44,7 @@ describe('ActivityDiffViewer', () => {
     )
   })
 
-  it('renders unified mode on mobile viewports', () => {
+  it('shrinks the diff font on mobile viewports while staying unified', () => {
     window.innerWidth = 500
     window.dispatchEvent(new Event('resize'))
 
@@ -55,11 +55,32 @@ describe('ActivityDiffViewer', () => {
     )
 
     expect(screen.getByTestId('activity-diff-viewer')).toBeInTheDocument()
-    expect(container.querySelector('.split-diff-view')).not.toBeInTheDocument()
+    expect(container.querySelector('.unified-diff-table-wrapper')).toBeInTheDocument()
+    expect(container.querySelector('.diff-style-root')).toHaveStyle({ '--diff-font-size--': '9px' })
   })
 
   it('renders nothing when old and new text are both empty', () => {
     const { container } = render(<ActivityDiffViewer diff={{ path: 'src/empty.ts' }} />)
+
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('renders nothing when both sides are identical', () => {
+    const { container } = render(
+      <ActivityDiffViewer
+        diff={{ newText: 'same\nlines', oldText: 'same\nlines', path: 'a.ts' }}
+      />,
+    )
+
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('renders nothing when the sides differ only by the trailing newline', () => {
+    const { container } = render(
+      <ActivityDiffViewer
+        diff={{ newText: 'same\nlines\n', oldText: 'same\nlines', path: 'a.ts' }}
+      />,
+    )
 
     expect(container).toBeEmptyDOMElement()
   })
