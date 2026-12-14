@@ -411,6 +411,7 @@ public class SandboxExecutionService {
         }
         if (execution.getEnvironment() != null) {
             execution.getEnvironment().getId();
+            execution.getEnvironment().getType();
         }
         if (execution.getRepository() != null) {
             execution.getRepository().getUrl();
@@ -1092,7 +1093,7 @@ public class SandboxExecutionService {
         if (Boolean.TRUE.equals(flipped)) {
             // Publish only on a real transition so a repeated barrier delivery (consecutive
             // registration retries) runs the reconcile at most once per reconnection.
-            eventPublisher.publishEvent(new EnvironmentRegisteredEvent(environmentId, true));
+            eventPublisher.publishEvent(new EnvironmentRegisteredEvent(environmentId, true, false));
         }
     }
 
@@ -1103,6 +1104,11 @@ public class SandboxExecutionService {
         List<SandboxExecution> pendingExecutions = sandboxExecutionRepository.findByEnvironmentIdAndStatus(
                 event.environmentId(), SandboxExecutionStatus.RUNNING);
         if (!pendingExecutions.isEmpty()) {
+            boolean launchOnly = event.hasWorkspaceRepo()
+                    && Boolean.TRUE.equals(transactionTemplate.execute(status -> executionEnvironmentRepository
+                            .findById(event.environmentId())
+                            .map(env -> env.getType() == ExecutionEnvironmentType.SANDBOX)
+                            .orElse(false)));
             for (SandboxExecution exec : pendingExecutions) {
                 if (event.hasActiveAgent()) {
                     // The sidecar owns any chain still in flight; its stored completion replays
@@ -1112,7 +1118,7 @@ public class SandboxExecutionService {
                 }
                 // Schedule directly: a synchronization registered during the afterCommit
                 // traversal never runs.
-                dispatchExecutor.execute(() -> dispatchReconciledExecution(exec.getId()));
+                dispatchExecutor.execute(() -> dispatchReconciledExecution(exec.getId(), launchOnly));
             }
             return;
         }
@@ -1156,12 +1162,12 @@ public class SandboxExecutionService {
         markEnvironmentConnected(event.environmentId());
     }
 
-    private void dispatchReconciledExecution(UUID executionId) {
+    private void dispatchReconciledExecution(UUID executionId, boolean launchOnly) {
         if (!reconcileInFlight.add(executionId)) {
             return;
         }
         try {
-            runDispatch(executionId, false);
+            runDispatch(executionId, launchOnly);
         } finally {
             reconcileInFlight.remove(executionId);
         }

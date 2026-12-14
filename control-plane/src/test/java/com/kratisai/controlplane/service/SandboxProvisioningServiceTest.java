@@ -14,6 +14,7 @@ import com.kratisai.controlplane.api.wsdto.ApplySkillsStatus;
 import com.kratisai.controlplane.api.wsdto.EnvironmentConnectorResult;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
 import com.kratisai.controlplane.api.wsdto.ExecStatus;
+import com.kratisai.controlplane.api.wsdto.GitRegistrationStatus;
 import com.kratisai.controlplane.api.wsdto.LaunchStatus;
 import com.kratisai.controlplane.config.InstanceProperties;
 import com.kratisai.controlplane.config.LiteLLMProperties;
@@ -98,11 +99,15 @@ class SandboxProvisioningServiceTest {
     }
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         instanceProperties.setHarnessesDirectory(HarnessCatalogFixture.DIRECTORY.toString());
         sandboxProperties = new SandboxProperties();
         sandboxProperties.setWorkspace(tempDir.resolve("workspace").toString());
         litellmProperties.setBaseUrl("http://localhost:4000");
+        lenient()
+                .when(environmentRpcClient.request(
+                        eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.RegisterGitIdentity.class)))
+                .thenReturn(new EnvironmentConnectorResult.RegisterGitIdentity(GitRegistrationStatus.SUCCESS));
         service = new SandboxProvisioningService(
                 transactionManager,
                 sandboxOrchestratorService,
@@ -198,6 +203,7 @@ class SandboxProvisioningServiceTest {
         List<EnvironmentRpcPayload.ApplySkills> applies = capturedApplySkills();
         assertThat(applies).hasSize(1);
         assertThat(applies.getFirst().executionId()).isEqualTo(EXECUTION_ID.toString());
+        verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.RegisterGitIdentity.class));
     }
 
     @Test

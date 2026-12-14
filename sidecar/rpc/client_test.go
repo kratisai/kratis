@@ -2476,3 +2476,51 @@ func TestRegister_ReconnectBarrierOrdersReplaysBeforeReadySignal(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+func TestClient_Register_ReportsHasWorkspaceRepo(t *testing.T) {
+	var seen []bool
+	var mu sync.Mutex
+	srv := newTestServer(t, func(conn *websocket.Conn) {
+		defer func() { _ = conn.Close() }()
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req JsonRpcRequest
+			if err := json.Unmarshal(msg, &req); err != nil {
+				continue
+			}
+			if req.Method == "env.register" {
+				rawParams, _ := json.Marshal(req.Params)
+				var params RegisterParams
+				_ = json.Unmarshal(rawParams, &params)
+				mu.Lock()
+				seen = append(seen, params.HasWorkspaceRepo)
+				mu.Unlock()
+				raw, _ := json.Marshal(RegisterResult{Type: "env_register", Status: "registered", EnvironmentID: "env-1"})
+				_ = conn.WriteJSON(JsonRpcResponse{JsonRPC: "2.0", Result: raw, ID: req.ID})
+			}
+		}
+	})
+
+	c := connectClient(t, wsURL(srv), "tok")
+	defer c.Close()
+	go c.readLoop(make(chan error, 1))
+
+	if err := c.register(); err != nil {
+		t.Fatalf("register without .git failed: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(c.workspace, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	if err := c.register(); err != nil {
+		t.Fatalf("register with .git failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 || seen[0] || !seen[1] {
+		t.Fatalf("expected HasWorkspaceRepo=[false, true], got %v", seen)
+	}
+}

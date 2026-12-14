@@ -157,6 +157,7 @@ type RegisterParams struct {
 	IsReconnect        bool     `json:"isReconnect,omitempty"`
 	ActiveAcpSessionID string   `json:"activeAcpSessionId,omitempty"`
 	HasActiveAgent     bool     `json:"hasActiveAgent,omitempty"`
+	HasWorkspaceRepo   bool     `json:"hasWorkspaceRepo,omitempty"`
 	LastEventSequence  int64    `json:"lastEventSequence,omitempty"`
 	PendingHitlIDs     []string `json:"pendingHitlIds,omitempty"`
 	ProtocolVersion    int      `json:"protocolVersion,omitempty"`

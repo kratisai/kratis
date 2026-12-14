@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -1583,25 +1584,212 @@ func TestRequestPermission_ErrorResponse(t *testing.T) {
 	}
 }
 
-// TestRequestPermission_WriteError tests RequestPermission when the write fails.
+// TestRequestPermission_WriteError verifies that a disconnected write waits for
+// the permission timeout instead of cancelling immediately.
 func TestRequestPermission_WriteError(t *testing.T) {
 	c := NewClient("ws://localhost:12345", "tok", t.TempDir())
-	// wsConn is nil, so writeJSON will fail
+	defer c.Close()
+	c.Timeouts.PermissionTimeout = 50 * time.Millisecond
 
 	selectedOptionID, err := c.RequestPermission(acp.PermissionRequest{Command: "some-command"})
-	if err == nil {
-		t.Error("expected error when wsConn is nil")
+	if err == nil || !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("expected timeout error when wsConn stays nil, got: %v", err)
 	}
 	if selectedOptionID != "" {
-		t.Error("expected empty selectedOptionId on write error")
+		t.Error("expected empty selectedOptionId on timeout")
 	}
 
-	// Verify pending was cleaned up
 	c.mu.Lock()
 	pendingLen := len(c.pending)
+	pendingHitlLen := len(c.pendingHitl)
 	c.mu.Unlock()
-	if pendingLen != 0 {
-		t.Errorf("expected pending map to be empty after write error, got %d", pendingLen)
+	if pendingLen != 0 || pendingHitlLen != 0 {
+		t.Errorf("expected pending maps empty after timeout, got pending=%d pendingHitl=%d", pendingLen, pendingHitlLen)
+	}
+}
+
+func TestRequestPermission_ReconnectsAfterWriteError(t *testing.T) {
+	var hitlCount atomic.Int32
+	srv := newTestServer(t, func(conn *websocket.Conn) {
+		defer func() { _ = conn.Close() }()
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req JsonRpcRequest
+			if err := json.Unmarshal(msg, &req); err != nil {
+				continue
+			}
+			ackDiffSync(conn, req)
+			switch req.Method {
+			case "env.register":
+				raw, _ := json.Marshal(RegisterResult{Type: "env_register", Status: "registered", EnvironmentID: "env-1"})
+				_ = conn.WriteJSON(JsonRpcResponse{JsonRPC: "2.0", Result: raw, ID: req.ID})
+			case "env.hitl_activity":
+				hitlCount.Add(1)
+				raw, _ := json.Marshal(HitlActivityResult{Response: HitlApproved, OptionID: "once"})
+				_ = conn.WriteJSON(JsonRpcResponse{JsonRPC: "2.0", Result: raw, ID: req.ID})
+			}
+		}
+	})
+
+	c := NewClient(wsURL(srv), "tok", t.TempDir())
+	setTestClientTimeouts(c)
+	defer c.Close()
+
+	// Send RequestPermission while disconnected; it must wait for Start()'s
+	// registration and deliver the approval rather than cancelling immediately.
+	type permRes struct {
+		option string
+		err    error
+	}
+	done := make(chan permRes, 1)
+	go func() {
+		opt, err := c.RequestPermission(acp.PermissionRequest{ActionID: "act-reconnect", Command: "go test"})
+		done <- permRes{option: opt, err: err}
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Start(ctx)
+
+	select {
+	case res := <-done:
+		if res.err != nil {
+			t.Fatalf("expected approval after reconnect, got error: %v", res.err)
+		}
+		if res.option != "once" {
+			t.Fatalf("expected option 'once', got %q", res.option)
+		}
+		if hitlCount.Load() != 1 {
+			t.Fatalf("expected 1 env.hitl_activity send, got %d", hitlCount.Load())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RequestPermission to succeed after reconnect")
+	}
+}
+
+func TestRequestPermission_ResendsAfterNotRegisteredError(t *testing.T) {
+	var hitlCalls atomic.Int32
+	srv := newTestServer(t, func(conn *websocket.Conn) {
+		defer func() { _ = conn.Close() }()
+		registered := false
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req JsonRpcRequest
+			if err := json.Unmarshal(msg, &req); err != nil {
+				continue
+			}
+			ackDiffSync(conn, req)
+			switch req.Method {
+			case "env.register":
+				registered = true
+				raw, _ := json.Marshal(RegisterResult{Type: "env_register", Status: "registered", EnvironmentID: "env-1"})
+				_ = conn.WriteJSON(JsonRpcResponse{JsonRPC: "2.0", Result: raw, ID: req.ID})
+			case "env.hitl_activity":
+				n := hitlCalls.Add(1)
+				if n == 1 || !registered {
+					_ = conn.WriteJSON(JsonRpcResponse{
+						JsonRPC: "2.0",
+						Error:   &JsonRpcError{Code: -32001, Message: "Registration required"},
+						ID:      req.ID,
+					})
+					// Force reconnect cycle so Start() completes a fresh registration.
+					_ = conn.Close()
+					return
+				}
+				raw, _ := json.Marshal(HitlActivityResult{Response: HitlApproved, OptionID: "once"})
+				_ = conn.WriteJSON(JsonRpcResponse{JsonRPC: "2.0", Result: raw, ID: req.ID})
+			}
+		}
+	})
+
+	c := connectClient(t, wsURL(srv), "tok")
+	defer c.Close()
+	go c.readLoop(make(chan error, 1))
+
+	type permRes struct {
+		option string
+		err    error
+	}
+	done := make(chan permRes, 1)
+	go func() {
+		opt, err := c.RequestPermission(acp.PermissionRequest{ActionID: "act-reg-race", Command: "go test"})
+		done <- permRes{option: opt, err: err}
+	}()
+
+	// Wait for the first -32001 rejection before starting the reconnect loop.
+	deadline := time.Now().Add(2 * time.Second)
+	for hitlCalls.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Start(ctx)
+
+	select {
+	case res := <-done:
+		if res.err != nil {
+			t.Fatalf("expected approval after -32001 resend, got: %v", res.err)
+		}
+		if res.option != "once" {
+			t.Fatalf("expected option 'once', got %q", res.option)
+		}
+		if hitlCalls.Load() < 2 {
+			t.Fatalf("expected resend after -32001, got %d calls", hitlCalls.Load())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RequestPermission after -32001")
+	}
+}
+
+func TestRequestPermission_DuplicateHitlWaitsForDecision(t *testing.T) {
+	srv := newTestServer(t, func(conn *websocket.Conn) {
+		defer func() { _ = conn.Close() }()
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req JsonRpcRequest
+			if err := json.Unmarshal(msg, &req); err != nil {
+				continue
+			}
+			if req.Method == "env.hitl_activity" {
+				_ = conn.WriteJSON(JsonRpcResponse{
+					JsonRPC: "2.0",
+					Error:   &JsonRpcError{Code: -32004, Message: "Duplicate HITL request"},
+					ID:      req.ID,
+				})
+				time.Sleep(30 * time.Millisecond)
+				_ = conn.WriteJSON(JsonRpcRequest{
+					JsonRPC: "2.0",
+					Method:  "env.hitl_resolved",
+					Params: HitlResolvedParams{
+						ActionID: "act-dup",
+						Response: HitlApproved,
+						OptionID: "once",
+					},
+				})
+			}
+		}
+	})
+
+	c := connectClient(t, wsURL(srv), "tok")
+	defer c.Close()
+	go c.readLoop(make(chan error, 1))
+
+	opt, err := c.RequestPermission(acp.PermissionRequest{ActionID: "act-dup", Command: "go test"})
+	if err != nil {
+		t.Fatalf("expected -32004 to wait for env.hitl_resolved, got error: %v", err)
+	}
+	if opt != "once" {
+		t.Fatalf("expected option 'once', got %q", opt)
 	}
 }
 
@@ -1747,20 +1935,24 @@ func TestCreateElicitation_ErrorResponse(t *testing.T) {
 	}
 }
 
-// TestCreateElicitation_WriteError tests CreateElicitation when the write fails.
+// TestCreateElicitation_WriteError verifies that a disconnected elicitation
+// waits for the permission timeout instead of cancelling immediately.
 func TestCreateElicitation_WriteError(t *testing.T) {
 	c := NewClient("ws://localhost:12345", "tok", t.TempDir())
+	defer c.Close()
+	c.Timeouts.PermissionTimeout = 50 * time.Millisecond
 
 	_, err := c.CreateElicitation(acp.ElicitationRequest{ElicitationID: "el-1", Message: "q", Mode: "form"})
-	if err == nil {
-		t.Fatal("expected error when wsConn is nil")
+	if err == nil || !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("expected timeout error when wsConn stays nil, got: %v", err)
 	}
 
 	c.mu.Lock()
 	pendingLen := len(c.pending)
+	pendingHitlLen := len(c.pendingHitl)
 	c.mu.Unlock()
-	if pendingLen != 0 {
-		t.Errorf("expected pending map to be empty after write error, got %d", pendingLen)
+	if pendingLen != 0 || pendingHitlLen != 0 {
+		t.Errorf("expected pending maps empty after timeout, got pending=%d pendingHitl=%d", pendingLen, pendingHitlLen)
 	}
 }
 

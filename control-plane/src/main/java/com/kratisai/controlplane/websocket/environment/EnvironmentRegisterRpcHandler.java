@@ -147,7 +147,8 @@ public class EnvironmentRegisterRpcHandler
 
         // The connector is the authority on agent liveness, not a possibly stale prior mapping.
         if (!hasActiveAgent) {
-            eventPublisher.publishEvent(new EnvironmentRegisteredEvent(env.getId(), false));
+            eventPublisher.publishEvent(
+                    new EnvironmentRegisteredEvent(env.getId(), false, Boolean.TRUE.equals(params.hasWorkspaceRepo())));
         }
 
         // Routable only after the DB commit; HIGHEST_PRECEDENCE keeps it ahead of

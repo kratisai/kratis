@@ -267,6 +267,17 @@ func (c *Client) ExecuteCheckout(params CheckoutParams, _ interface{}) {
 		if branch == "" {
 			branch = "main"
 		}
+		headCmd := exec.Command("git", "rev-parse", "--verify", "-q", "HEAD")
+		headCmd.Dir = workspace
+		headCmd.Env = cmdEnv
+		headOut, headErr := headCmd.Output()
+		if headErr != nil {
+			log.Printf("git rev-parse HEAD skipped (%v) during checkout safety check", headErr)
+		} else if headCommit := strings.TrimSpace(string(headOut)); headCommit != "" &&
+			hasUnpushedCommits(workspace, branch, "", headCommit) {
+			c.sendCheckoutComplete("failed", "workspace has unpushed local commits, aborting checkout", "")
+			return
+		}
 		checkoutCmd := exec.Command("git", "checkout", branch) //nolint:gosec // G204: branch comes from the control-plane checkout request
 		checkoutCmd.Dir = workspace
 		checkoutCmd.Env = cmdEnv
@@ -774,6 +785,10 @@ func computeHasUnpushedChanges(workspace, baseBranch, baseCommit, headCommit str
 	if hasDirtyWorkspaceChanges(workspace) {
 		return true
 	}
+	return hasUnpushedCommits(workspace, baseBranch, baseCommit, headCommit)
+}
+
+func hasUnpushedCommits(workspace, baseBranch, baseCommit, headCommit string) bool {
 	if headCommit == "" {
 		return false
 	}
