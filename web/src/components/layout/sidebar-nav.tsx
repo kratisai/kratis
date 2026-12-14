@@ -61,7 +61,7 @@ const STATUS_STYLES: Record<TopicStatus, string> = {
   'MR pushed': 'text-emerald-400',
   Planning: 'text-purple-400',
   'Ready to publish': 'text-amber-400',
-  working: 'text-white font-semibold',
+  working: 'text-zinc-800 font-semibold dark:text-white',
 }
 
 interface TopicStatusLabelProps {
