@@ -255,7 +255,7 @@ describe('SidebarNav', () => {
 
   it('renders topic status labels with their color classes', () => {
     renderWithProviders(<SidebarNav />)
-    expect(screen.getByText('working')).toHaveClass('text-white', 'font-semibold')
+    expect(screen.getByText('working')).toHaveClass('text-zinc-800', 'font-semibold')
     expect(screen.getByText('Idle')).toHaveClass('text-yellow-400')
     expect(screen.getByText('MR merged')).toHaveClass('text-blue-400')
     expect(screen.getByText('MR pushed')).toHaveClass('text-emerald-400')
