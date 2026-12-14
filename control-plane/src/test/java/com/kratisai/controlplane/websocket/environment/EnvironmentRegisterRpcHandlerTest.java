@@ -123,8 +123,8 @@ class EnvironmentRegisterRpcHandlerTest {
     private void register(boolean reconnect, String connectorVersion) {
         ensureLogAppenderAttached();
         when(executionEnvironmentRepository.findByAuthToken(authToken)).thenReturn(Optional.of(createEnvironment()));
-        EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, reconnect, null, false, 0L, null, 1, connectorVersion);
+        EnvironmentRpcPayload.Register params = new EnvironmentRpcPayload.Register(
+                authToken, reconnect, null, false, null, 0L, null, 1, connectorVersion);
         handler.handle("ws-session-1", 1, params).blockLast();
     }
 
@@ -178,7 +178,7 @@ class EnvironmentRegisterRpcHandlerTest {
         when(executionEnvironmentRepository.findByAuthToken(authToken)).thenReturn(Optional.of(env));
 
         EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, false, null, false, 0L, null, 1, "0.1.0");
+                new EnvironmentRpcPayload.Register(authToken, false, null, false, null, 0L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
 
@@ -205,7 +205,7 @@ class EnvironmentRegisterRpcHandlerTest {
         when(executionEnvironmentRepository.findByAuthToken(authToken)).thenReturn(Optional.of(env));
 
         EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, false, null, false, 0L, null, 1, "0.1.0");
+                new EnvironmentRpcPayload.Register(authToken, false, null, false, null, 0L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
 
@@ -235,7 +235,7 @@ class EnvironmentRegisterRpcHandlerTest {
                 .thenReturn("ws-session-1");
 
         EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, false, null, false, 0L, null, 1, "0.1.0");
+                new EnvironmentRpcPayload.Register(authToken, false, null, false, null, 0L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
 
@@ -261,7 +261,7 @@ class EnvironmentRegisterRpcHandlerTest {
                 .thenReturn("ws-session-1");
 
         EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, false, "acp-session", true, 0L, null, 1, "0.1.0");
+                new EnvironmentRpcPayload.Register(authToken, false, "acp-session", true, null, 0L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
 
@@ -286,7 +286,7 @@ class EnvironmentRegisterRpcHandlerTest {
                 .thenReturn(null);
 
         EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, false, null, false, 0L, null, 1, "0.1.0");
+                new EnvironmentRpcPayload.Register(authToken, false, null, false, null, 0L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
 
@@ -306,7 +306,7 @@ class EnvironmentRegisterRpcHandlerTest {
         when(executionEnvironmentRepository.findByAuthToken(authToken)).thenReturn(Optional.of(env));
 
         EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, false, null, false, 0L, null, 1, "0.1.0");
+                new EnvironmentRpcPayload.Register(authToken, false, null, false, null, 0L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
 
@@ -330,8 +330,8 @@ class EnvironmentRegisterRpcHandlerTest {
         when(sessionRegistry.replaceSessionForEnvironment(any(String.class), eq(envId)))
                 .thenReturn(oldSessionId);
 
-        EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, true, "acp-session-123", true, 42L, null, 1, "0.1.0");
+        EnvironmentRpcPayload.Register params = new EnvironmentRpcPayload.Register(
+                authToken, true, "acp-session-123", true, null, 42L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
 
@@ -365,8 +365,8 @@ class EnvironmentRegisterRpcHandlerTest {
         when(sessionRegistry.replaceSessionForEnvironment(any(String.class), eq(envId)))
                 .thenReturn("ws-old");
 
-        EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, true, "acp-session-123", true, 42L, null, 1, "0.1.0");
+        EnvironmentRpcPayload.Register params = new EnvironmentRpcPayload.Register(
+                authToken, true, "acp-session-123", true, null, 42L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
 
@@ -393,8 +393,8 @@ class EnvironmentRegisterRpcHandlerTest {
         when(sessionRegistry.replaceSessionForEnvironment(any(String.class), eq(envId)))
                 .thenReturn("ws-old");
 
-        EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, true, "acp-session-123", true, 42L, null, 1, "0.1.0");
+        EnvironmentRpcPayload.Register params = new EnvironmentRpcPayload.Register(
+                authToken, true, "acp-session-123", true, null, 42L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
 
@@ -427,7 +427,7 @@ class EnvironmentRegisterRpcHandlerTest {
                 .thenReturn("ws-old");
 
         EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, true, null, false, 0L, null, 1, "0.1.0");
+                new EnvironmentRpcPayload.Register(authToken, true, null, false, null, 0L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
         handler.handle("ws-new", request, params).blockLast();
@@ -448,7 +448,7 @@ class EnvironmentRegisterRpcHandlerTest {
                 .thenReturn("ws-old");
 
         EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, true, "acp-session", true, 0L, null, 1, "0.1.0");
+                new EnvironmentRpcPayload.Register(authToken, true, "acp-session", true, null, 0L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
         handler.handle("ws-new", request, params).blockLast();
@@ -464,7 +464,7 @@ class EnvironmentRegisterRpcHandlerTest {
                 .thenReturn("ws-old");
 
         EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, true, null, false, 0L, null, 1, "0.1.0");
+                new EnvironmentRpcPayload.Register(authToken, true, null, false, null, 0L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
 
@@ -482,8 +482,8 @@ class EnvironmentRegisterRpcHandlerTest {
         when(activityRepository.findByEnvironmentIdAndStatus(envId, ActivityStatus.PENDING))
                 .thenReturn(List.of(live, stale));
 
-        EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, true, null, false, 0L, List.of("perm-1"), 1, "0.1.0");
+        EnvironmentRpcPayload.Register params = new EnvironmentRpcPayload.Register(
+                authToken, true, null, false, null, 0L, List.of("perm-1"), 1, "0.1.0");
         handler.handle("ws-new", 1, params).blockLast();
 
         verify(activityPersistenceService, never()).cancelActivity(eq(live), any(), any());
@@ -521,8 +521,8 @@ class EnvironmentRegisterRpcHandlerTest {
         ActivityDetail detail = ActivityDetail.empty().withHitl(hitl);
         when(activityPersistenceService.detailOf(resolved)).thenReturn(detail);
 
-        EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, true, null, false, 0L, List.of("perm-2"), 1, "0.1.0");
+        EnvironmentRpcPayload.Register params = new EnvironmentRpcPayload.Register(
+                authToken, true, null, false, null, 0L, List.of("perm-2"), 1, "0.1.0");
         handler.handle("ws-new", 1, params).blockLast();
 
         ArgumentCaptor<SandboxExecutionHitlResolvedEvent> captor =
@@ -543,7 +543,7 @@ class EnvironmentRegisterRpcHandlerTest {
         when(executionEnvironmentRepository.findByAuthToken("invalid-token")).thenReturn(Optional.empty());
 
         EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register("invalid-token", false, null, false, 0L, null, 1, "0.1.0");
+                new EnvironmentRpcPayload.Register("invalid-token", false, null, false, null, 0L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
 
@@ -567,7 +567,7 @@ class EnvironmentRegisterRpcHandlerTest {
         "NP_NULL_PARAM_DEREF_ALL_TARGETS_DANGEROUS"
     })
     private void registerWithMissingToken() {
-        new EnvironmentRpcPayload.Register(null, false, null, false, 0L, null, 1, "0.1.0");
+        new EnvironmentRpcPayload.Register(null, false, null, false, null, 0L, null, 1, "0.1.0");
     }
 
     @Test
@@ -594,7 +594,7 @@ class EnvironmentRegisterRpcHandlerTest {
                 .thenReturn("ws-old");
 
         EnvironmentRpcPayload.Register params =
-                new EnvironmentRpcPayload.Register(authToken, true, null, false, 0L, null, 1, "0.1.0");
+                new EnvironmentRpcPayload.Register(authToken, true, null, false, null, 0L, null, 1, "0.1.0");
         JsonRpcInboundRequest request =
                 new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
 
@@ -605,5 +605,21 @@ class EnvironmentRegisterRpcHandlerTest {
         TeamEntityChangedEvent event = captor.getValue();
         assertThat(event.teamId()).isEqualTo(teamId);
         assertThat(event.type()).isEqualTo(TeamEntityType.ENVIRONMENTS);
+    }
+
+    @Test
+    void handle_withWorkspaceRepoFlag_forwardsFlagIntoEnvironmentRegisteredEvent() {
+        ExecutionEnvironment env = createEnvironment();
+        env.setType(ExecutionEnvironmentType.SANDBOX);
+        when(executionEnvironmentRepository.findByAuthToken(authToken)).thenReturn(Optional.of(env));
+
+        EnvironmentRpcPayload.Register params =
+                new EnvironmentRpcPayload.Register(authToken, false, null, false, Boolean.TRUE, 0L, null, 1, "0.1.0");
+        JsonRpcInboundRequest request =
+                new JsonRpcInboundRequest(EnvironmentRpcPayload.Register.METHOD, objectMapper.valueToTree(params), 1);
+
+        handler.handle("ws-new", request, params).blockLast();
+
+        verify(eventPublisher).publishEvent(new EnvironmentRegisteredEvent(envId, false, true));
     }
 }

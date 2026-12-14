@@ -102,6 +102,7 @@ public class SandboxProvisioningService {
     }
 
     public void launchAgent(SandboxExecution execution) throws Exception {
+        registerGitCredentials(execution);
         if (execution.getNewRepoName() != null) {
             prepareNewRepository(execution);
         }
@@ -236,8 +237,6 @@ public class SandboxProvisioningService {
     }
 
     private void prepareNewRepository(SandboxExecution execution) throws Exception {
-        registerGitCredentials(execution);
-
         String initCommand =
                 "if [ ! -d .git ]; then if [ -n \"$(ls -A | grep -v '^\\.kratis$')\" ]; then echo \"Workspace is not empty\" >&2; exit 1; fi; git init -b main && git commit --allow-empty -m \"Initial commit\"; fi";
         EnvironmentConnectorResult.Exec result = environmentRpcClient.request(

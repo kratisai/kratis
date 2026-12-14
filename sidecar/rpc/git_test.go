@@ -394,6 +394,157 @@ func TestExecuteCheckout_ExistingGitRepo_Success(t *testing.T) {
 	c.Close()
 }
 
+func TestExecuteCheckout_ExistingGitRepo_PreservesUnpushedCommits(t *testing.T) {
+	srcDir, err := os.MkdirTemp("", "kratis-git-src-*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(srcDir) }()
+
+	if err := exec.Command("git", "init", "-b", "main", srcDir).Run(); err != nil {
+		t.Fatalf("failed to init git: %v", err)
+	}
+	_ = exec.Command("git", "-C", srcDir, "config", "user.name", "Test User").Run()
+	_ = exec.Command("git", "-C", srcDir, "config", "user.email", "test@example.com").Run()
+	if err := os.WriteFile(filepath.Join(srcDir, "hello.txt"), []byte("hello"), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+	_ = exec.Command("git", "-C", srcDir, "add", ".").Run()
+	_ = exec.Command("git", "-C", srcDir, "commit", "-m", "initial commit").Run()
+
+	destDir, err := os.MkdirTemp("", "kratis-git-dest-*")
+	if err != nil {
+		t.Fatalf("failed to create temp dest dir: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(destDir) }()
+
+	if err := exec.Command("git", "clone", "file://"+srcDir, destDir).Run(); err != nil {
+		t.Fatalf("failed to clone git: %v", err)
+	}
+	_ = exec.Command("git", "-C", destDir, "config", "user.name", "Agent").Run()
+	_ = exec.Command("git", "-C", destDir, "config", "user.email", "agent@example.com").Run()
+	if err := os.WriteFile(filepath.Join(destDir, "work.txt"), []byte("local work"), 0644); err != nil {
+		t.Fatalf("failed to write local work: %v", err)
+	}
+	_ = exec.Command("git", "-C", destDir, "add", "work.txt").Run()
+	_ = exec.Command("git", "-C", destDir, "commit", "-m", "local unpushed commit").Run()
+	localSHA := gitOutput(t, destDir, "rev-parse", "HEAD")
+
+	var gotComplete atomic.Bool
+	var completeParams CheckoutCompleteParams
+	srv := newTestServer(t, func(conn *websocket.Conn) {
+		defer func() { _ = conn.Close() }()
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req JsonRpcRequest
+			if json.Unmarshal(msg, &req) != nil {
+				continue
+			}
+			if req.Method == "env.checkout_complete" {
+				var p CheckoutCompleteParams
+				rawBytes, _ := json.Marshal(req.Params)
+				_ = json.Unmarshal(rawBytes, &p)
+				completeParams = p
+				gotComplete.Store(true)
+			}
+		}
+	})
+
+	c := NewClient(wsURL(srv), "tok", destDir)
+	c.wsConn = connectClient(t, wsURL(srv), "tok").wsConn
+	defer c.Close()
+
+	c.ExecuteCheckout(CheckoutParams{URL: "file://" + srcDir, Branch: "main"}, nil)
+	time.Sleep(300 * time.Millisecond)
+
+	if !gotComplete.Load() {
+		t.Fatal("env.checkout_complete was never sent")
+	}
+	if completeParams.Status != CheckoutFailed {
+		t.Errorf("expected checkout to abort when unpushed commits exist, got status=%s", completeParams.Status)
+	}
+	if gotSHA := gitOutput(t, destDir, "rev-parse", "HEAD"); gotSHA != localSHA {
+		t.Errorf("unpushed local commit was overwritten: HEAD=%s want=%s", gotSHA, localSHA)
+	}
+}
+
+func TestExecuteCheckout_ExistingGitRepo_AllowsSquashMergedBranchSwitch(t *testing.T) {
+	bareDir := t.TempDir()
+	runGitCmd(t, bareDir, "init", "--bare", "-b", "main")
+
+	seed := t.TempDir()
+	runGitCmd(t, seed, "clone", bareDir, ".")
+	runGitCmd(t, seed, "config", "user.name", "Maintainer")
+	runGitCmd(t, seed, "config", "user.email", "m@example.com")
+	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, seed, "add", "base.txt")
+	runGitCmd(t, seed, "commit", "-m", "base")
+	runGitCmd(t, seed, "push", "origin", "main")
+
+	destDir := t.TempDir()
+	runGitCmd(t, destDir, "clone", "--branch", "main", bareDir, ".")
+	runGitCmd(t, destDir, "config", "user.name", "Agent")
+	runGitCmd(t, destDir, "config", "user.email", "a@example.com")
+	runGitCmd(t, destDir, "checkout", "-b", "feat")
+	if err := os.WriteFile(filepath.Join(destDir, "feat.txt"), []byte("feature\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, destDir, "add", "feat.txt")
+	runGitCmd(t, destDir, "commit", "-m", "feature commit")
+
+	// Simulate squash-merge onto origin/main with origin/feat never present or pruned.
+	if err := os.WriteFile(filepath.Join(seed, "feat.txt"), []byte("feature\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, seed, "add", "feat.txt")
+	runGitCmd(t, seed, "commit", "-m", "feat (#1)")
+	runGitCmd(t, seed, "push", "origin", "main")
+	mainSHA := gitOutput(t, seed, "rev-parse", "HEAD")
+
+	var gotComplete atomic.Bool
+	var completeParams CheckoutCompleteParams
+	srv := newTestServer(t, func(conn *websocket.Conn) {
+		defer func() { _ = conn.Close() }()
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req JsonRpcRequest
+			if json.Unmarshal(msg, &req) != nil {
+				continue
+			}
+			if req.Method == "env.checkout_complete" {
+				rawBytes, _ := json.Marshal(req.Params)
+				_ = json.Unmarshal(rawBytes, &completeParams)
+				gotComplete.Store(true)
+			}
+		}
+	})
+
+	c := NewClient(wsURL(srv), "tok", destDir)
+	c.wsConn = connectClient(t, wsURL(srv), "tok").wsConn
+	defer c.Close()
+
+	c.ExecuteCheckout(CheckoutParams{URL: bareDir, Branch: "main"}, nil)
+	time.Sleep(300 * time.Millisecond)
+
+	if !gotComplete.Load() {
+		t.Fatal("env.checkout_complete was never sent")
+	}
+	if completeParams.Status != CheckoutSuccess {
+		t.Fatalf("expected squash-merged checkout to succeed, got %s: %s", completeParams.Status, completeParams.Error)
+	}
+	if gotSHA := gitOutput(t, destDir, "rev-parse", "HEAD"); gotSHA != mainSHA {
+		t.Errorf("expected HEAD=%s, got %s", mainSHA, gotSHA)
+	}
+}
+
 func TestGitUtilities(t *testing.T) {
 	tests := []struct {
 		urlA     string

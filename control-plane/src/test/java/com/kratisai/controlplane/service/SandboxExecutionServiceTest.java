@@ -864,7 +864,8 @@ class SandboxExecutionServiceTest {
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.RegisterGitAuth.class)))
                 .thenReturn(new EnvironmentConnectorResult.RegisterGitAuth(GitRegistrationStatus.SUCCESS));
 
-        sandboxExecutionService.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false));
+        sandboxExecutionService.handleEnvironmentRegistered(
+                new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, false));
 
         verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.RegisterGitIdentity.class));
         verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.RegisterGitAuth.class));
@@ -878,7 +879,8 @@ class SandboxExecutionServiceTest {
         when(sandboxExecutionRepository.findFirstByEnvironmentIdOrderByStartedAtDesc(ENVIRONMENT_ID))
                 .thenReturn(Optional.empty());
 
-        sandboxExecutionService.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false));
+        sandboxExecutionService.handleEnvironmentRegistered(
+                new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, false));
 
         verify(environmentRpcClient, never()).request(any(), any(EnvironmentRpcPayload.RegisterGitIdentity.class));
     }
@@ -894,7 +896,7 @@ class SandboxExecutionServiceTest {
                 .thenThrow(new EnvironmentRpcClient.EnvironmentRpcException(-32000, "environment offline"));
 
         assertThatCode(() -> sandboxExecutionService.handleEnvironmentRegistered(
-                        new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false)))
+                        new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, false)))
                 .doesNotThrowAnyException();
     }
 
@@ -907,10 +909,54 @@ class SandboxExecutionServiceTest {
         List<Runnable> submitted = new ArrayList<>();
         SandboxExecutionService service = newSandboxExecutionService(submitted::add);
 
-        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false));
+        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, false));
 
         assertThat(submitted).hasSize(1);
         verify(sandboxExecutionRepository, never()).findFirstByEnvironmentIdOrderByStartedAtDesc(any());
+    }
+
+    @Test
+    void handleEnvironmentRegistered_withRunningExecutionAndWorkspaceRepoOnSandbox_skipsCheckout() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        Repository repository = new Repository();
+        repository.setId(UUID.randomUUID());
+        repository.setUrl("https://github.com/kratisai/kratis-ai.git");
+        execution.setRepository(repository);
+        execution.getEnvironment().setType(ExecutionEnvironmentType.SANDBOX);
+        execution.getEnvironment().setTeam(execution.getChat().getTeam());
+        when(sandboxExecutionRepository.findByEnvironmentIdAndStatus(ENVIRONMENT_ID, SandboxExecutionStatus.RUNNING))
+                .thenReturn(List.of(execution));
+        when(executionEnvironmentRepository.findById(ENVIRONMENT_ID))
+                .thenReturn(Optional.of(execution.getEnvironment()));
+        when(sandboxExecutionRepository.findById(EXECUTION_ID)).thenReturn(Optional.of(execution));
+        SandboxProvisioningService provisioning = spy(sandboxProvisioningService);
+        doNothing().when(provisioning).launchAgent(any());
+        SandboxExecutionService service = newSandboxExecutionService(Runnable::run, provisioning);
+
+        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, true));
+
+        verify(provisioning, never()).dispatchCheckout(any());
+        verify(provisioning).launchAgent(execution);
+    }
+
+    @Test
+    void dispatchExecution_onReusedSandbox_dispatchesCheckout() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        Repository repository = new Repository();
+        repository.setId(UUID.randomUUID());
+        repository.setUrl("https://github.com/kratisai/kratis-ai.git");
+        execution.setRepository(repository);
+        execution.getEnvironment().setType(ExecutionEnvironmentType.SANDBOX);
+        execution.getEnvironment().setTeam(execution.getChat().getTeam());
+        when(sandboxExecutionRepository.findById(EXECUTION_ID)).thenReturn(Optional.of(execution));
+        SandboxProvisioningService provisioning = spy(sandboxProvisioningService);
+        doNothing().when(provisioning).dispatchCheckout(any());
+        SandboxExecutionService service = newSandboxExecutionService(Runnable::run, provisioning);
+
+        service.dispatchExecution(execution, webSocketSession);
+
+        verify(provisioning).dispatchCheckout(execution);
+        verify(provisioning, never()).launchAgent(any());
     }
 
     @Test
@@ -919,7 +965,7 @@ class SandboxExecutionServiceTest {
         when(sandboxExecutionRepository.findByEnvironmentIdAndStatus(ENVIRONMENT_ID, SandboxExecutionStatus.RUNNING))
                 .thenReturn(List.of(execution));
 
-        sandboxExecutionService.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, true));
+        sandboxExecutionService.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, true, true));
 
         // The stored completion replays before the barrier and settles the chain; a
         // re-dispatch would queue a duplicate chain on the sidecar.
@@ -937,7 +983,7 @@ class SandboxExecutionServiceTest {
                 .thenReturn(Optional.of(execution));
         when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
 
-        sandboxExecutionService.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, true));
+        sandboxExecutionService.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, true, true));
 
         // A live agent must not be torn down for an idle execution: relaunching spawns a
         // fresh agent over the healthy one.
@@ -964,7 +1010,7 @@ class SandboxExecutionServiceTest {
         assertThat(events.getAllValues())
                 .containsExactly(
                         new TeamEntityChangedEvent(env.getTeam().getId(), TeamEntityType.ENVIRONMENTS),
-                        new EnvironmentRegisteredEvent(ENVIRONMENT_ID, true));
+                        new EnvironmentRegisteredEvent(ENVIRONMENT_ID, true, false));
     }
 
     @Test
@@ -1106,7 +1152,7 @@ class SandboxExecutionServiceTest {
         List<Runnable> submitted = new ArrayList<>();
         SandboxExecutionService service = newSandboxExecutionService(submitted::add);
 
-        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false));
+        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, false));
 
         assertThat(submitted).hasSize(1);
         verify(environmentRpcClient, never())
@@ -1124,7 +1170,7 @@ class SandboxExecutionServiceTest {
 
         List<Runnable> submitted = new ArrayList<>();
         SandboxExecutionService service = newSandboxExecutionService(submitted::add);
-        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false));
+        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, false));
         assertThat(submitted).hasSize(1);
 
         submitted.getFirst().run();
@@ -1148,7 +1194,7 @@ class SandboxExecutionServiceTest {
         doThrow(new IllegalStateException("launch failed")).when(provisioning).launchAgent(any());
         SandboxExecutionService service = newSandboxExecutionService(Runnable::run, provisioning);
 
-        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false));
+        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, false));
 
         verify(provisioning).launchAgent(any());
         assertThat(execution.getEnvironment().getStatus()).isEqualTo(EnvironmentStatus.PENDING_CONNECT);
@@ -1175,7 +1221,7 @@ class SandboxExecutionServiceTest {
         doNothing().when(provisioning).launchAgent(any());
         SandboxExecutionService service = newSandboxExecutionService(Runnable::run, provisioning);
 
-        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false));
+        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, false));
 
         verify(provisioning).launchAgent(any());
         assertThat(execution.getPendingSystemSteerPrompt()).isNull();
@@ -1194,7 +1240,7 @@ class SandboxExecutionServiceTest {
         List<Runnable> submitted = new ArrayList<>();
         SandboxExecutionService service = newSandboxExecutionService(submitted::add);
 
-        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false));
+        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, false));
 
         assertThat(submitted).isEmpty();
         verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.RegisterGitIdentity.class));
@@ -1227,13 +1273,13 @@ class SandboxExecutionServiceTest {
         SandboxExecutionService service = newSandboxExecutionService(Runnable::run, provisioning);
 
         Thread first = Thread.ofVirtual()
-                .start(() ->
-                        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false)));
+                .start(() -> service.handleEnvironmentRegistered(
+                        new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, false)));
         assertThat(enteredLaunch.await(5, TimeUnit.SECONDS)).isTrue();
         try {
             // While round 1 is still inside launchAgent (DB still PENDING_CONNECT), round 2 must
             // be rejected by reconcileInFlight rather than racing a second launch.
-            service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false));
+            service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, false));
         } finally {
             releaseLaunch.countDown();
         }
@@ -1256,7 +1302,7 @@ class SandboxExecutionServiceTest {
         SandboxExecutionService service = newSandboxExecutionService(Runnable::run, provisioning);
         execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
 
-        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false));
+        service.handleEnvironmentRegistered(new EnvironmentRegisteredEvent(ENVIRONMENT_ID, false, false));
 
         // Between the register event and this worker the environment was parked: a launch
         // here would fight the suspend path.

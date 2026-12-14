@@ -131,6 +131,7 @@ type Client struct {
 	// pendingHitl holds channels waiting for an asynchronous env.hitl_resolved,
 	// keyed by actionId so the notification can be matched without a request id.
 	pendingHitl map[string]chan HitlActivityResult
+	regNotify   chan struct{}
 
 	// Pending prompt completion (for reconnection recovery)
 	pendingPromptComplete *AcpPromptCompleteParams
@@ -187,6 +188,7 @@ func NewClient(serverURL, token, workspace string) *Client {
 		executor:           runner.NewExecutor(),
 		pending:            make(map[interface{}]chan *JsonRpcResponse),
 		pendingHitl:        make(map[string]chan HitlActivityResult),
+		regNotify:          make(chan struct{}),
 		nextID:             1,
 		requestTimeout:     10 * time.Second,
 		terminalManager:    acp.NewTerminalManager(workspace),
@@ -425,6 +427,13 @@ func (c *Client) Start(ctx context.Context) {
 			}
 
 			log.Printf("Successfully registered environment with control plane.")
+
+			c.mu.Lock()
+			if c.regNotify != nil {
+				close(c.regNotify)
+			}
+			c.regNotify = make(chan struct{})
+			c.mu.Unlock()
 
 			c.reportDisconnect()
 
@@ -953,6 +962,13 @@ func (c *Client) sendNotification(method string, params interface{}) error {
 }
 
 func (c *Client) register() error {
+	hasWorkspaceRepo := false
+	if c.workspace != "" {
+		if _, statErr := os.Stat(filepath.Join(c.workspace, ".git")); statErr == nil {
+			hasWorkspaceRepo = true
+		}
+	}
+
 	c.mu.Lock()
 	isReconnect := c.isReconnected
 	c.isReconnected = true
@@ -965,6 +981,7 @@ func (c *Client) register() error {
 	params := RegisterParams{
 		Token:             c.token,
 		IsReconnect:       isReconnect,
+		HasWorkspaceRepo:  hasWorkspaceRepo,
 		LastEventSequence: c.lastEventSequence,
 		PendingHitlIDs:    pendingHitlIDs,
 		ProtocolVersion:   1,
@@ -1517,18 +1534,17 @@ func (c *Client) requestHitl(req HitlActivityParams) (HitlActivityResult, error)
 // requestHitlWithTimeout waits for an existing HITL question resolution using the supplied deadline.
 func (c *Client) requestHitlWithTimeout(req HitlActivityParams, timeout time.Duration) (HitlActivityResult, error) {
 	c.mu.Lock()
-	id := c.nextID
-	c.nextID++
-	rpcCh := make(chan *JsonRpcResponse, 2)
 	actionCh := make(chan HitlActivityResult, 2)
 	permCtx := c.permCtx
-	c.pending[id] = rpcCh
 	c.pendingHitl[req.ActionID] = actionCh
 	c.mu.Unlock()
 
+	var currentID interface{}
 	cleanup := func() {
 		c.mu.Lock()
-		delete(c.pending, id)
+		if currentID != nil {
+			delete(c.pending, currentID)
+		}
 		if current, ok := c.pendingHitl[req.ActionID]; ok && current == actionCh {
 			delete(c.pendingHitl, req.ActionID)
 		}
@@ -1543,59 +1559,113 @@ func (c *Client) requestHitlWithTimeout(req HitlActivityParams, timeout time.Dur
 		}
 	}
 
-	reqMsg := JsonRpcRequest{
-		JsonRPC: "2.0",
-		Method:  "env.hitl_activity",
-		Params:  req,
-		ID:      id,
-	}
-
-	hitlDebug("[HITL] requestHitl: sending env.hitl_activity to control plane, id=%d, kind=%q, actionId=%q", id, req.Kind, req.ActionID)
-	if err := c.writeJSON(reqMsg); err != nil {
-		hitlDebug("[HITL] requestHitl: failed to send request to control plane: %v", err)
-		cleanup()
-		return HitlActivityResult{}, err
-	}
-
-	hitlDebug("[HITL] requestHitl: request sent, waiting for decision (id=%d)", id)
-
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+
 	for {
-		select {
-		case res := <-actionCh:
-			cleanup()
-			hitlDebug("[HITL] requestHitl: decision received (id=%d, response=%q)", id, res.Response)
-			return res, nil
-		case resp := <-rpcCh:
-			if resp.Error != nil {
-				// A reconnect tears down the RPC waiter. Keep the action channel open so the
-				// re-registration replay can still deliver the decision.
-				if resp.Error.Code == -32000 && strings.Contains(strings.ToLower(resp.Error.Message), "connection") {
-					hitlDebug("[HITL] requestHitl: connection dropped (id=%d); waiting for reconnect replay", id)
-					continue
+		c.mu.Lock()
+		id := c.nextID
+		c.nextID++
+		rpcCh := make(chan *JsonRpcResponse, 2)
+		if currentID != nil {
+			delete(c.pending, currentID)
+		}
+		currentID = id
+		c.pending[id] = rpcCh
+		regCh := c.regNotify
+		c.mu.Unlock()
+
+		reqMsg := JsonRpcRequest{
+			JsonRPC: "2.0",
+			Method:  "env.hitl_activity",
+			Params:  req,
+			ID:      id,
+		}
+
+		hitlDebug("[HITL] requestHitl: sending env.hitl_activity to control plane, id=%d, kind=%q, actionId=%q", id, req.Kind, req.ActionID)
+		if err := c.writeJSON(reqMsg); err != nil {
+			hitlDebug("[HITL] requestHitl: failed to send (id=%d, err=%v); waiting for reconnect", id, err)
+			c.mu.Lock()
+			delete(c.pending, id)
+			currentID = nil
+			c.mu.Unlock()
+			select {
+			case res := <-actionCh:
+				cleanup()
+				hitlDebug("[HITL] requestHitl: decision received (id=%d, response=%q)", id, res.Response)
+				return res, nil
+			case <-regCh:
+				continue
+			case <-permCtx.Done():
+				hitlDebug("[HITL] requestHitl: CANCELLED (id=%d)", id)
+				cleanup()
+				return HitlActivityResult{}, fmt.Errorf("hitl request cancelled")
+			case <-timer.C:
+				hitlDebug("[HITL] requestHitl: TIMEOUT waiting for HITL response (id=%d)", id)
+				cleanup()
+				return HitlActivityResult{}, fmt.Errorf("timeout waiting for hitl response")
+			}
+		}
+
+		hitlDebug("[HITL] requestHitl: request sent, waiting for decision (id=%d)", id)
+
+		sentLoop := true
+		for sentLoop {
+			select {
+			case res := <-actionCh:
+				cleanup()
+				hitlDebug("[HITL] requestHitl: decision received (id=%d, response=%q)", id, res.Response)
+				return res, nil
+			case resp := <-rpcCh:
+				if resp.Error != nil {
+					// A reconnect tears down the RPC waiter; a resend after an ambiguous write
+					// can also hit -32004 (already persisted). Either way, keep the action
+					// channel open so the pending decision still lands.
+					if (resp.Error.Code == -32000 && strings.Contains(strings.ToLower(resp.Error.Message), "connection")) ||
+						resp.Error.Code == -32004 {
+						hitlDebug("[HITL] requestHitl: waiting for decision on actionId=%q (id=%d, code=%d)", req.ActionID, id, resp.Error.Code)
+						continue
+					}
+					// Socket dialed before env.register finished: wait for register and resend.
+					if resp.Error.Code == -32001 && strings.Contains(strings.ToLower(resp.Error.Message), "registration") {
+						hitlDebug("[HITL] requestHitl: sent before registration (id=%d); waiting to resend", id)
+						sentLoop = false
+						select {
+						case res := <-actionCh:
+							cleanup()
+							return res, nil
+						case <-regCh:
+						case <-permCtx.Done():
+							cleanup()
+							return HitlActivityResult{}, fmt.Errorf("hitl request cancelled")
+						case <-timer.C:
+							cleanup()
+							return HitlActivityResult{}, fmt.Errorf("timeout waiting for hitl response")
+						}
+						continue
+					}
+					hitlDebug("[HITL] requestHitl: response contains error [%d]: %s", resp.Error.Code, resp.Error.Message)
+					cleanup()
+					return HitlActivityResult{}, fmt.Errorf("hitl request error [%d]: %s", resp.Error.Code, resp.Error.Message)
 				}
-				hitlDebug("[HITL] requestHitl: response contains error [%d]: %s", resp.Error.Code, resp.Error.Message)
+				var res HitlActivityResult
+				if err := json.Unmarshal(resp.Result, &res); err != nil {
+					hitlDebug("[HITL] requestHitl: failed to parse result: %v, raw=%s", err, string(resp.Result))
+					cleanup()
+					return HitlActivityResult{}, fmt.Errorf("failed to parse hitl result: %w", err)
+				}
 				cleanup()
-				return HitlActivityResult{}, fmt.Errorf("hitl request error [%d]: %s", resp.Error.Code, resp.Error.Message)
-			}
-			var res HitlActivityResult
-			if err := json.Unmarshal(resp.Result, &res); err != nil {
-				hitlDebug("[HITL] requestHitl: failed to parse result: %v, raw=%s", err, string(resp.Result))
+				hitlDebug("[HITL] requestHitl: decision received (id=%d, response=%q)", id, res.Response)
+				return res, nil
+			case <-permCtx.Done():
+				hitlDebug("[HITL] requestHitl: CANCELLED (id=%d)", id)
 				cleanup()
-				return HitlActivityResult{}, fmt.Errorf("failed to parse hitl result: %w", err)
+				return HitlActivityResult{}, fmt.Errorf("hitl request cancelled")
+			case <-timer.C:
+				hitlDebug("[HITL] requestHitl: TIMEOUT waiting for HITL response (id=%d)", id)
+				cleanup()
+				return HitlActivityResult{}, fmt.Errorf("timeout waiting for hitl response")
 			}
-			cleanup()
-			hitlDebug("[HITL] requestHitl: decision received (id=%d, response=%q)", id, res.Response)
-			return res, nil
-		case <-permCtx.Done():
-			hitlDebug("[HITL] requestHitl: CANCELLED (id=%d)", id)
-			cleanup()
-			return HitlActivityResult{}, fmt.Errorf("hitl request cancelled")
-		case <-timer.C:
-			hitlDebug("[HITL] requestHitl: TIMEOUT waiting for HITL response (id=%d)", id)
-			cleanup()
-			return HitlActivityResult{}, fmt.Errorf("timeout waiting for hitl response")
 		}
 	}
 }

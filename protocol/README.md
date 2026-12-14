@@ -47,8 +47,9 @@ Java DTO validation uses record compact constructors (`Objects.requireNonNull`).
 Environment payload parsing is strict (`FAIL_ON_UNKNOWN_PROPERTIES=true`): schemas and sidecar structs carry
 `additionalProperties: false` and both ends are expected to match exactly. The benefits are drift failing the build
 and undecodable frames failing loudly — but there is no negotiated capability handshake on these notifications (they
-have no `id`), so removing or renaming any `env.*` field requires a **lockstep deployment** of the control plane and
-the sidecar binary. In a mixed window an old sidecar sending a removed field gets its notification warn-logged and
+have no `id`), so removing, renaming, or adding any `env.*` field (even optional `omitempty` fields on the sidecar,
+which old control planes reject with `-32602`) requires a **lockstep deployment** of the control plane first and
+the sidecar binary second. In a mixed window an old sidecar sending a removed field gets its notification warn-logged and
 dropped by the control plane while the sidecar considers it delivered; for completion-like notifications (e.g.
 `env.acp_prompt_complete`) that means an execution can stay `RUNNING` until the sidecar is upgraded. Never rely on
 an old-sidecar tolerance shim (e.g. `@JsonIgnoreProperties` whitelists) to paper over a field change.

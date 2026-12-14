@@ -105,6 +105,7 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
             @JsonProperty("isReconnect") Boolean isReconnect,
             @JsonProperty("activeAcpSessionId") String activeAcpSessionId,
             @JsonProperty("hasActiveAgent") Boolean hasActiveAgent,
+            @JsonProperty("hasWorkspaceRepo") Boolean hasWorkspaceRepo,
             @JsonProperty("lastEventSequence") Long lastEventSequence,
             @JsonProperty("pendingHitlIds") List<String> pendingHitlIds,
             @JsonProperty("protocolVersion") Integer protocolVersion,
