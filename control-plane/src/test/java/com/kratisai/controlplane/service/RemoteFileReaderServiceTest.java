@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.kratisai.controlplane.git.credential.GitAuthMaterial;
@@ -13,8 +14,7 @@ import com.kratisai.controlplane.git.provider.RepoProviderRegistry;
 import com.kratisai.controlplane.model.Repository;
 import com.kratisai.controlplane.model.RepositoryType;
 import com.kratisai.controlplane.model.Team;
-import com.kratisai.controlplane.repository.RepositoryRepository;
-import java.util.Optional;
+import java.net.URI;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,9 +24,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
 class RemoteFileReaderServiceTest {
-
-    @Mock
-    private RepositoryRepository repositoryRepository;
 
     @Mock
     private GitCredentialResolver credentialResolver;
@@ -44,8 +41,7 @@ class RemoteFileReaderServiceTest {
 
     @BeforeEach
     void setUp() {
-        remoteFileReaderService =
-                new RemoteFileReaderService(repositoryRepository, credentialResolver, providerRegistry);
+        remoteFileReaderService = new RemoteFileReaderService(credentialResolver, providerRegistry);
 
         teamId = UUID.randomUUID();
         Team team = new Team();
@@ -62,29 +58,20 @@ class RemoteFileReaderServiceTest {
 
     @Test
     void readFile_withPathTraversal_throws() {
-        assertThatThrownBy(() -> remoteFileReaderService.readFile(teamId, "test-repo", "../etc/passwd", "main"))
+        assertThatThrownBy(() -> remoteFileReaderService.readFile(testRepo, "../etc/passwd", "main"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("Path traversal is not allowed.");
-    }
-
-    @Test
-    void readFile_withNonexistentRepository_throwsException() {
-        when(repositoryRepository.findByTeamIdAndName(teamId, "nonexistent")).thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> remoteFileReaderService.readFile(teamId, "nonexistent", "file.txt", "main"))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("not found for team");
+        verifyNoInteractions(credentialResolver, providerRegistry);
     }
 
     @Test
     void readFile_delegatesToProvider() {
-        when(repositoryRepository.findByTeamIdAndName(teamId, "test-repo")).thenReturn(Optional.of(testRepo));
         when(credentialResolver.resolve(testRepo)).thenReturn(GitAuthMaterial.ofToken("test-token"));
         when(providerRegistry.getProvider(testRepo)).thenReturn(gitHubProvider);
         when(gitHubProvider.readFile(eq(testRepo), any(GitAuthMaterial.class), eq("src/Test.java"), eq("main")))
                 .thenReturn("file content");
 
-        String result = remoteFileReaderService.readFile(teamId, "test-repo", "src/Test.java", "main");
+        String result = remoteFileReaderService.readFile(testRepo, "src/Test.java", "main");
 
         assertThat(result).isEqualTo("file content");
         verify(credentialResolver).resolve(testRepo);
@@ -94,23 +81,21 @@ class RemoteFileReaderServiceTest {
 
     @Test
     void readFile_withCredentialFailure_throws() {
-        when(repositoryRepository.findByTeamIdAndName(teamId, "test-repo")).thenReturn(Optional.of(testRepo));
         when(credentialResolver.resolve(testRepo)).thenThrow(new IllegalStateException("Auth failed"));
 
-        assertThatThrownBy(() -> remoteFileReaderService.readFile(teamId, "test-repo", "file.txt", "main"))
+        assertThatThrownBy(() -> remoteFileReaderService.readFile(testRepo, "file.txt", "main"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Auth failed");
     }
 
     @Test
     void readFile_withProviderFailure_throws() {
-        when(repositoryRepository.findByTeamIdAndName(teamId, "test-repo")).thenReturn(Optional.of(testRepo));
         when(credentialResolver.resolve(testRepo)).thenReturn(GitAuthMaterial.ofToken("test-token"));
         when(providerRegistry.getProvider(testRepo)).thenReturn(gitHubProvider);
         when(gitHubProvider.readFile(eq(testRepo), any(GitAuthMaterial.class), eq("src/Test.java"), eq("main")))
                 .thenThrow(new RuntimeException("GitHub API down"));
 
-        assertThatThrownBy(() -> remoteFileReaderService.readFile(teamId, "test-repo", "src/Test.java", "main"))
+        assertThatThrownBy(() -> remoteFileReaderService.readFile(testRepo, "src/Test.java", "main"))
                 .isInstanceOf(RuntimeException.class)
                 .hasMessage("GitHub API down");
     }
@@ -118,13 +103,12 @@ class RemoteFileReaderServiceTest {
     @Test
     void readFile_withPublicRepo_delegatesWithNoneAuth() {
         testRepo.setCredential(null);
-        when(repositoryRepository.findByTeamIdAndName(teamId, "test-repo")).thenReturn(Optional.of(testRepo));
         when(credentialResolver.resolve(testRepo)).thenReturn(GitAuthMaterial.none());
         when(providerRegistry.getProvider(testRepo)).thenReturn(gitHubProvider);
         when(gitHubProvider.readFile(eq(testRepo), any(GitAuthMaterial.class), eq("README.md"), eq("main")))
                 .thenReturn("public content");
 
-        String result = remoteFileReaderService.readFile(teamId, "test-repo", "README.md", "main");
+        String result = remoteFileReaderService.readFile(testRepo, "README.md", "main");
 
         assertThat(result).isEqualTo("public content");
         verify(credentialResolver).resolve(testRepo);
@@ -132,7 +116,7 @@ class RemoteFileReaderServiceTest {
 
     @Test
     void buildGitHubContentsUrl_returnsCorrectUri() {
-        java.net.URI uri = RemoteFileReaderService.buildGitHubContentsUrl("owner", "repo", "path/file.txt", "main");
+        URI uri = RemoteFileReaderService.buildGitHubContentsUrl("owner", "repo", "path/file.txt", "main");
 
         assertThat(uri.toString()).isEqualTo("https://api.github.com/repos/owner/repo/contents/path/file.txt?ref=main");
     }
