@@ -71,6 +71,7 @@ export function ActivityElicitation({ activity, executionId }: ActivityElicitati
     }
     return initial
   })
+  const showFeedback = !hasCustomEscapeHatch(questions)
   const [feedback, setFeedback] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [step, setStep] = useState(0)
@@ -178,13 +179,15 @@ export function ActivityElicitation({ activity, executionId }: ActivityElicitati
           />
         )}
 
-        <HitlFeedbackField
-          disabled={isSubmitting}
-          id={`${activity.actionId ?? ''}-feedback`}
-          onChange={setFeedback}
-          placeholder="Guidance sent with your response, e.g. staging is offline, try preview"
-          value={feedback}
-        />
+        {showFeedback && (
+          <HitlFeedbackField
+            disabled={isSubmitting}
+            id={`${activity.actionId ?? ''}-feedback`}
+            onChange={setFeedback}
+            placeholder="Guidance sent with your response, e.g. staging is offline, try preview"
+            value={feedback}
+          />
+        )}
 
         <div className="flex flex-wrap gap-2">
           {step > 0 && (
@@ -252,6 +255,15 @@ function formatReplyTargetLabel(reply?: HitlReplyTarget): string {
   if (reply.threadId) return `${pr} · thread ${reply.threadId}`
   if (reply.commentId) return `${pr} · comment ${reply.commentId}`
   return `${pr} reply`
+}
+
+/** Every structured question carries a custom free-text option, so the standalone
+ * 'Message to agent' field duplicates it and stays hidden unless a question lacks one. */
+function hasCustomEscapeHatch(questions: HitlQuestion[]): boolean {
+  return (
+    questions.length > 0 &&
+    questions.every((question) => question.options.some((option) => option.kind === 'custom'))
+  )
 }
 
 function initialAnswersFor(questions: HitlQuestion[]): Record<string, QuestionAnswerState> {

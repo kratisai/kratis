@@ -29,6 +29,57 @@ const activity: ElicitationActivity = {
   type: 'elicitation',
 }
 
+const structuredActivity: ElicitationActivity = {
+  actionId: 'consult-1',
+  collapsed: false,
+  executionId: 'exec-1',
+  id: 'activity-2',
+  message: 'PR feedback consultation',
+  questions: [
+    {
+      description: 'Reviewer asked why input is trusted.',
+      id: 'q1',
+      options: [
+        {
+          description: 'Add Objects.requireNonNull',
+          id: 'guard',
+          kind: 'decision',
+          label: 'Add guard',
+        },
+        {
+          id: 'reply',
+          kind: 'reply',
+          label: 'Post reply',
+          reply: {
+            body: 'Validated at controller boundary.',
+            prNumber: 42,
+            threadId: 't-1',
+          },
+        },
+        {
+          id: 'custom',
+          kind: 'custom',
+          label: 'Other (type your own answer)',
+        },
+      ],
+      required: true,
+      title: 'Null check in FooService',
+    },
+    {
+      id: 'q2',
+      options: [
+        { id: 'rename', kind: 'decision', label: 'Rename helper' },
+        { id: 'custom', kind: 'custom', label: 'Other (type your own answer)' },
+      ],
+      required: true,
+      title: 'Helper naming',
+    },
+  ],
+  startedAt: '2026-01-01T00:00:00Z',
+  state: 'pending_approval',
+  type: 'elicitation',
+}
+
 describe('ActivityElicitation multi-question form', () => {
   beforeEach(() => {
     resolveHitl.mockReset()
@@ -92,57 +143,6 @@ describe('ActivityElicitation multi-question form', () => {
   })
 
   it('renders structured questions as radio options with PR reply preview and custom answer input', async () => {
-    const structuredActivity: ElicitationActivity = {
-      actionId: 'consult-1',
-      collapsed: false,
-      executionId: 'exec-1',
-      id: 'activity-2',
-      message: 'PR feedback consultation',
-      questions: [
-        {
-          description: 'Reviewer asked why input is trusted.',
-          id: 'q1',
-          options: [
-            {
-              description: 'Add Objects.requireNonNull',
-              id: 'guard',
-              kind: 'decision',
-              label: 'Add guard',
-            },
-            {
-              id: 'reply',
-              kind: 'reply',
-              label: 'Post reply',
-              reply: {
-                body: 'Validated at controller boundary.',
-                prNumber: 42,
-                threadId: 't-1',
-              },
-            },
-            {
-              id: 'custom',
-              kind: 'custom',
-              label: 'Other (type your own answer)',
-            },
-          ],
-          required: true,
-          title: 'Null check in FooService',
-        },
-        {
-          id: 'q2',
-          options: [
-            { id: 'rename', kind: 'decision', label: 'Rename helper' },
-            { id: 'custom', kind: 'custom', label: 'Other (type your own answer)' },
-          ],
-          required: true,
-          title: 'Helper naming',
-        },
-      ],
-      startedAt: '2026-01-01T00:00:00Z',
-      state: 'pending_approval',
-      type: 'elicitation',
-    }
-
     const { user } = renderWithProviders(
       <ActivityElicitation activity={structuredActivity} executionId="exec-1" />,
     )
@@ -186,6 +186,55 @@ describe('ActivityElicitation multi-question form', () => {
         '',
       )
     })
+  })
+
+  it('hides the feedback field when every question offers a custom option', () => {
+    renderWithProviders(<ActivityElicitation activity={structuredActivity} executionId="exec-1" />)
+
+    expect(
+      screen.queryByRole('button', { name: 'Message to agent' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('keeps the feedback field when a question lacks a custom option and sends its text', async () => {
+    const partiallyCustomActivity: ElicitationActivity = {
+      ...structuredActivity,
+      questions: [
+        structuredActivity.questions![0],
+        {
+          id: 'q2',
+          options: [{ id: 'rename', kind: 'decision', label: 'Rename helper' }],
+          required: true,
+          title: 'Helper naming',
+        },
+      ],
+    }
+
+    const { user } = renderWithProviders(
+      <ActivityElicitation activity={partiallyCustomActivity} executionId="exec-1" />,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Message to agent' }))
+    await user.type(screen.getByLabelText('Message to agent'), 'staging is offline')
+    await user.click(screen.getByRole('button', { name: 'Decline' }))
+
+    await waitFor(() => {
+      expect(resolveHitl).toHaveBeenCalledWith(
+        'exec-1',
+        'consult-1',
+        'declined',
+        undefined,
+        undefined,
+        undefined,
+        'staging is offline',
+      )
+    })
+  })
+
+  it('keeps the feedback field for the generic schema fallback without questions', () => {
+    renderWithProviders(<ActivityElicitation activity={activity} executionId="exec-1" />)
+
+    expect(screen.getByRole('button', { name: 'Message to agent' })).toBeInTheDocument()
   })
 
   it('rejects non-numeric custom input when schema property type is integer', async () => {

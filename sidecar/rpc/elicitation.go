@@ -166,6 +166,11 @@ func resolveConsultReplyTarget(opt PrOption, q PrQuestion, req PrRequest) (*Hitl
 // when all schema fields map cleanly to radio choices / custom text inputs.
 // Returns (questions, propTypes, true) on success, or (nil, nil, false) when the schema
 // requires the generic JSON Schema fallback.
+//
+// Every Kratis Question source guarantees a custom free-text option, and the UI relies on
+// that invariant to hide the redundant "Message to agent" field. Widening translation
+// coverage is therefore the path to a universally hidden field; synthesizing per-property
+// options for raw JSON Schemas is not, because it would break ACP response conformance.
 func translateAcpElicitation(schema map[string]any) ([]Question, map[string]string, bool) {
 	if len(schema) == 0 {
 		return nil, nil, false

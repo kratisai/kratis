@@ -77,6 +77,29 @@ describe('ActivityElicitation', () => {
     expect(screen.getByLabelText('Message to agent')).toBeInTheDocument()
   })
 
+  it('hides the message toggle when every question offers a custom option', () => {
+    render(
+      <ActivityElicitation
+        activity={pendingActivity({
+          questions: [
+            {
+              id: 'q1',
+              options: [
+                { id: 'post', kind: 'decision', label: 'Post the reply' },
+                { id: 'custom', kind: 'custom', label: 'Other (type your own answer)' },
+              ],
+              required: true,
+              title: 'How should the agent proceed?',
+            },
+          ],
+        })}
+        executionId="exec-1"
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Message to agent' })).not.toBeInTheDocument()
+  })
+
   it('submits an answered response with entered values', async () => {
     const user = userEvent.setup()
     render(

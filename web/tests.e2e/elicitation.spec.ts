@@ -4,6 +4,8 @@ test('elicitation form fits and navigates at this viewport', async ({ page }, te
   await page.goto('/tests.e2e/elicitation.html')
 
   await expect(page.getByText('Question 1 of 2')).toBeVisible()
+  // Fixture questions carry no custom option, so the feedback field stays visible.
+  await expect(page.getByRole('button', { name: 'Message to agent' })).toBeVisible()
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   )
