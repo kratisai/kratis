@@ -190,6 +190,35 @@ class BatchResolutionServiceTest {
     }
 
     @Test
+    void resolveRepository_prefersExactMatch_overContainmentSibling() {
+        Repository exact = repository("foo-bar");
+        Repository nested = repository("foo");
+        when(repositoryRepository.findByTeamId(teamId)).thenReturn(List.of(nested, exact));
+
+        assertThat(batchResolutionService.resolveRepository(teamId, "foo-bar")).isEqualTo(exact);
+    }
+
+    @Test
+    void resolveRepository_prefersExactMatch_whenCallerUsesExactOwnerRepoForm() {
+        Repository exact = repository("kratisai/kratis-ai");
+        Repository nested = repository("kratisai");
+        when(repositoryRepository.findByTeamId(teamId)).thenReturn(List.of(nested, exact));
+
+        assertThat(batchResolutionService.resolveRepository(teamId, "kratisai/kratis-ai"))
+                .isEqualTo(exact);
+    }
+
+    @Test
+    void resolveRepository_ignoresStoredNameThatNormalizesToNothing() {
+        Repository separatorOnly = repository("-");
+        when(repositoryRepository.findByTeamId(teamId)).thenReturn(List.of(separatorOnly));
+
+        assertThatThrownBy(() -> batchResolutionService.resolveRepository(teamId, "anything"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("not found for team");
+    }
+
+    @Test
     void resolveRepository_throwsAmbiguous_whenPunctuationVariantsCollide() {
         Repository first = repository("a/foo.bar");
         Repository second = repository("b/foo_bar");

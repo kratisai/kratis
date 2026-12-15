@@ -66,7 +66,17 @@ public class BatchResolutionService {
         if (requested.isEmpty()) {
             return List.of();
         }
-        return repositoryRepository.findByTeamId(teamId).stream()
+        List<Repository> repos = repositoryRepository.findByTeamId(teamId);
+        // An exact normalized match wins over containment: without it a caller passing the stored,
+        // canonical name of one repo still gets an ambiguity error whenever a sibling repo's
+        // normalized name is a prefix of it (stored "foo" vs caller "foo-bar").
+        List<Repository> exact = repos.stream()
+                .filter(repo -> normalize(repo.getName()).equals(requested))
+                .toList();
+        if (!exact.isEmpty()) {
+            return exact;
+        }
+        return repos.stream()
                 .filter(repo -> matches(normalize(repo.getName()), requested))
                 .toList();
     }
@@ -74,7 +84,8 @@ public class BatchResolutionService {
     // Bidirectional containment: owner/repo and short-name forms must resolve in both directions,
     // because callers pass either the canonical name or a fragment of it.
     private static boolean matches(String stored, String requested) {
-        return stored.contains(requested) || requested.contains(stored);
+        // A stored name that normalizes to empty (for example "-") would contain-match every caller.
+        return !stored.isEmpty() && (stored.contains(requested) || requested.contains(stored));
     }
 
     private static String normalize(String name) {
