@@ -17,12 +17,17 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringIntegrationTest
 class RemoteFileReaderServiceIntegrationTest {
 
     @Autowired
     private RemoteFileReaderService remoteFileReaderService;
+
+    @Autowired
+    private BatchResolutionService batchResolutionService;
 
     @Autowired
     private TestDataFactory testDataFactory;
@@ -35,6 +40,9 @@ class RemoteFileReaderServiceIntegrationTest {
 
     @Autowired
     private FakeGitHubApiClient fakeGitHubApiClient;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     private Team team;
 
@@ -54,9 +62,24 @@ class RemoteFileReaderServiceIntegrationTest {
     @Test
     void readFile_withLazyCredential_resolvesCredentialWithinTransaction() {
         RepoCredential credential = testDataFactory.createCredential(team, "PAT", CredentialType.PAT, "pat-secret");
-        saveGitHubRepository("kratis", credential);
+        Repository repository = saveGitHubRepository("kratisai/kratis", credential);
 
-        String content = remoteFileReaderService.readFile(team.getId(), "kratis", "src/Main.java", "main");
+        String content = remoteFileReaderService.readFile(repository, "src/Main.java", "main");
+
+        assertThat(content).isEqualTo("mock file content");
+    }
+
+    @Test
+    void readFile_withShortName_resolvesThroughBatchResolutionService() {
+        RepoCredential credential = testDataFactory.createCredential(team, "PAT", CredentialType.PAT, "pat-secret");
+        saveGitHubRepository("kratisai/kratis", credential);
+
+        // Mirrors the production call path: resolution and read share the caller's transaction, so
+        // the lazy credential proxy stays attached.
+        String content = new TransactionTemplate(transactionManager).execute(status -> {
+            Repository resolved = batchResolutionService.resolveRepository(team.getId(), "kratis");
+            return remoteFileReaderService.readFile(resolved, "src/Main.java", "main");
+        });
 
         assertThat(content).isEqualTo("mock file content");
     }
@@ -64,27 +87,37 @@ class RemoteFileReaderServiceIntegrationTest {
     @Test
     void readFile_providerFailure_propagatesException() {
         RepoCredential credential = testDataFactory.createCredential(team, "PAT", CredentialType.PAT, "pat-secret");
-        saveGitHubRepository("kratis", credential);
+        Repository repository = saveGitHubRepository("kratis", credential);
 
         fakeGitHubApiClient.setShouldThrow(true);
 
-        assertThatThrownBy(() -> remoteFileReaderService.readFile(team.getId(), "kratis", "src/Main.java", "main"))
+        assertThatThrownBy(() -> remoteFileReaderService.readFile(repository, "src/Main.java", "main"))
                 .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("Simulated GitHub API failure");
     }
 
     @Test
-    void readFile_unknownRepository_throws() {
-        assertThatThrownBy(() -> remoteFileReaderService.readFile(team.getId(), "missing", "src/Main.java", "main"))
+    void readFile_withPathTraversal_throwsBeforeResolvingCredential() {
+        RepoCredential credential = testDataFactory.createCredential(team, "PAT", CredentialType.PAT, "pat-secret");
+        Repository repository = saveGitHubRepository("kratis", credential);
+
+        assertThatThrownBy(() -> remoteFileReaderService.readFile(repository, "../etc/passwd", "main"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Path traversal is not allowed.");
+    }
+
+    @Test
+    void resolveRepository_unknownName_throws() {
+        assertThatThrownBy(() -> batchResolutionService.resolveRepository(team.getId(), "missing"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("not found");
     }
 
-    private void saveGitHubRepository(String name, RepoCredential credential) {
+    private Repository saveGitHubRepository(String name, RepoCredential credential) {
         Repository repository =
                 new Repository(name, "https://github.com/kratisai/kratis.git", "main", RepositoryType.GITHUB);
         repository.setTeam(team);
         repository.setCredential(credential);
-        repositoryRepository.save(repository);
+        return repositoryRepository.save(repository);
     }
 }

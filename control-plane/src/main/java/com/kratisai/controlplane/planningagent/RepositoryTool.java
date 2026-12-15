@@ -122,7 +122,7 @@ public class RepositoryTool {
             ToolContext toolContext) {
         UUID teamId = (UUID) toolContext.getContext().get("teamId");
         Repository repo = batchResolutionService.resolveRepository(teamId, repoName);
-        return remoteFileReaderService.readFile(teamId, repoName, filePath, repo.getBranch());
+        return remoteFileReaderService.readFile(repo, filePath, repo.getBranch());
     }
 
     @KratisTool(
@@ -142,9 +142,10 @@ public class RepositoryTool {
 
         // Validate repository exists
         Repository repo = batchResolutionService.resolveRepository(teamId, repoName);
+        String canonicalName = repo.getName();
 
-        List<CtxNode> downstream = graphQueryService.getDependencies(teamId, repoName, path, safeDepth);
-        List<CtxNode> upstream = graphQueryService.getUsages(teamId, repoName, path, safeDepth);
+        List<CtxNode> downstream = graphQueryService.getDependencies(teamId, canonicalName, path, safeDepth);
+        List<CtxNode> upstream = graphQueryService.getUsages(teamId, canonicalName, path, safeDepth);
 
         return new DependenciesResponse(
                 downstream.stream().map(CtxNode::getSourceCodeRef).collect(Collectors.toList()),

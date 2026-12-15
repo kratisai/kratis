@@ -180,14 +180,28 @@ class RepositoryToolTest {
         repo.setTeam(team);
 
         when(batchResolutionService.resolveRepository(teamId, "test-repo")).thenReturn(repo);
-        when(remoteFileReaderService.readFile(teamId, "test-repo", "src/Main.java", "main"))
-                .thenReturn("public class Main {}");
+        when(remoteFileReaderService.readFile(repo, "src/Main.java", "main")).thenReturn("public class Main {}");
 
         String result = repositoryTool.readRemoteFile("test-repo", "src/Main.java", toolContext);
 
         assertThat(result).isEqualTo("public class Main {}");
         verify(batchResolutionService).resolveRepository(teamId, "test-repo");
-        verify(remoteFileReaderService).readFile(teamId, "test-repo", "src/Main.java", "main");
+        verify(remoteFileReaderService).readFile(repo, "src/Main.java", "main");
+    }
+
+    @Test
+    void readRemoteFile_withShortName_passesResolvedEntity() {
+        Repository repo = new Repository(
+                "kratisai/kratis-ai", "https://github.com/kratisai/kratis-ai.git", "main", RepositoryType.GENERIC);
+
+        when(batchResolutionService.resolveRepository(teamId, "kratis-ai")).thenReturn(repo);
+        when(remoteFileReaderService.readFile(repo, "src/Main.java", "main")).thenReturn("public class Main {}");
+
+        String result = repositoryTool.readRemoteFile("kratis-ai", "src/Main.java", toolContext);
+
+        assertThat(result).isEqualTo("public class Main {}");
+        verify(remoteFileReaderService).readFile(repo, "src/Main.java", "main");
+        verifyNoMoreInteractions(remoteFileReaderService);
     }
 
     @Test
@@ -228,6 +242,24 @@ class RepositoryToolTest {
 
         assertThat(result.downstream()).containsExactly("src/Service.java:doWork");
         assertThat(result.upstream()).containsExactly("src/Controller.java:handle");
+    }
+
+    @Test
+    void getDependencies_withShortName_queriesGraphWithCanonicalName() {
+        Repository repo = new Repository(
+                "kratisai/kratis-ai", "https://github.com/kratisai/kratis-ai.git", "main", RepositoryType.GENERIC);
+        repo.setId(UUID.randomUUID());
+
+        when(batchResolutionService.resolveRepository(teamId, "kratis-ai")).thenReturn(repo);
+        when(graphQueryService.getDependencies(teamId, "kratisai/kratis-ai", "src/Service.java", 2))
+                .thenReturn(List.of());
+        when(graphQueryService.getUsages(teamId, "kratisai/kratis-ai", "src/Service.java", 2))
+                .thenReturn(List.of());
+
+        repositoryTool.getDependencies("kratis-ai", "src/Service.java", 2, toolContext);
+
+        verify(graphQueryService).getDependencies(teamId, "kratisai/kratis-ai", "src/Service.java", 2);
+        verify(graphQueryService).getUsages(teamId, "kratisai/kratis-ai", "src/Service.java", 2);
     }
 
     @Test
