@@ -60,7 +60,7 @@ class RemoteFileReaderServiceIntegrationTest {
     }
 
     @Test
-    void readFile_withLazyCredential_resolvesCredentialWithinTransaction() {
+    void readFile_withDetachedRepositoryAndInitializedCredential_returnsFileContent() {
         RepoCredential credential = testDataFactory.createCredential(team, "PAT", CredentialType.PAT, "pat-secret");
         Repository repository = saveGitHubRepository("kratisai/kratis", credential);
 
