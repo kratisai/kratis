@@ -164,6 +164,58 @@ The prompt tells the agent to rebase onto `origin/<target>`.
 The agent must resolve conflicts and re-run tests.
 Re-run a completed execution by hand.
 
+## Auto CI mode
+
+`ChatEntity.autoSteerCiFailures` (the **Auto CI** toggle, `PATCH /api/v1/chats/{id}/ci-steering`)
+closes the publish loop for a topic. `CiAutomationService` owns both halves.
+
+**Trigger.** Every settled agent turn — `SandboxExecutionService.completeAcpPrompt` and
+`settleExecutionIdle` chain `CiAutomationService.handleTurnSettled(executionId)` after commit on
+`dispatchExecutor` — is an auto-publish opportunity. `completeAcpPrompt` drains queued system
+steering and then settles Auto CI inside one dispatch task, so a prompt queued during the turn is
+delivered before the workspace is observed. A per-execution `ConcurrentHashMap.newKeySet()` latch
+(same shape as `reconcileInFlight`) keeps two settles of the same execution from publishing twice;
+the poller never publishes, it only steers.
+
+**Guard rails.** The settle is a silent no-op unless all hold:
+
+- the topic has Auto CI on;
+- the execution is `IDLE` and its environment is `CONNECTED`;
+- `execution.repository` is set (Auto CI never creates a remote repository, so new-repo
+  executions stay user-driven).
+
+**Decision.** `getPublishCapabilities` observes the workspace first. `hasChanges == false` ends
+the settle silently. `REBASE_REQUIRED` always rebases before pushing — Auto CI never pushes over
+a stale base and never surfaces `REBASE_REQUIRED` to the user. `rebase` returns a fresh
+observation, so the post-rebase title, body, and digest come from it without observing again (a
+stale digest would raise a spurious `PLAN_CHANGED`). `publishPullRequest` then runs with the
+latest open change set's branch (otherwise the suggested branch pre-fill), the LLM title/body
+(falling back to the branch name when the LLM summary comes back blank), `squash` when the
+observation reports more than one unpushed commit or uncommitted changes, and the freshly observed
+digest. After a successful push `PrStatusPoller.refresh` runs immediately instead of waiting for
+the next 60s tick.
+
+**Rebase conflict.** `PublishException(REBASE_CONFLICT)` never force-pushes. The agent is steered
+through `dispatchSystemSteering` with the same "rebase onto `origin/<target>`, resolve conflicts,
+re-run tests" prompt the publish dialog escalates with, one attempt is consumed from the same
+`ChangeSet.ciAutoSteerCount` counter that bounds CI steering, and a warning activity records the
+stop. An attempt consumed for a steer that never reached the agent is refunded. At the cap only
+the warning is recorded.
+
+**Attempt cap.** `kratis.pull-request-status.max-auto-steer-attempts` (default 3) bounds the whole
+loop — CI steer attempts and rebase-conflict steers share the counter, so neither can spin
+forever. The loop ends at `PrChecksState.PASSED` or the cap. A later settled turn with new changes
+publishes again; the hook is capability-driven per turn, not one-shot per PR episode.
+
+**Transient failures.** `DataAccessException` during the settle re-arms the checks latch
+(`rearmPrChecksState(FAILED→PENDING)`) so a later poll or turn retries. Product errors
+(`PublishException`, `ResponseStatusException`) record a warning activity and never retry inside
+the same settle. A failure of the post-publish refresh is reported separately: the push already
+happened, so it only warns and never re-arms a latch.
+
+**Auto CI off.** Nothing changes: failed checks record a warning activity, the steering prompt
+tells the agent that fixes stay local, and no automatic publish or rebase happens anywhere.
+
 ## Protocol
 
 `env.git_push` includes `targetBranch`.

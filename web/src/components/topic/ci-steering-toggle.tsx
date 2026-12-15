@@ -11,9 +11,13 @@ interface CiSteeringToggleProps {
   disabled?: boolean
 }
 
+const AUTO_CI_LABEL =
+  'Auto CI: publish the pull request when a turn settles, rebase when needed, and steer the agent until the checks pass'
+
 /**
- * Topic-scoped switch that wakes the sandbox and steers the agent automatically when CI
- * checks fail on the topic's open pull request.
+ * Topic-scoped switch for Auto CI: publishes or updates the topic's pull request when an agent
+ * turn settles, rebases onto the target branch when required, and steers the agent when the
+ * pull request checks fail.
  */
 export function CiSteeringToggle({ chatId, disabled }: CiSteeringToggleProps) {
   const teamId = useAuthStore((state) => state.currentTeamId)
@@ -29,7 +33,7 @@ export function CiSteeringToggle({ chatId, disabled }: CiSteeringToggleProps) {
 
   return (
     <Button
-      aria-label="Automatically investigate CI failures in this topic"
+      aria-label={AUTO_CI_LABEL}
       aria-pressed={autoSteerCiFailures}
       className={cn(
         'h-7 gap-1.5 text-xs',
@@ -40,7 +44,7 @@ export function CiSteeringToggle({ chatId, disabled }: CiSteeringToggleProps) {
       disabled={disabled || updateCiSteering.isPending}
       onClick={handleToggle}
       size="sm"
-      title="Automatically investigate CI failures in this topic"
+      title={AUTO_CI_LABEL}
       type="button"
       variant="outline"
     >
