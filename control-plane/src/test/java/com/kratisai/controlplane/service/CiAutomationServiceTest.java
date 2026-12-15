@@ -246,6 +246,21 @@ class CiAutomationServiceTest {
     }
 
     @Test
+    void autoSteerWakeFailureRefundsAttemptAndRearmsChecksLatch() {
+        chat.setAutoSteerCiFailures(true);
+        when(sandboxExecutionService.steerOrWakeExecution(any(), anyString()))
+                .thenReturn(SandboxExecutionService.SteerOutcome.WAKE_FAILED);
+
+        service.handleDetectedFailures(CHANGE_SET_ID, failures());
+
+        verify(changeSetRepository).decrementCiAutoSteerCount(CHANGE_SET_ID);
+        verify(changeSetRepository).rearmPrChecksState(CHANGE_SET_ID, PrChecksState.PENDING, PrChecksState.FAILED);
+        ArgumentCaptor<String> warningCaptor = ArgumentCaptor.forClass(String.class);
+        verify(activityPersistenceService).recordExecutionWarning(eq(EXECUTION_ID), warningCaptor.capture(), eq(null));
+        assertThat(warningCaptor.getValue()).contains("could not be woken to steer the agent");
+    }
+
+    @Test
     void autoSteerFailureRefundsAttemptAndRearmsChecksLatch() {
         chat.setAutoSteerCiFailures(true);
         when(sandboxExecutionService.steerOrWakeExecution(any(), anyString()))
@@ -417,6 +432,22 @@ class CiAutomationServiceTest {
     }
 
     @Test
+    void settledTurnFallsBackToTheFixedTitleWhenNoBranchNameIsAvailable() {
+        chat.setAutoSteerCiFailures(true);
+        // No open change set and no suggested branch, so the branch-name fallback has nothing to use.
+        changeSet.setPrStatus(PublishedPrStatus.MERGED);
+        when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
+                .thenReturn(capabilities(
+                        PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, true, 1, false, "", "digest-1", "", ""));
+
+        service.handleTurnSettled(EXECUTION_ID);
+
+        ArgumentCaptor<PublishPrRequestDto> requestCaptor = ArgumentCaptor.forClass(PublishPrRequestDto.class);
+        verify(publishService).publishPullRequest(eq(USER_ID), eq(CHAT_ID), eq(EXECUTION_ID), requestCaptor.capture());
+        assertThat(requestCaptor.getValue().title()).isEqualTo("Kratis execution updates");
+    }
+
+    @Test
     void settledTurnRebasesFirstAndPublishesThePostRebaseObservation() {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
@@ -452,6 +483,8 @@ class CiAutomationServiceTest {
         service.handleTurnSettled(EXECUTION_ID);
 
         verify(publishService, never()).publishPullRequest(any(), any(), any(), any());
+        // The `if (published)` guard around refreshChecks must not regress into an unconditional refresh.
+        verify(prStatusPoller, never()).refresh(any());
     }
 
     @Test
@@ -462,6 +495,8 @@ class CiAutomationServiceTest {
                         PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "digest-1"));
         when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenThrow(new PublishException(PublishException.ErrorCode.REBASE_CONFLICT, "conflict"));
+        when(sandboxExecutionService.dispatchSystemSteering(eq(EXECUTION_ID), anyString()))
+                .thenReturn(SandboxExecutionService.SteerOutcome.DISPATCHED);
 
         service.handleTurnSettled(EXECUTION_ID);
 
@@ -473,7 +508,72 @@ class CiAutomationServiceTest {
                 .contains("resolve the conflicts")
                 .contains("re-run the tests");
         verify(publishService, never()).publishPullRequest(any(), any(), any(), any());
-        verify(activityPersistenceService).recordExecutionWarning(eq(EXECUTION_ID), anyString(), eq(null));
+        verify(changeSetRepository, never()).decrementCiAutoSteerCount(any());
+        ArgumentCaptor<String> warningCaptor = ArgumentCaptor.forClass(String.class);
+        verify(activityPersistenceService).recordExecutionWarning(eq(EXECUTION_ID), warningCaptor.capture(), eq(null));
+        assertThat(warningCaptor.getValue()).contains("the agent was asked to rebase");
+    }
+
+    @Test
+    void rebaseConflictWithAQueuedSteerKeepsTheConsumedAttempt() {
+        chat.setAutoSteerCiFailures(true);
+        when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
+                .thenReturn(capabilities(
+                        PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "digest-1"));
+        when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
+                .thenThrow(new PublishException(PublishException.ErrorCode.REBASE_CONFLICT, "conflict"));
+        when(sandboxExecutionService.dispatchSystemSteering(eq(EXECUTION_ID), anyString()))
+                .thenReturn(SandboxExecutionService.SteerOutcome.QUEUED);
+
+        service.handleTurnSettled(EXECUTION_ID);
+
+        // The prompt is committed on the execution and a later wake delivers it.
+        verify(changeSetRepository, never()).decrementCiAutoSteerCount(any());
+        ArgumentCaptor<String> warningCaptor = ArgumentCaptor.forClass(String.class);
+        verify(activityPersistenceService).recordExecutionWarning(eq(EXECUTION_ID), warningCaptor.capture(), eq(null));
+        assertThat(warningCaptor.getValue()).contains("the agent was asked to rebase");
+    }
+
+    @Test
+    void rebaseConflictWithASkippedSteerRefundsTheAttemptAndDoesNotClaimItSteered() {
+        chat.setAutoSteerCiFailures(true);
+        when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
+                .thenReturn(capabilities(
+                        PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "digest-1"));
+        when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
+                .thenThrow(new PublishException(PublishException.ErrorCode.REBASE_CONFLICT, "conflict"));
+        when(sandboxExecutionService.dispatchSystemSteering(eq(EXECUTION_ID), anyString()))
+                .thenReturn(SandboxExecutionService.SteerOutcome.SKIPPED);
+
+        service.handleTurnSettled(EXECUTION_ID);
+
+        verify(sandboxExecutionService).dispatchSystemSteering(eq(EXECUTION_ID), anyString());
+        verify(changeSetRepository).decrementCiAutoSteerCount(CHANGE_SET_ID);
+        ArgumentCaptor<String> warningCaptor = ArgumentCaptor.forClass(String.class);
+        verify(activityPersistenceService).recordExecutionWarning(eq(EXECUTION_ID), warningCaptor.capture(), eq(null));
+        assertThat(warningCaptor.getValue())
+                .contains("the execution is not available to steer")
+                .doesNotContain("the agent was asked to rebase");
+    }
+
+    @Test
+    void rebaseConflictWithAWakeFailedSteerRefundsTheAttemptAndWarns() {
+        chat.setAutoSteerCiFailures(true);
+        when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
+                .thenReturn(capabilities(
+                        PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "digest-1"));
+        when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
+                .thenThrow(new PublishException(PublishException.ErrorCode.REBASE_CONFLICT, "conflict"));
+        when(sandboxExecutionService.dispatchSystemSteering(eq(EXECUTION_ID), anyString()))
+                .thenReturn(SandboxExecutionService.SteerOutcome.WAKE_FAILED);
+
+        service.handleTurnSettled(EXECUTION_ID);
+
+        verify(changeSetRepository).decrementCiAutoSteerCount(CHANGE_SET_ID);
+        ArgumentCaptor<String> warningCaptor = ArgumentCaptor.forClass(String.class);
+        verify(activityPersistenceService).recordExecutionWarning(eq(EXECUTION_ID), warningCaptor.capture(), eq(null));
+        assertThat(warningCaptor.getValue()).contains("could not be woken");
+        assertThat(warningCaptor.getValue()).doesNotContain("was asked to rebase");
     }
 
     @Test
@@ -549,21 +649,6 @@ class CiAutomationServiceTest {
 
         verify(changeSetRepository).decrementCiAutoSteerCount(CHANGE_SET_ID);
         verify(activityPersistenceService).recordExecutionWarning(eq(EXECUTION_ID), anyString(), eq(null));
-    }
-
-    @Test
-    void deliveredRebaseConflictSteerKeepsTheConsumedAttempt() {
-        chat.setAutoSteerCiFailures(true);
-        when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
-                .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "digest-1"));
-        when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
-                .thenThrow(new PublishException(PublishException.ErrorCode.REBASE_CONFLICT, "conflict"));
-
-        service.handleTurnSettled(EXECUTION_ID);
-
-        verify(sandboxExecutionService).dispatchSystemSteering(eq(EXECUTION_ID), anyString());
-        verify(changeSetRepository, never()).decrementCiAutoSteerCount(any());
     }
 
     @Test

@@ -190,7 +190,8 @@ a stale base and never surfaces `REBASE_REQUIRED` to the user. `rebase` returns 
 observation, so the post-rebase title, body, and digest come from it without observing again (a
 stale digest would raise a spurious `PLAN_CHANGED`). `publishPullRequest` then runs with the
 latest open change set's branch (otherwise the suggested branch pre-fill), the LLM title/body
-(falling back to the branch name when the LLM summary comes back blank), `squash` when the
+(falling back to the branch name when the LLM summary comes back blank, and to a fixed
+`Kratis execution updates` title when no branch name is available either), `squash` when the
 observation reports more than one unpushed commit or uncommitted changes, and the freshly observed
 digest. After a successful push `PrStatusPoller.refresh` runs immediately instead of waiting for
 the next 60s tick.
@@ -199,8 +200,17 @@ the next 60s tick.
 through `dispatchSystemSteering` with the same "rebase onto `origin/<target>`, resolve conflicts,
 re-run tests" prompt the publish dialog escalates with, one attempt is consumed from the same
 `ChangeSet.ciAutoSteerCount` counter that bounds CI steering, and a warning activity records the
-stop. An attempt consumed for a steer that never reached the agent is refunded. At the cap only
-the warning is recorded.
+stop.
+
+**Steering outcomes.** `dispatchSystemSteering` reports a `SteerOutcome`: `DISPATCHED` and `QUEUED`
+keep the consumed attempt (a queued prompt is committed on the execution and is delivered on the
+next wake, so the attempt was spent reaching the agent). `WAKE_FAILED` means the prompt was
+queued but the environment could not be woken — the agent was not asked — so the attempt is
+refunded and, on the CI failure path, the checks latch is re-armed so a later poll retries.
+`SKIPPED` — the execution or its environment cannot accept a prompt — is handled per path: on the
+rebase path the attempt is refunded and the warning says the agent was not asked; on the CI
+failure path the attempt is kept and the FAILED latch is left alone so a permanently
+unavailable execution is not retried forever. At the cap only the warning is recorded.
 
 **Attempt cap.** `kratis.pull-request-status.max-auto-steer-attempts` (default 3) bounds the whole
 loop — CI steer attempts and rebase-conflict steers share the counter, so neither can spin

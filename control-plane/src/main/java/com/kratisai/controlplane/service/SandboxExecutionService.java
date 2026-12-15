@@ -578,18 +578,20 @@ public class SandboxExecutionService {
         beginAndDispatchTurn(execution, compiledPrompt);
     }
 
-    public void dispatchSystemSteering(UUID executionId, String promptText) {
+    public SteerOutcome dispatchSystemSteering(UUID executionId, String promptText) {
         // Same predicate as user steering: dispatch when connected, queue on transiently
         // unavailable environments (waking SLEEPING), skip terminal ones.
-        steerOrWakeExecution(executionId, promptText);
+        return steerOrWakeExecution(executionId, promptText);
     }
 
     /**
      * Row-locks the execution to avoid racing {@link #consumePendingSystemSteering(UUID)} while
      * dispatching (CONNECTED) or queuing and waking (SLEEPING / PENDING_CONNECT).
      *
-     * @return whether a steering prompt was dispatched or queued, or SKIPPED when the execution or
-     *     its environment cannot accept one right now (terminal or transiently unavailable)
+     * @return whether a steering prompt was DISPATCHED, durably QUEUED (wake initiated), left
+     *     WAKE_FAILED (queued but the wake failed — the prompt will be delivered on a later wake),
+     *     or SKIPPED when the execution or its environment cannot accept one right now (terminal or
+     *     transiently unavailable)
      */
     public SteerOutcome steerOrWakeExecution(UUID executionId, String promptText) {
         SteerOutcome[] outcome = {SteerOutcome.SKIPPED};
@@ -631,8 +633,20 @@ public class SandboxExecutionService {
             return null;
         });
         if (wakeTarget != null) {
-            executionEnvironmentServiceProvider.ifAvailable(
-                    service -> service.resumeEnvironmentSystem(wakeTarget.teamId(), wakeTarget.environmentId()));
+            try {
+                executionEnvironmentServiceProvider.ifAvailable(
+                        service -> service.resumeEnvironmentSystem(wakeTarget.teamId(), wakeTarget.environmentId()));
+            } catch (RuntimeException e) {
+                // The prompt is durably queued, but a failed wake leaves nothing to deliver it.
+                // Report WAKE_FAILED so callers refund the attempt and retry on a later wake instead
+                // of treating an undelivered prompt as delivered.
+                logger.warn(
+                        "Failed to wake environment {} for execution {}; the steering prompt is queued but undelivered",
+                        wakeTarget.environmentId(),
+                        executionId,
+                        e);
+                return SteerOutcome.WAKE_FAILED;
+            }
         }
         return outcome[0];
     }
@@ -728,6 +742,9 @@ public class SandboxExecutionService {
     public enum SteerOutcome {
         DISPATCHED,
         QUEUED,
+        // The prompt was durably queued, but waking the sleeping environment failed, so the
+        // agent was not asked yet. Callers must not treat this as delivered.
+        WAKE_FAILED,
         SKIPPED
     }
 
