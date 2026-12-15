@@ -26,15 +26,15 @@ public class PrStatusPoller {
 
     private final PrStatusRefresher refresher;
     private final PullRequestStatusProperties properties;
-    private final CiFailureSteeringService ciFailureSteeringService;
+    private final CiAutomationService ciAutomationService;
 
     public PrStatusPoller(
             PrStatusRefresher refresher,
             PullRequestStatusProperties properties,
-            CiFailureSteeringService ciFailureSteeringService) {
+            CiAutomationService ciAutomationService) {
         this.refresher = Objects.requireNonNull(refresher);
         this.properties = Objects.requireNonNull(properties);
-        this.ciFailureSteeringService = Objects.requireNonNull(ciFailureSteeringService);
+        this.ciAutomationService = Objects.requireNonNull(ciAutomationService);
     }
 
     @Scheduled(fixedDelayString = "${kratis.pull-request-status.poll-interval:60s}")
@@ -78,7 +78,7 @@ public class PrStatusPoller {
                     List<PullRequestActivityItem> failedChecks = activity.stream()
                             .filter(item -> item.state() == PullRequestActivityItem.State.FAILURE)
                             .toList();
-                    ciFailureSteeringService.handleDetectedFailures(changeSetId, failedChecks);
+                    ciAutomationService.handleDetectedFailures(changeSetId, failedChecks);
                 }
             }
         } catch (Exception e) {

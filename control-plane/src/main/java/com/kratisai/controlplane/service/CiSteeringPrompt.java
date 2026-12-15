@@ -11,7 +11,7 @@ final class CiSteeringPrompt {
 
     record Failure(String name, String url) {}
 
-    static String build(List<Failure> failures) {
+    static String build(List<Failure> failures, boolean autoPublish) {
         StringBuilder sb = new StringBuilder();
         sb.append("Upstream CI checks failed on this pull request:\n");
         if (failures == null || failures.isEmpty()) {
@@ -36,7 +36,11 @@ final class CiSteeringPrompt {
                 "3. If the failure points to a clear defect caused by our changes, fix it and verify tests pass locally.\n");
         sb.append(
                 "4. If the failure looks flaky, unrelated, or ambiguous, explain your evidence and use `kratis-pr consult` (or `elicitation/create`) before making broad changes.\n");
-        sb.append("\nImportant: Fixes stay local until the user publishes them.");
+        sb.append("\nImportant: ");
+        sb.append(
+                autoPublish
+                        ? "Auto publish is on for this topic: finish your fix, commit, and keep the workspace ready; the platform will push it to the pull request when your turn completes."
+                        : "Fixes stay local until the user publishes them.");
         return sb.toString();
     }
 

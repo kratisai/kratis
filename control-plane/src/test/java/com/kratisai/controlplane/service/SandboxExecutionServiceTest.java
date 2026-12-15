@@ -58,8 +58,11 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -149,6 +152,9 @@ class SandboxExecutionServiceTest {
 
     @Mock
     private PullRequestAgentService pullRequestAgentService;
+
+    @Mock
+    private CiAutomationService ciAutomationService;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private SandboxProvisioningService sandboxProvisioningService;
@@ -245,7 +251,8 @@ class SandboxExecutionServiceTest {
                 sandboxOrchestratorService,
                 sandboxProperties,
                 providerOf(pullRequestAgentService),
-                providerOf(executionEnvironmentService));
+                providerOf(executionEnvironmentService),
+                providerOf(ciAutomationService));
     }
 
     private static <T> ObjectProvider<T> providerOf(T instance) {
@@ -525,15 +532,89 @@ class SandboxExecutionServiceTest {
 
             assertThat(hasCompleteEvent).isTrue();
             assertThat(hasStatusChangedEvent).isTrue();
-
-            SandboxExecutionCompleteEvent completeEvent = events.stream()
-                    .filter(SandboxExecutionCompleteEvent.class::isInstance)
-                    .map(SandboxExecutionCompleteEvent.class::cast)
-                    .findFirst()
-                    .orElseThrow();
-            assertThat(completeEvent.status()).isEqualTo(SandboxExecutionStatus.IDLE);
-            assertThat(completeEvent.executionId()).isEqualTo(execution.getId());
         });
+        assertThat(execution.getStatus()).isEqualTo(SandboxExecutionStatus.IDLE);
+        assertThat(execution.getCompletedAt()).isNotNull();
+    }
+
+    @Test
+    void settleExecutionIdle_dispatchesAutoCiPublishAfterCommit() {
+        SandboxExecution execution = createTestExecution();
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.save(any(SandboxExecution.class))).thenReturn(execution);
+
+        new TransactionTemplate(new ResourcelessTransactionManager())
+                .executeWithoutResult(status -> sandboxExecutionService.settleExecutionIdle(execution.getId()));
+
+        // Registered as an after-commit synchronization, so it only runs once the idle transition commits.
+        verify(ciAutomationService).handleTurnSettled(execution.getId());
+    }
+
+    @Test
+    void completeAcpPrompt_withEndTurn_dispatchesAutoCiPublish() {
+        SandboxExecution execution = createTestExecution();
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.save(any(SandboxExecution.class))).thenReturn(execution);
+
+        new TransactionTemplate(new ResourcelessTransactionManager())
+                .executeWithoutResult(
+                        status -> sandboxExecutionService.completeAcpPrompt(execution.getId(), StopReason.END_TURN));
+
+        verify(ciAutomationService).handleTurnSettled(execution.getId());
+    }
+
+    @Test
+    void completeAcpPrompt_drainsQueuedSteeringBeforeAutoCiPublish() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.RUNNING);
+        execution.setPendingSystemSteerPrompt("queued steer");
+        execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.save(any(SandboxExecution.class))).thenReturn(execution);
+        when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
+        // Production dispatchExecutor is a virtual-thread-per-task executor, so an async drain and
+        // an async settle race; only a chained dispatch guarantees the drain runs first.
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            SandboxExecutionService service = newSandboxExecutionService(executor);
+            CountDownLatch settled = new CountDownLatch(1);
+            AtomicReference<SandboxExecutionStatus> statusAtSettle = new AtomicReference<>();
+            AtomicReference<String> pendingAtSettle = new AtomicReference<>("unset");
+            doAnswer(invocation -> {
+                        statusAtSettle.set(execution.getStatus());
+                        pendingAtSettle.set(execution.getPendingSystemSteerPrompt());
+                        settled.countDown();
+                        return null;
+                    })
+                    .when(ciAutomationService)
+                    .handleTurnSettled(execution.getId());
+
+            new TransactionTemplate(new ResourcelessTransactionManager())
+                    .executeWithoutResult(status -> service.completeAcpPrompt(execution.getId(), StopReason.END_TURN));
+
+            assertThat(settled.await(5, TimeUnit.SECONDS)).isTrue();
+            // The queued prompt flips the execution back to RUNNING, so Auto CI must only settle
+            // after that drain has dequeued it; settling first would publish mid-turn work.
+            assertThat(pendingAtSettle.get()).isNull();
+            assertThat(statusAtSettle.get()).isEqualTo(SandboxExecutionStatus.RUNNING);
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> verify(environmentRpcClient)
+                    .request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void completeAcpPrompt_whenNotRunning_doesNotDispatchAutoCiPublish() {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.COMPLETED);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+
+        sandboxExecutionService.completeAcpPrompt(execution.getId(), StopReason.END_TURN);
+
+        verify(ciAutomationService, never()).handleTurnSettled(any());
     }
 
     @Test
@@ -1808,6 +1889,8 @@ class SandboxExecutionServiceTest {
                 .orElseThrow();
         assertThat(completeEvent.status()).isEqualTo(SandboxExecutionStatus.IDLE);
         assertThat(completeEvent.executionId()).isEqualTo(execution.getId());
+
+        verify(ciAutomationService).handleTurnSettled(execution.getId());
     }
 
     @Test

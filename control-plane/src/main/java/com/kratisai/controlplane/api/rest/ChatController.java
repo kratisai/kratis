@@ -186,7 +186,10 @@ public class ChatController {
     @Operation(
             summary = "Update automatic CI failure steering",
             description =
-                    "Toggles automatic wake and steering of the agent when open pull request checks fail on the topic")
+                    "Toggles Auto CI for the topic: when enabled, the platform publishes or updates the pull request"
+                            + " when an agent turn settles, rebases onto the target branch when required, steers the"
+                            + " agent on failing checks or rebase conflicts, and repeats until the checks pass or the"
+                            + " automatic steering attempt limit is reached")
     @ApiResponses(
             value = {
                 @ApiResponse(responseCode = "204", description = "CI steering mode updated successfully"),

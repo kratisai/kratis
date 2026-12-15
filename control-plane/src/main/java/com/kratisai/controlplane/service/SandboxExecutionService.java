@@ -80,6 +80,9 @@ public class SandboxExecutionService {
     // Provider breaks the constructor cycle with ExecutionEnvironmentService; resolved lazily
     // because every call site already holds a transaction.
     private final ObjectProvider<ExecutionEnvironmentService> executionEnvironmentServiceProvider;
+    // Provider breaks the constructor cycle with CiAutomationService, which steers through this
+    // service; resolved lazily on the post-commit settle path.
+    private final ObjectProvider<CiAutomationService> ciAutomationServiceProvider;
 
     static final int MAX_AUTOMATIC_RELAUNCHES = 3;
     static final int MAX_TRACKED_AUTOMATIC_RELAUNCHES = 512;
@@ -126,7 +129,8 @@ public class SandboxExecutionService {
             SandboxOrchestratorService sandboxOrchestratorService,
             SandboxProperties sandboxProperties,
             ObjectProvider<PullRequestAgentService> pullRequestAgentServiceProvider,
-            ObjectProvider<ExecutionEnvironmentService> executionEnvironmentServiceProvider) {
+            ObjectProvider<ExecutionEnvironmentService> executionEnvironmentServiceProvider,
+            ObjectProvider<CiAutomationService> ciAutomationServiceProvider) {
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.requiresNewTransactionTemplate = new TransactionTemplate(transactionManager);
         this.requiresNewTransactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -149,6 +153,7 @@ public class SandboxExecutionService {
         this.sandboxProperties = sandboxProperties;
         this.pullRequestAgentServiceProvider = pullRequestAgentServiceProvider;
         this.executionEnvironmentServiceProvider = executionEnvironmentServiceProvider;
+        this.ciAutomationServiceProvider = ciAutomationServiceProvider;
     }
 
     private void requireTeamMembership(UUID userId, UUID teamId) {
@@ -660,6 +665,7 @@ public class SandboxExecutionService {
      * agent. Authorization matches the other chat execution endpoints.
      */
     public void investigateCiFailure(UUID userId, UUID chatId, UUID executionId) {
+        boolean[] autoPublish = {false};
         transactionTemplate.executeWithoutResult(status -> {
             SandboxExecution execution = sandboxExecutionRepository
                     .findById(executionId)
@@ -677,9 +683,10 @@ public class SandboxExecutionService {
                     && envStatus != EnvironmentStatus.PENDING_CONNECT) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Environment is not connected or sleeping");
             }
+            autoPublish[0] = execution.getChat().isAutoSteerCiFailures();
         });
         List<CiSteeringPrompt.Failure> failedChecks = fetchFailedChecksBestEffort(executionId);
-        String prompt = CiSteeringPrompt.build(failedChecks);
+        String prompt = CiSteeringPrompt.build(failedChecks, autoPublish[0]);
         SteerOutcome outcome = steerOrWakeExecution(executionId, prompt);
         if (outcome == SteerOutcome.SKIPPED) {
             throw new ResponseStatusException(
@@ -1047,17 +1054,29 @@ public class SandboxExecutionService {
 
         // Drain any steering prompt queued while this turn was RUNNING (including on REFUSAL,
         // which also transitions the execution to IDLE).
-        Runnable consumeWork = () -> dispatchExecutor.execute(() -> consumePendingSystemSteering(executionId));
+        Runnable settleWork = () -> dispatchExecutor.execute(() -> {
+            consumePendingSystemSteering(executionId);
+            autoCiSettle(executionId);
+        });
         if (isSynchronizationActive()) {
             registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    consumeWork.run();
+                    settleWork.run();
                 }
             });
         } else {
-            consumeWork.run();
+            settleWork.run();
         }
+    }
+
+    /**
+     * Auto CI publishes the workspace once the turn that produced it has settled. Runs after
+     * commit and off the sidecar RPC thread.
+     */
+    private void autoCiSettle(UUID executionId) {
+        ciAutomationServiceProvider.ifAvailable(
+                ciAutomationService -> ciAutomationService.handleTurnSettled(executionId));
     }
 
     @Transactional
@@ -1071,6 +1090,17 @@ public class SandboxExecutionService {
                 .findById(executionId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found"));
         markIdleAndPublish(execution, reason);
+        Runnable settleWork = () -> dispatchExecutor.execute(() -> autoCiSettle(executionId));
+        if (isSynchronizationActive()) {
+            registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    settleWork.run();
+                }
+            });
+        } else {
+            settleWork.run();
+        }
     }
 
     @Transactional

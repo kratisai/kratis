@@ -33,11 +33,11 @@ class PrStatusPollerTest {
 
     private PrStatusPoller poller;
 
-    private final CiFailureSteeringService ciFailureSteeringService = mock(CiFailureSteeringService.class);
+    private final CiAutomationService ciAutomationService = mock(CiAutomationService.class);
 
     @BeforeEach
     void setUp() {
-        poller = new PrStatusPoller(refresher, new PullRequestStatusProperties(), ciFailureSteeringService);
+        poller = new PrStatusPoller(refresher, new PullRequestStatusProperties(), ciAutomationService);
         when(refresher.findCandidateIds(any(Instant.class))).thenReturn(List.of(changeSetId));
         when(provider.supportsPullRequests()).thenReturn(true);
     }
@@ -106,7 +106,7 @@ class PrStatusPollerTest {
 
         poller.pollOpenPullRequests();
 
-        verify(ciFailureSteeringService).handleDetectedFailures(changeSetId, List.of(failedCheck));
+        verify(ciAutomationService).handleDetectedFailures(changeSetId, List.of(failedCheck));
     }
 
     @Test
@@ -139,7 +139,7 @@ class PrStatusPollerTest {
 
         poller.pollOpenPullRequests();
 
-        verify(ciFailureSteeringService, never()).handleDetectedFailures(any(), any());
+        verify(ciAutomationService, never()).handleDetectedFailures(any(), any());
     }
 
     @Test
