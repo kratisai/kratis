@@ -1202,10 +1202,43 @@ class SandboxExecutionServiceTest {
         execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
         when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
 
-        sandboxExecutionService.dispatchSystemSteering(execution.getId(), "timeout prompt");
+        SandboxExecutionService.SteerOutcome outcome =
+                sandboxExecutionService.dispatchSystemSteering(execution.getId(), "timeout prompt");
 
+        assertThat(outcome).isEqualTo(SandboxExecutionService.SteerOutcome.QUEUED);
         assertThat(execution.getPendingSystemSteerPrompt()).isEqualTo("timeout prompt");
         verify(executionEnvironmentService).resumeEnvironmentSystem(TEAM_ID, ENVIRONMENT_ID);
+    }
+
+    @Test
+    void dispatchSystemSteering_reportsWakeFailedWhenTheWakeFails() {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+        when(executionEnvironmentService.resumeEnvironmentSystem(TEAM_ID, ENVIRONMENT_ID))
+                .thenThrow(
+                        new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Failed to resume environment"));
+
+        SandboxExecutionService.SteerOutcome outcome =
+                sandboxExecutionService.dispatchSystemSteering(execution.getId(), "timeout prompt");
+
+        // The prompt is committed on the execution but the wake did not happen, so callers must be
+        // able to tell an undelivered prompt from a queued one.
+        assertThat(outcome).isEqualTo(SandboxExecutionService.SteerOutcome.WAKE_FAILED);
+        assertThat(execution.getPendingSystemSteerPrompt()).isEqualTo("timeout prompt");
+    }
+
+    @Test
+    void dispatchSystemSteering_reportsSkippedForATerminalExecution() {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.COMPLETED);
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+
+        SandboxExecutionService.SteerOutcome outcome =
+                sandboxExecutionService.dispatchSystemSteering(execution.getId(), "timeout prompt");
+
+        assertThat(outcome).isEqualTo(SandboxExecutionService.SteerOutcome.SKIPPED);
     }
 
     @Test

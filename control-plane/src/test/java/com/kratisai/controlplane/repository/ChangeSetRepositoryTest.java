@@ -137,4 +137,88 @@ class ChangeSetRepositoryTest {
                         List.of(SandboxExecutionStatus.RUNNING, SandboxExecutionStatus.IDLE)))
                 .isTrue();
     }
+
+    @Test
+    void transitionPrChecksStateToFailed_isAOneShotLatchGuardedByTheQuery() {
+        ChangeSet changeSet = persistOpenChangeSet(null);
+
+        assertThat(changeSetRepository.transitionPrChecksStateToFailed(changeSet.getId(), PrChecksState.FAILED))
+                .isEqualTo(1);
+        assertThat(reload(changeSet.getId()).getPrChecksState()).isEqualTo(PrChecksState.FAILED);
+
+        // The guard lives in the JPQL, so an already-FAILED row must report no transition.
+        assertThat(changeSetRepository.transitionPrChecksStateToFailed(changeSet.getId(), PrChecksState.FAILED))
+                .isZero();
+        assertThat(reload(changeSet.getId()).getPrChecksState()).isEqualTo(PrChecksState.FAILED);
+    }
+
+    @Test
+    void transitionPrChecksStateToFailed_flipsAnAlreadyPendingRow() {
+        ChangeSet changeSet = persistOpenChangeSet(PrChecksState.PENDING);
+
+        assertThat(changeSetRepository.transitionPrChecksStateToFailed(changeSet.getId(), PrChecksState.FAILED))
+                .isEqualTo(1);
+        assertThat(reload(changeSet.getId()).getPrChecksState()).isEqualTo(PrChecksState.FAILED);
+    }
+
+    @Test
+    void rearmPrChecksState_onlyMovesAFailedRowBackToPending() {
+        ChangeSet failed = persistOpenChangeSet(PrChecksState.FAILED);
+
+        assertThat(changeSetRepository.rearmPrChecksState(failed.getId(), PrChecksState.PENDING, PrChecksState.FAILED))
+                .isEqualTo(1);
+        assertThat(reload(failed.getId()).getPrChecksState()).isEqualTo(PrChecksState.PENDING);
+
+        // A row that is not FAILED is not a re-armable episode.
+        assertThat(changeSetRepository.rearmPrChecksState(failed.getId(), PrChecksState.PENDING, PrChecksState.FAILED))
+                .isZero();
+        assertThat(reload(failed.getId()).getPrChecksState()).isEqualTo(PrChecksState.PENDING);
+    }
+
+    @Test
+    void incrementCiAutoSteerCountIfBelow_stopsAtTheCapAndDecrementNeverGoesNegative() {
+        ChangeSet changeSet = persistOpenChangeSet(PrChecksState.PENDING);
+
+        assertThat(changeSetRepository.incrementCiAutoSteerCountIfBelow(changeSet.getId(), 2))
+                .isEqualTo(1);
+        assertThat(changeSetRepository.incrementCiAutoSteerCountIfBelow(changeSet.getId(), 2))
+                .isEqualTo(1);
+        assertThat(changeSetRepository.incrementCiAutoSteerCountIfBelow(changeSet.getId(), 2))
+                .isZero();
+        assertThat(autoSteerCount(changeSet.getId())).isEqualTo(2);
+
+        assertThat(changeSetRepository.decrementCiAutoSteerCount(changeSet.getId()))
+                .isEqualTo(1);
+        assertThat(autoSteerCount(changeSet.getId())).isEqualTo(1);
+        assertThat(changeSetRepository.decrementCiAutoSteerCount(changeSet.getId()))
+                .isEqualTo(1);
+        assertThat(changeSetRepository.decrementCiAutoSteerCount(changeSet.getId()))
+                .isEqualTo(1);
+        assertThat(autoSteerCount(changeSet.getId())).isZero();
+    }
+
+    private int autoSteerCount(UUID changeSetId) {
+        entityManager.clear();
+        return entityManager
+                .createQuery("SELECT cs.ciAutoSteerCount FROM ChangeSet cs WHERE cs.id = :id", Integer.class)
+                .setParameter("id", changeSetId)
+                .getSingleResult();
+    }
+
+    private ChangeSet persistOpenChangeSet(PrChecksState checksState) {
+        ChangeSet changeSet =
+                new ChangeSet(execution, 7, "base", "push", "branch", 42L, "https://pr/42", "main", Instant.now());
+        changeSet.setPrStatus(PublishedPrStatus.OPEN);
+        changeSet.setPrChecksState(checksState);
+        entityManager.persist(changeSet);
+        entityManager.flush();
+        entityManager.clear();
+        return changeSet;
+    }
+
+    private ChangeSet reload(UUID changeSetId) {
+        ChangeSet reloaded = changeSetRepository.findById(changeSetId).orElseThrow();
+        entityManager.clear();
+        return reloaded;
+    }
 }

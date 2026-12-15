@@ -123,7 +123,18 @@ public class CiAutomationService {
                         null);
                 return;
             }
-            if (outcome != null) {
+            if (outcome == SandboxExecutionService.SteerOutcome.WAKE_FAILED) {
+                // The prompt is durably queued but nothing will wake the environment, so this
+                // attempt never reached the agent: refund it and re-arm the FAILED latch so a
+                // later poll retries once the environment can wake.
+                logger.warn(
+                        "CI steering for change set {} could not wake the environment; will retry on a later poll",
+                        changeSetId);
+                activityPersistenceService.recordExecutionWarning(
+                        target.executionId(),
+                        "CI checks failed, but the environment could not be woken to steer the agent; the prompt is queued and the attempt was refunded",
+                        null);
+            } else {
                 return;
             }
         } catch (RuntimeException e) {
@@ -183,14 +194,35 @@ public class CiAutomationService {
                     if (e.getErrorCode() == PublishException.ErrorCode.REBASE_CONFLICT) {
                         consumedAttempt = consumeSteerAttempt(target, capabilities.defaultBaseBranch());
                         if (consumedAttempt) {
-                            sandboxExecutionService.dispatchSystemSteering(
-                                    target.executionId(), rebaseAndRetestPrompt(capabilities.defaultBaseBranch()));
-                            steerDelivered = true;
-                            warn(
-                                    target.executionId(),
-                                    "Auto CI hit a rebase conflict on origin/"
-                                            + capabilities.defaultBaseBranch()
-                                            + "; the agent was asked to rebase, resolve the conflicts, and re-run the tests.");
+                            SandboxExecutionService.SteerOutcome outcome =
+                                    sandboxExecutionService.dispatchSystemSteering(
+                                            target.executionId(),
+                                            rebaseAndRetestPrompt(capabilities.defaultBaseBranch()));
+                            // QUEUED counts as delivered: the prompt is committed on the execution
+                            // and a later wake delivers it. WAKE_FAILED does not: the wake did not
+                            // happen, so the prompt reaches the agent only if some later resume
+                            // wakes the environment.
+                            steerDelivered = outcome == SandboxExecutionService.SteerOutcome.DISPATCHED
+                                    || outcome == SandboxExecutionService.SteerOutcome.QUEUED;
+                            if (steerDelivered) {
+                                warn(
+                                        target.executionId(),
+                                        "Auto CI hit a rebase conflict on origin/"
+                                                + capabilities.defaultBaseBranch()
+                                                + "; the agent was asked to rebase, resolve the conflicts, and re-run the tests.");
+                            } else if (outcome == SandboxExecutionService.SteerOutcome.WAKE_FAILED) {
+                                warn(
+                                        target.executionId(),
+                                        "Auto CI hit a rebase conflict on origin/"
+                                                + capabilities.defaultBaseBranch()
+                                                + ", but the environment could not be woken to hand the agent the conflict; the prompt is queued and will be delivered when the environment resumes.");
+                            } else {
+                                warn(
+                                        target.executionId(),
+                                        "Auto CI hit a rebase conflict on origin/"
+                                                + capabilities.defaultBaseBranch()
+                                                + ", but the execution is not available to steer; rebase and publish manually.");
+                            }
                         }
                         return;
                     }
