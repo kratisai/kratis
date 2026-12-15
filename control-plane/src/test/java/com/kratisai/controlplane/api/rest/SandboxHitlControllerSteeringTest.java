@@ -6,6 +6,7 @@ import com.kratisai.controlplane.api.wsdto.ActivityHitl;
 import com.kratisai.controlplane.api.wsdto.HitlKind;
 import com.kratisai.controlplane.api.wsdto.HitlQuestion;
 import com.kratisai.controlplane.api.wsdto.HitlQuestionOption;
+import com.kratisai.controlplane.api.wsdto.HitlReplyTarget;
 import com.kratisai.controlplane.api.wsdto.HitlResponse;
 import com.kratisai.controlplane.api.wsdto.HitlState;
 import com.kratisai.controlplane.api.wsdto.QuestionOptionKind;
@@ -142,6 +143,132 @@ class SandboxHitlControllerSteeringTest {
                         "System notice: the user did not answer the agent's question (declined). Additional guidance: Skip this for now");
         assertThat(SandboxHitlController.harnessQuestionSteeringPrompt(hitl, HitlResponse.CANCELLED, null, "  "))
                 .isEqualTo(SandboxHitlController.HARNESS_QUESTION_UNANSWERED_NOTICE);
+    }
+
+    @Test
+    void consultAnswerSteering_digestsDecisionsAndReplyOutcomes() {
+        ActivityHitl hitl = consultHitl();
+        Map<String, Object> content = Map.of(
+                "answers",
+                Map.of(
+                        "q1",
+                        Map.of(
+                                "kind", "reply",
+                                "optionId", "reply-short",
+                                "label", "Post short acknowledgement",
+                                "text", "Fixed in ede568b0. CI green.",
+                                "replyPosted", true,
+                                "replyUrl", "https://github.com/acme/repo/pull/42#discussion_r123"),
+                        "q2",
+                        Map.of("kind", "decision", "optionId", "skip")));
+        assertThat(SandboxHitlController.consultAnswerSteeringPrompt(hitl, content, null))
+                .isEqualTo("""
+                        System notice: the user answered the PR feedback consultation after its tool call \
+                        had already reported a timeout; apply these decisions now.
+                        - Empty-key guard thread: Fixed in ede568b0. CI green. \
+                        [PR reply posted: https://github.com/acme/repo/pull/42#discussion_r123]
+                        - Fix in code?: Skip""");
+    }
+
+    @Test
+    void consultAnswerSteering_reportsFailedReplyAndFeedback() {
+        ActivityHitl hitl = consultHitl();
+        Map<String, Object> content = Map.of(
+                "answers",
+                Map.of(
+                        "q1",
+                        Map.of(
+                                "kind",
+                                "reply",
+                                "optionId",
+                                "reply-short",
+                                "label",
+                                "Post short acknowledgement",
+                                "replyPosted",
+                                false,
+                                "replyError",
+                                "Failed to post PR reply: 502")));
+        assertThat(SandboxHitlController.consultAnswerSteeringPrompt(hitl, content, "also fix the docs"))
+                .isEqualTo("""
+                        System notice: the user answered the PR feedback consultation after its tool call \
+                        had already reported a timeout; apply these decisions now.
+                        - Empty-key guard thread: Post short acknowledgement \
+                        [PR reply failed: Failed to post PR reply: 502]
+                        Additional guidance: also fix the docs""");
+    }
+
+    @Test
+    void consultAnswerSteering_postedReplyWithoutProviderUrl_stillReportsSuccess() {
+        ActivityHitl hitl = consultHitl();
+        Map<String, Object> content = Map.of(
+                "answers",
+                Map.of(
+                        "q1",
+                        Map.of(
+                                "kind",
+                                "reply",
+                                "optionId",
+                                "reply-short",
+                                "label",
+                                "Post short acknowledgement",
+                                "replyPosted",
+                                true,
+                                "replyCommentId",
+                                "4928083865")));
+        assertThat(SandboxHitlController.consultAnswerSteeringPrompt(hitl, content, null))
+                .isEqualTo("""
+                        System notice: the user answered the PR feedback consultation after its tool call \
+                        had already reported a timeout; apply these decisions now.
+                        - Empty-key guard thread: Post short acknowledgement [PR reply posted]""");
+    }
+
+    @Test
+    void consultAnswerSteering_withoutDecisionsReturnsUnusableNotice() {
+        ActivityHitl hitl = consultHitl();
+        assertThat(SandboxHitlController.consultAnswerSteeringPrompt(hitl, null, null))
+                .isEqualTo(SandboxHitlController.CONSULTATION_UNUSABLE_NOTICE);
+        assertThat(SandboxHitlController.consultAnswerSteeringPrompt(hitl, Map.of(), "  "))
+                .isEqualTo(SandboxHitlController.CONSULTATION_UNUSABLE_NOTICE);
+    }
+
+    private static ActivityHitl consultHitl() {
+        return new ActivityHitl(
+                HitlKind.QUESTION,
+                HitlState.AWAITING_HUMAN,
+                "PR feedback consultation",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                List.of(
+                        new HitlQuestion(
+                                "q1",
+                                "Empty-key guard thread",
+                                null,
+                                true,
+                                List.of(
+                                        new HitlQuestionOption(
+                                                "reply-short",
+                                                "Post short acknowledgement",
+                                                null,
+                                                QuestionOptionKind.REPLY,
+                                                new HitlReplyTarget(42L, "t1", null, false, "body")),
+                                        new HitlQuestionOption(
+                                                "custom", "Other", null, QuestionOptionKind.CUSTOM, null))),
+                        new HitlQuestion(
+                                "q2",
+                                "Fix in code?",
+                                null,
+                                false,
+                                List.of(new HitlQuestionOption(
+                                        "skip", "Skip", null, QuestionOptionKind.DECISION, null)))),
+                null,
+                null,
+                null,
+                null);
     }
 
     private static ActivityHitl harnessQuestionHitl() {

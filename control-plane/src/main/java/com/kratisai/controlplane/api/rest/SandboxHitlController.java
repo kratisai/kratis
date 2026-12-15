@@ -16,6 +16,7 @@ import com.kratisai.controlplane.config.SecurityUtil;
 import com.kratisai.controlplane.model.HitlRule;
 import com.kratisai.controlplane.model.SandboxExecution;
 import com.kratisai.controlplane.model.SandboxExecutionActivity;
+import com.kratisai.controlplane.model.SandboxExecutionStatus;
 import com.kratisai.controlplane.model.User;
 import com.kratisai.controlplane.model.event.SandboxExecutionHitlResolvedEvent;
 import com.kratisai.controlplane.model.event.TeamEntityChangedEvent;
@@ -290,6 +291,8 @@ public class SandboxHitlController {
 
         if (!inBandStructuredQuestions || response != HitlResponse.ANSWERED) {
             dispatchFeedbackSteering(request, execution, kind, hitl);
+        } else if (execution.getStatus() != SandboxExecutionStatus.RUNNING) {
+            steeringAfterCommit(execution, consultAnswerSteeringPrompt(hitl, finalContent, request.feedback()));
         }
     }
 
@@ -426,6 +429,69 @@ public class SandboxHitlController {
             }
         }
         return null;
+    }
+
+    static final String CONSULTATION_UNUSABLE_NOTICE =
+            "System notice: the user answered the PR feedback consultation, but no per-question "
+                    + "decisions were recorded; continue the task appropriately or wait for explicit direction.";
+
+    /**
+     * Builds the out-of-band steering digest for a consultation answered after its consuming agent
+     * turn already ended (the in-band {@code env.hitl_resolved} delivery is dropped in that case).
+     * Reports each decision plus whether the control plane's PR reply side effects succeeded, so
+     * the agent never believes a timeout means nothing was answered.
+     */
+    static String consultAnswerSteeringPrompt(ActivityHitl hitl, Map<String, Object> content, String feedback) {
+        StringBuilder prompt =
+                new StringBuilder("System notice: the user answered the PR feedback consultation after its tool call "
+                        + "had already reported a timeout; apply these decisions now.");
+        boolean answeredAnything = false;
+        if (hitl.questions() != null && content != null && content.get("answers") instanceof Map<?, ?> answers) {
+            for (HitlQuestion question : hitl.questions()) {
+                Object rawEntry = answers.get(question.id());
+                if (!(rawEntry instanceof Map<?, ?> entry)) {
+                    continue;
+                }
+                String text = asText(entry.get("text"));
+                String optionId = asText(entry.get("optionId"));
+                String answer = text != null && !text.isBlank() ? text : selectorAnswer(question, optionId);
+                if (answer == null || answer.isBlank()) {
+                    answer = asText(entry.get("label"));
+                }
+                if (answer == null || answer.isBlank()) {
+                    continue;
+                }
+                answeredAnything = true;
+                prompt.append("\n- ").append(question.title()).append(": ").append(truncateAnswer(answer));
+                if ("reply".equals(entry.get("kind"))) {
+                    // replyUrl is only populated by providers that return one (GitHub); the recorded
+                    // flag is the single success signal across all providers.
+                    if (Boolean.TRUE.equals(entry.get("replyPosted"))) {
+                        String replyUrl = asText(entry.get("replyUrl"));
+                        prompt.append(" [PR reply posted");
+                        if (replyUrl != null) {
+                            prompt.append(": ").append(replyUrl);
+                        }
+                        prompt.append(']');
+                    } else {
+                        String replyError = asText(entry.get("replyError"));
+                        if (replyError != null) {
+                            prompt.append(" [PR reply failed: ")
+                                    .append(truncateAnswer(replyError))
+                                    .append(']');
+                        }
+                    }
+                }
+            }
+        }
+        if (feedback != null && !feedback.isBlank()) {
+            prompt.append("\nAdditional guidance: ").append(truncateAnswer(feedback.trim()));
+            answeredAnything = true;
+        }
+        if (!answeredAnything) {
+            return CONSULTATION_UNUSABLE_NOTICE;
+        }
+        return prompt.toString();
     }
 
     private static String truncateAnswer(String answer) {

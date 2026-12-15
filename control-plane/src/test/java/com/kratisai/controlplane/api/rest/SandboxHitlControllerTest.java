@@ -964,7 +964,7 @@ class SandboxHitlControllerTest {
     }
 
     @Test
-    void resolveConsultation_returnsConsolidatedPayloadWithoutOutOfBandSteering() throws Exception {
+    void resolveConsultation_answeredAfterTurnEnded_steerDigestAndRevivesExecution() throws Exception {
         registerPendingConsultation();
         markExecutionIdle();
         ResolveHitlRequest request = new ResolveHitlRequest(
@@ -990,7 +990,44 @@ class SandboxHitlControllerTest {
                         .findById(executionId)
                         .orElseThrow()
                         .getStatus())
-                .isEqualTo(SandboxExecutionStatus.IDLE);
+                .isEqualTo(SandboxExecutionStatus.RUNNING);
+        assertThat(activityRepository.findByExecutionIdAndActivityTypeOrderBySequenceAsc(
+                        executionId, ActivityType.MESSAGE))
+                .anySatisfy(row -> assertThat(row.getDescription())
+                        .contains("apply these decisions now")
+                        .contains("Null check comment: Apply the fix locally")
+                        .contains("Apply fix 1234"));
+    }
+
+    @Test
+    void resolveConsultation_answeredWhileTurnRunning_staysInBandWithoutSteering() throws Exception {
+        registerPendingConsultation();
+        ResolveHitlRequest request = new ResolveHitlRequest(
+                executionId,
+                "pr-feedback-1",
+                HitlResponse.ANSWERED,
+                null,
+                Map.of("answers", Map.of("decision", Map.of("optionId", "steer", "kind", "decision"))),
+                null,
+                null);
+        mockMvc.perform(post("/api/v1/hitl/resolve")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request))
+                        .header("Authorization", "Bearer " + userAuthToken))
+                .andExpect(status().isNoContent());
+
+        SandboxExecutionActivity activity = activityRepository
+                .findByExecutionIdAndActionId(executionId, "pr-feedback-1")
+                .orElseThrow();
+        assertThat(activity.getStatus()).isEqualTo(ActivityStatus.COMPLETED);
+        assertThat(sandboxExecutionRepository
+                        .findById(executionId)
+                        .orElseThrow()
+                        .getStatus())
+                .isEqualTo(SandboxExecutionStatus.RUNNING);
+        assertThat(activityRepository.findByExecutionIdAndActivityTypeOrderBySequenceAsc(
+                        executionId, ActivityType.MESSAGE))
+                .noneSatisfy(row -> assertThat(row.getDescription()).contains("apply these decisions now"));
     }
 
     @Test
