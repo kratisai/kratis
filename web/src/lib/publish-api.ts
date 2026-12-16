@@ -89,6 +89,12 @@ export async function rebaseExecution(
   return response.json()
 }
 
+export async function requestRebaseAndRetest(chatId: string, executionId: string): Promise<void> {
+  await fetchWithAuth(`/api/v1/chats/${chatId}/executions/${executionId}/rebase-and-retest`, {
+    method: 'POST',
+  })
+}
+
 async function fetchWithAuth(endpoint: string, options: RequestInit = {}): Promise<Response> {
   const { accessToken } = useAuthStore.getState()
   const headers: HeadersInit = {

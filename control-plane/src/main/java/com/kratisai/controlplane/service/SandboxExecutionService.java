@@ -708,6 +708,46 @@ public class SandboxExecutionService {
         }
     }
 
+    public SteerOutcome rebaseAndRetest(UUID userId, UUID chatId, UUID executionId) {
+        String baseBranch = transactionTemplate.execute(status -> {
+            SandboxExecution execution = sandboxExecutionRepository
+                    .findById(executionId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found"));
+            if (!execution.getChat().getId().equals(chatId) || execution.getEnvironment() == null) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found");
+            }
+            requireTeamMembership(userId, execution.getChat().getTeam().getId());
+            if (execution.getStatus() == SandboxExecutionStatus.COMPLETED) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Execution has already halted");
+            }
+            EnvironmentStatus envStatus = execution.getEnvironment().getStatus();
+            if (envStatus != EnvironmentStatus.CONNECTED
+                    && envStatus != EnvironmentStatus.SLEEPING
+                    && envStatus != EnvironmentStatus.PENDING_CONNECT) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Environment is not connected or sleeping");
+            }
+            String branch = execution.getTargetBranch();
+            if (branch == null || branch.isBlank()) {
+                Repository repository = execution.getRepository();
+                branch = repository == null ? null : repository.getBranch();
+            }
+            if (branch == null || branch.isBlank()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Execution has no base branch to rebase onto");
+            }
+            return branch;
+        });
+        if (!SandboxExecutionPublishService.isValidGitRefName(baseBranch)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid git branch name");
+        }
+        String prompt = ciAutomationServiceProvider.getObject().rebaseAndRetestPrompt(baseBranch);
+        SteerOutcome outcome = steerOrWakeExecution(executionId, prompt);
+        if (outcome == SteerOutcome.SKIPPED) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Execution is no longer in a state that can be steered");
+        }
+        return outcome;
+    }
+
     private List<CiSteeringPrompt.Failure> fetchFailedChecksBestEffort(UUID executionId) {
         PullRequestAgentService service = pullRequestAgentServiceProvider.getIfAvailable();
         if (service == null) {

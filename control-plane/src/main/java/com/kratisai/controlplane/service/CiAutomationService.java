@@ -294,7 +294,7 @@ public class CiAutomationService {
         return true;
     }
 
-    private static String rebaseAndRetestPrompt(String baseBranch) {
+    public String rebaseAndRetestPrompt(String baseBranch) {
         return "The publish to the remote repository failed because your changes conflict with the latest commits on "
                 + baseBranch
                 + ". Rebase your branch onto origin/"

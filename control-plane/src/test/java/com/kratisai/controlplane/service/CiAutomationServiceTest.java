@@ -506,7 +506,8 @@ class CiAutomationServiceTest {
         assertThat(promptCaptor.getValue())
                 .contains("Rebase your branch onto origin/main")
                 .contains("resolve the conflicts")
-                .contains("re-run the tests");
+                .contains("re-run the tests")
+                .isEqualTo(service.rebaseAndRetestPrompt("main"));
         verify(publishService, never()).publishPullRequest(any(), any(), any(), any());
         verify(changeSetRepository, never()).decrementCiAutoSteerCount(any());
         ArgumentCaptor<String> warningCaptor = ArgumentCaptor.forClass(String.class);

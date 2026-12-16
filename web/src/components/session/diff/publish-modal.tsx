@@ -43,13 +43,13 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { useCredentials } from '@/hooks/use-credentials'
 import { ApiError } from '@/lib/auth-api'
-import { steerExecution } from '@/lib/diff-api'
 import {
   downloadPatchFile,
   fetchPublishCapabilities,
   publishPullRequest,
   pushBranch,
   rebaseExecution,
+  requestRebaseAndRetest,
 } from '@/lib/publish-api'
 import { isSafeHttpUrl } from '@/lib/utils'
 
@@ -160,10 +160,7 @@ export function PublishModal({
   })
 
   const escalateMutation = useMutation({
-    mutationFn: () =>
-      steerExecution(chatId, executionId, {
-        prompt: `The publish to the remote repository failed because your changes conflict with the latest commits on ${defaultBaseBranch}. Rebase your branch onto origin/${defaultBaseBranch}, resolve the conflicts, re-run the tests, and make sure everything passes before the changes are pushed again.`,
-      }),
+    mutationFn: () => requestRebaseAndRetest(chatId, executionId),
     onError: (err: Error) => {
       toast.error(err.message || 'Failed to dispatch rebase & retest to the agent')
     },

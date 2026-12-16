@@ -2,13 +2,14 @@ import type { ComponentProps } from 'react'
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PublishCapabilities } from '@/types/diff-types'
 
 import { PublishModal, sanitizeBranchName } from '@/components/session/diff/publish-modal'
 import { ApiError } from '@/lib/auth-api'
-import * as diffApi from '@/lib/diff-api'
 import * as publishApi from '@/lib/publish-api'
 
 import { mockPublishCapabilities, setupFetchMock } from '../../../support/test-fetch-mocks'
@@ -351,7 +352,7 @@ describe('PublishModal', () => {
     vi.spyOn(publishApi, 'publishPullRequest').mockRejectedValue(
       new ApiError('conflict on target branch', 409),
     )
-    const steerSpy = vi.spyOn(diffApi, 'steerExecution').mockResolvedValue()
+    const rebaseRetestSpy = vi.spyOn(publishApi, 'requestRebaseAndRetest').mockResolvedValue()
 
     renderModal({ executionStatus: 'IDLE' })
 
@@ -371,8 +372,22 @@ describe('PublishModal', () => {
     fireEvent.click(escalateBtn)
 
     await waitFor(() => {
-      expect(steerSpy).toHaveBeenCalled()
+      expect(rebaseRetestSpy).toHaveBeenCalledWith(
+        'chat-123',
+        '9b3c2a3f-55b7-47a7-83ac-6b9c592f2a07',
+      )
     })
+  })
+
+  it('keeps the rebase-and-retest prompt server-owned', () => {
+    const source = readFileSync(
+      join(process.cwd(), 'src', 'components', 'session', 'diff', 'publish-modal.tsx'),
+      'utf8',
+    )
+
+    expect(source).not.toContain('conflict with the latest commits')
+    expect(source).not.toContain('Rebase your branch onto origin/')
+    expect(source).not.toContain('steerExecution')
   })
 
   it.each(['SLEEPING', 'TERMINATED'] as const)(

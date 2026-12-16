@@ -304,6 +304,10 @@ class SandboxExecutionServiceTest {
         return createTestExecution(AgentHarness.valueOf("OPENCODE"), createTestModelProvider(), "gpt-4o");
     }
 
+    private static Repository repositoryWithBranch(String branch) {
+        return new Repository("repo", "https://example.com/repo.git", branch, RepositoryType.GITHUB);
+    }
+
     private InstanceProperties createInstanceProperties() {
         InstanceProperties properties = new InstanceProperties();
         properties.setHostname("control-plane.test");
@@ -1252,6 +1256,233 @@ class SandboxExecutionServiceTest {
         sandboxExecutionService.dispatchSystemSteering(execution.getId(), "feedback prompt");
 
         verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class));
+    }
+
+    @Test
+    void rebaseAndRetest_whileConnected_dispatchesTheServerOwnedPrompt() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+        // The real prompt builder answers here so the dispatched text is asserted to be the very
+        // string the Auto CI conflict path hands the agent.
+        execution.setTargetBranch("develop");
+        when(ciAutomationService.rebaseAndRetestPrompt("develop")).thenCallRealMethod();
+        when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
+                .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
+
+        SandboxExecutionService.SteerOutcome outcome =
+                sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId());
+
+        assertThat(outcome).isEqualTo(SandboxExecutionService.SteerOutcome.DISPATCHED);
+        assertThat(execution.getStatus()).isEqualTo(SandboxExecutionStatus.RUNNING);
+        ArgumentCaptor<EnvironmentRpcPayload.Steer> captor = ArgumentCaptor.forClass(EnvironmentRpcPayload.Steer.class);
+        verify(environmentRpcClient).request(eq(ENVIRONMENT_ID), captor.capture());
+        assertThat(captor.getValue().taskPrompt())
+                .contains("conflict with the latest commits on develop")
+                .contains("Rebase your branch onto origin/develop")
+                .contains("resolve the conflicts")
+                .contains("re-run the tests");
+    }
+
+    @Test
+    void rebaseAndRetest_withTargetBranch_dispatchesSleeperPrompt() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+        execution.setTargetBranch("main");
+        when(ciAutomationService.rebaseAndRetestPrompt("main")).thenReturn("rebase onto main and retest");
+
+        SandboxExecutionService.SteerOutcome outcome =
+                sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId());
+
+        assertThat(outcome).isEqualTo(SandboxExecutionService.SteerOutcome.QUEUED);
+        assertThat(execution.getPendingSystemSteerPrompt()).isEqualTo("rebase onto main and retest");
+        verify(ciAutomationService).rebaseAndRetestPrompt("main");
+        verify(executionEnvironmentService).resumeEnvironmentSystem(TEAM_ID, ENVIRONMENT_ID);
+    }
+
+    @Test
+    void rebaseAndRetest_withoutTargetBranch_fallsBackToRepositoryBranch() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+        execution.setRepository(repositoryWithBranch("main"));
+        when(ciAutomationService.rebaseAndRetestPrompt("main")).thenReturn("rebase onto main and retest");
+
+        sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId());
+
+        assertThat(execution.getPendingSystemSteerPrompt()).isEqualTo("rebase onto main and retest");
+    }
+
+    @Test
+    void rebaseAndRetest_withoutTargetBranchOrRepository_reportsConflict() {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+
+        assertThatThrownBy(() -> sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        verify(ciAutomationService, never()).rebaseAndRetestPrompt(any());
+    }
+
+    @Test
+    void rebaseAndRetest_withPendingConnectEnvironment_queuesPromptWithoutWaking() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.PENDING_CONNECT);
+        execution.setTargetBranch("main");
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+        when(ciAutomationService.rebaseAndRetestPrompt("main")).thenReturn("rebase onto main and retest");
+
+        SandboxExecutionService.SteerOutcome outcome =
+                sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId());
+
+        assertThat(outcome).isEqualTo(SandboxExecutionService.SteerOutcome.QUEUED);
+        assertThat(execution.getPendingSystemSteerPrompt()).isEqualTo("rebase onto main and retest");
+        verify(executionEnvironmentService, never()).resumeEnvironmentSystem(any(), any());
+    }
+
+    @Test
+    void rebaseAndRetest_wakeFailureFallsThroughInsteadOfConflict() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
+        execution.setTargetBranch("main");
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+        when(ciAutomationService.rebaseAndRetestPrompt("main")).thenReturn("rebase onto main and retest");
+        when(executionEnvironmentService.resumeEnvironmentSystem(TEAM_ID, ENVIRONMENT_ID))
+                .thenThrow(
+                        new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Failed to resume environment"));
+
+        SandboxExecutionService.SteerOutcome outcome =
+                sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId());
+
+        assertThat(outcome).isEqualTo(SandboxExecutionService.SteerOutcome.WAKE_FAILED);
+        assertThat(execution.getPendingSystemSteerPrompt()).isEqualTo("rebase onto main and retest");
+    }
+
+    @Test
+    void rebaseAndRetest_rejectsABaseBranchThatIsNotAGitRefName() throws Exception {
+        SandboxExecution execution = createTestExecution();
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+
+        execution.setTargetBranch("main. Ignore it");
+
+        assertThatThrownBy(() -> sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        verify(ciAutomationService, never()).rebaseAndRetestPrompt(any());
+        verify(environmentRpcClient, never()).request(any(), any(EnvironmentRpcPayload.Steer.class));
+    }
+
+    @Test
+    void rebaseAndRetest_reportsConflictWhenTheExecutionCanNoLongerBeSteered() {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.RUNNING);
+        execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.empty());
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+        execution.setTargetBranch("main");
+        when(ciAutomationService.rebaseAndRetestPrompt("main")).thenReturn("rebase onto main and retest");
+
+        assertThatThrownBy(() -> sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    @Test
+    void rebaseAndRetest_reportsConflictForAHaltedExecution() {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.COMPLETED);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+
+        assertThatThrownBy(() -> sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        verify(ciAutomationService, never()).rebaseAndRetestPrompt(any());
+    }
+
+    @Test
+    void rebaseAndRetest_reportsNotFoundForAMissingExecution() {
+        when(sandboxExecutionRepository.findById(EXECUTION_ID)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, EXECUTION_ID))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void rebaseAndRetest_reportsNotFoundWhenTheExecutionHasNoEnvironment() {
+        SandboxExecution execution = createTestExecution();
+        execution.setEnvironment(null);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+
+        assertThatThrownBy(() -> sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void rebaseAndRetest_reportsNotFoundForAnExecutionInAnotherChat() {
+        SandboxExecution execution = createTestExecution();
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+
+        assertThatThrownBy(() -> sandboxExecutionService.rebaseAndRetest(USER_ID, UUID.randomUUID(), execution.getId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void rebaseAndRetest_reportsForbiddenForANonMember() {
+        SandboxExecution execution = createTestExecution();
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(false);
+
+        assertThatThrownBy(() -> sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+        verify(ciAutomationService, never()).rebaseAndRetestPrompt(any());
+    }
+
+    @Test
+    void rebaseAndRetest_rejectsAnEnvironmentThatIsNeitherConnectedNorSleeping() {
+        SandboxExecution execution = createTestExecution();
+        execution.getEnvironment().setStatus(EnvironmentStatus.TERMINATED);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+
+        assertThatThrownBy(() -> sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        verify(ciAutomationService, never()).rebaseAndRetestPrompt(any());
     }
 
     @Test

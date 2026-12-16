@@ -69,6 +69,17 @@ public class ChatExecutionController {
         return ResponseEntity.accepted().build();
     }
 
+    @PostMapping("/{chatId}/executions/{executionId}/rebase-and-retest")
+    @Operation(
+            summary = "Rebase and retest",
+            description = "Resumes a sleeping sandbox if needed and steers the agent to rebase onto the "
+                    + "default base branch, resolve conflicts, and re-run tests after a publish conflict")
+    public ResponseEntity<Void> rebaseAndRetest(@PathVariable UUID chatId, @PathVariable UUID executionId) {
+        UUID userId = SecurityUtil.getCurrentUserId();
+        sandboxExecutionService.rebaseAndRetest(userId, chatId, executionId);
+        return ResponseEntity.accepted().build();
+    }
+
     @PostMapping("/{chatId}/executions/{executionId}/halt")
     @Operation(summary = "Halt execution", description = "Ends an execution; purging any redundant resources")
     public ResponseEntity<Void> haltExecution(@PathVariable UUID chatId, @PathVariable UUID executionId) {
