@@ -8,9 +8,21 @@
   "createdAt": "2026-10-20T17:32:12.672Z",
   "detail": {
     "plan": [
-      { "content": "Setup repo", "priority": "high", "status": "in_progress" },
-      { "content": "Implement feature", "priority": "medium", "status": "pending" },
-      { "content": "Run tests", "priority": "low", "status": "completed" }
+      {
+        "content": "Setup repo",
+        "priority": "high",
+        "status": "in_progress"
+      },
+      {
+        "content": "Implement feature",
+        "priority": "medium",
+        "status": "pending"
+      },
+      {
+        "content": "Run tests",
+        "priority": "low",
+        "status": "completed"
+      }
     ]
   }
 }

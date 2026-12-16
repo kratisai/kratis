@@ -8,6 +8,8 @@ import type {
   PlanActivity,
   PreviewActivity,
   PublishActivity,
+  ResumeActivity,
+  SleepActivity,
   ThinkingActivity,
   ToolExecutionActivity,
   WarningActivity,
@@ -37,6 +39,7 @@ export function formatActivityLog(activities: Activity[], executionId: string): 
     '',
   ]
   for (const activity of activities) {
+    if (isTransientActivity(activity)) continue
     lines.push(...formatActivity(activity), '')
   }
   return lines.join('\n')
@@ -62,6 +65,9 @@ function formatActivity(activity: Activity): string[] {
       return formatPreview(activity)
     case 'publish':
       return formatPublish(activity)
+    case 'resume':
+    case 'sleep':
+      return formatTransition(activity)
     case 'thinking':
       return formatThinking(activity)
     case 'tool_execution':
@@ -198,6 +204,13 @@ function formatToolExecution(activity: ToolExecutionActivity): string[] {
   return lines
 }
 
+function formatTransition(activity: ResumeActivity | SleepActivity): string[] {
+  const label = activity.type === 'sleep' ? 'Sleep' : 'Resume'
+  const lines = [`[${label}] ${activity.description}`]
+  formatCommon(lines, activity)
+  return lines
+}
+
 function formatWarning(activity: WarningActivity): string[] {
   const lines = [`[Warning] ${activity.message}`]
   formatCommon(lines, activity)
@@ -209,4 +222,13 @@ function indent(line: string): string {
     .split('\n')
     .map((part) => `  ${part}`)
     .join('\n')
+}
+
+/**
+ * Sleep and resume transitions describe the agent's condition, not the audit trail, so they stay
+ * out of the exported log. They remain in the server-side audit trail. An ended turn stays in the
+ * export because it closes a unit of work.
+ */
+function isTransientActivity(activity: Activity): boolean {
+  return activity.type === 'sleep' || activity.type === 'resume'
 }

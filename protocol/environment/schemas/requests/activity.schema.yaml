@@ -7,9 +7,10 @@ required:
 - status
 - executionId
 properties:
-  # CP-originated types (END_TURN, PUBLISH, ATTACHMENT, PREVIEW) live only in
-  # the client schema: the connector cannot mint them. ERROR is absent because
-  # the connector has no ActivityTypeError constant and never emits one.
+  # CP-originated types (SLEEP, RESUME, END_TURN, PUBLISH, ATTACHMENT, PREVIEW)
+  # live only in the client schema: the control plane records them itself. ERROR is
+  # absent because the connector has no ActivityTypeError constant and never
+  # emits one.
   activityType:
     type: string
     enum:

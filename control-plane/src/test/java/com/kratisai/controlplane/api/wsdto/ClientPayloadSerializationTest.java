@@ -36,6 +36,20 @@ class ClientPayloadSerializationTest {
     }
 
     @Test
+    void executionActivityResult_serializesTransientFlagForSleepActivity() {
+        JsonNode json = objectMapper.valueToTree(new ExecutionActivityResult(
+                UUID.randomUUID(),
+                ActivityType.SLEEP,
+                "Claude Code has gone to sleep",
+                null,
+                ActivityStatus.COMPLETED,
+                null,
+                CREATED_AT.toString()));
+
+        assertThat(json.get("activityType").asText()).isEqualTo("SLEEP");
+    }
+
+    @Test
     void executionActivityResult_serializesPresentActionIdAndDetail() {
         ActivityDetail detail = ActivityDetail.forTool(ActivityKind.EXECUTE, "Running tests", 0, false);
         JsonNode json = objectMapper.valueToTree(new ExecutionActivityResult(

@@ -21,8 +21,10 @@ build (`ProtocolConformanceTest`, `protocol_conformance_test.go`,
 the code closed set that owns that wire position, at any nesting depth — the walkers in all
 three suites compare member sets, not just shapes, and each suite carries a negative
 self-test proving the gate can fail. The environment `activityType` set is deliberately a
-strict subset of the client set: CP-originated types (`END_TURN`, `PUBLISH`, `ATTACHMENT`,
-`PREVIEW`) never travel through `env.activity`, because the control plane mints their URLs.
+strict subset of the client set: CP-originated types (`SLEEP`, `RESUME`, `END_TURN`, `PUBLISH`,
+`ATTACHMENT`, `PREVIEW`) never travel through `env.activity`, because the control plane records them itself:
+it persists the sleep/resume/turn-completion transitions, and it mints the URLs for the
+publish/attachment/preview family.
 
 ## High-level conventions
 

@@ -8,6 +8,8 @@ public enum ActivityType {
     RESEARCH("RESEARCH"),
     EDITED("EDITED"),
     END_TURN("END_TURN"),
+    SLEEP("SLEEP"),
+    RESUME("RESUME"),
     COMMAND("COMMAND"),
     MESSAGE("MESSAGE"),
     ELICITATION("ELICITATION"),
@@ -27,6 +29,10 @@ public enum ActivityType {
     @JsonValue
     public String getValue() {
         return value;
+    }
+
+    public boolean isTransient() {
+        return this == SLEEP || this == RESUME || this == END_TURN;
     }
 
     public static ActivityType fromString(String val) {

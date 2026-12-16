@@ -6,7 +6,7 @@ import type { CreateHitlRuleRequest } from '@/types/hitl-rule-types'
 import type { ExecutionActivityResult, HitlResponse } from '@/types/websocket-types'
 
 import { previewTitle } from '@/lib/activity-groups'
-import { reduceExecutionActivityEvents } from '@/store/activity-reducer'
+import { isTransientActivity, reduceExecutionActivityEvents } from '@/store/activity-reducer'
 import { useAuthStore } from '@/store/auth-store'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || ''
@@ -19,6 +19,11 @@ interface ExecutionActivityState {
   expandAll: (executionId: string) => void
   handleActivityEvent: (result: ExecutionActivityResult) => void
   handleActivityEvents: (results: ExecutionActivityResult[]) => void
+  /**
+   * The most recent transient state transition per execution (SLEEP, RESUME, END_TURN). It drives the
+   * transient status bar and is cleared as soon as regular work arrives.
+   */
+  latestTransientActivity: Record<string, Activity | null>
   resolveHitl: (
     executionId: string,
     actionId: string,
@@ -36,6 +41,9 @@ export function activityCommand(activity: Activity): string {
     return activity.command
   }
   if (activity.type === 'end_turn') {
+    return activity.description
+  }
+  if (activity.type === 'sleep' || activity.type === 'resume') {
     return activity.description
   }
   const detail = activity.detail
@@ -68,6 +76,10 @@ export function activityTitle(activity: Activity): string {
       return previewTitle(activity)
     case 'publish':
       return activity.detail?.title ?? 'Published changes'
+    case 'resume':
+      return 'Resumed'
+    case 'sleep':
+      return 'Sleeping'
     case 'thinking':
       return activity.thought.split('\n')[0].trim() || 'Thinking'
     case 'tool_execution': {
@@ -105,6 +117,19 @@ async function fetchWithAuth(url: string, options: RequestInit = {}): Promise<Re
   }
 
   return window.fetch(`${API_BASE_URL}${url}`, { ...options, headers })
+}
+
+/**
+ * The transient status is the newest transient row as long as no regular activity arrived after it.
+ * Reconnecting clients rebuild it from the replayed items, so the bar survives a dropped socket.
+ */
+function latestTransientOf(activities: Activity[]): Activity | null {
+  for (let index = activities.length - 1; index >= 0; index -= 1) {
+    const activity = activities[index]
+    if (!isTransientActivity(activity)) return null
+    return activity
+  }
+  return null
 }
 
 function toolTarget(detail: ActivityDetail | undefined): string | undefined {
@@ -152,12 +177,13 @@ export const useActivityStore = create<ExecutionActivityState>((set, get) => ({
   },
   clearActivities: (executionId: string) => {
     set((state) => {
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { [executionId]: _removed, ...rest } = state.activitiesByExecution
-      return { activitiesByExecution: rest }
+      const activitiesByExecution = { ...state.activitiesByExecution }
+      delete activitiesByExecution[executionId]
+      const latestTransientActivity = { ...state.latestTransientActivity }
+      delete latestTransientActivity[executionId]
+      return { activitiesByExecution, latestTransientActivity }
     })
   },
-
   collapseAll: (executionId: string) => {
     set((state) => {
       const existing = state.activitiesByExecution[executionId] ?? []
@@ -210,21 +236,30 @@ export const useActivityStore = create<ExecutionActivityState>((set, get) => ({
       }
 
       let activitiesByExecution = state.activitiesByExecution
+      let latestTransientActivity = state.latestTransientActivity
       let changed = false
       for (const [executionId, events] of resultsByExecution) {
         const existing = activitiesByExecution[executionId] ?? []
         const { changed: executionChanged, items } = reduceExecutionActivityEvents(existing, events)
-        if (!executionChanged) continue
+        const transient = latestTransientOf(items)
+        const previousTransient = latestTransientActivity[executionId] ?? null
+        if (!executionChanged && transient === previousTransient) continue
         if (!changed) {
           activitiesByExecution = { ...activitiesByExecution }
+          latestTransientActivity = { ...latestTransientActivity }
           changed = true
         }
-        activitiesByExecution[executionId] = items
+        if (executionChanged) {
+          activitiesByExecution[executionId] = items
+        }
+        latestTransientActivity[executionId] = transient
       }
 
-      return changed ? { activitiesByExecution } : state
+      return changed ? { activitiesByExecution, latestTransientActivity } : state
     })
   },
+
+  latestTransientActivity: {},
 
   resolveHitl: async (
     executionId: string,

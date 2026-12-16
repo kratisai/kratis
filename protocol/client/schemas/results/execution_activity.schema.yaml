@@ -24,6 +24,8 @@ properties:
     - "RESEARCH"
     - "EDITED"
     - "END_TURN"
+    - "SLEEP"
+    - "RESUME"
     - "COMMAND"
     - "MESSAGE"
     - "ELICITATION"

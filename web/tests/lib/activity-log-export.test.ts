@@ -3,8 +3,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type {
   AttachmentActivity,
   CommandExecutionActivity,
+  EndTurnActivity,
   PreviewActivity,
   PublishActivity,
+  ResumeActivity,
+  SleepActivity,
   ThinkingActivity,
   ToolExecutionActivity,
 } from '@/types/execution-activity-types'
@@ -51,6 +54,36 @@ const toolActivity: ToolExecutionActivity = {
   thought: 'Searching for TypeScript files',
   toolName: 'file_search',
   type: 'tool_execution',
+}
+
+const sleepActivity: SleepActivity = {
+  collapsed: true,
+  description: 'Claude Code has gone to sleep',
+  endedAt: '2024-06-15T10:31:00.000Z',
+  executionId: EXECUTION_ID,
+  id: 'transition-1',
+  startedAt: '2024-06-15T10:31:00.000Z',
+  state: 'completed',
+  type: 'sleep',
+}
+
+const resumeActivity: ResumeActivity = {
+  ...sleepActivity,
+  description: 'Claude Code has resumed',
+  id: 'transition-2',
+  type: 'resume',
+}
+
+const endTurnActivity: EndTurnActivity = {
+  actionId: 'turn:prompt-1',
+  collapsed: true,
+  description: 'Agent turn complete (end_turn)',
+  endedAt: '2024-06-15T10:31:00.000Z',
+  executionId: EXECUTION_ID,
+  id: 'turn-1',
+  startedAt: '2024-06-15T10:31:00.000Z',
+  state: 'completed',
+  type: 'end_turn',
 }
 
 describe('formatActivityLog', () => {
@@ -187,6 +220,22 @@ describe('formatActivityLog', () => {
 
     expect(text).toContain('[Publish] Published changes')
     expect(text).not.toContain('Preview URL:')
+  })
+})
+
+describe('formatActivityLog transient filtering', () => {
+  it('omits sleep and resume transitions from the exported log', () => {
+    const text = formatActivityLog([sleepActivity, commandActivity, resumeActivity], EXECUTION_ID)
+
+    expect(text).not.toContain('has gone to sleep')
+    expect(text).not.toContain('has resumed')
+    expect(text).toContain('npm run build')
+  })
+
+  it('keeps the end-turn audit item in the exported log', () => {
+    const text = formatActivityLog([commandActivity, endTurnActivity], EXECUTION_ID)
+
+    expect(text).toContain('[End Turn] Agent turn complete (end_turn)')
   })
 })
 

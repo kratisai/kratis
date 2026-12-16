@@ -103,6 +103,91 @@ describe('activity-store', () => {
     })
   })
 
+  describe('handleActivityEvent transient transitions', () => {
+    it('does not collapse the previous activity when a transient transition arrives', () => {
+      const store = useActivityStore.getState()
+      store.handleActivityEvent(
+        activityResult({
+          actionId: 'msg-1',
+          activityType: 'MESSAGE',
+          description: 'agent reply',
+          detail: { messageId: 'msg-1', role: 'agent' },
+          status: 'completed',
+        }),
+      )
+      store.handleActivityEvent(
+        activityResult({
+          activityType: 'SLEEP',
+          description: 'Claude Code has gone to sleep',
+          status: 'completed',
+        }),
+      )
+
+      const activities = useActivityStore.getState().activitiesByExecution['exec-1']
+      expect(activities[0]).toMatchObject({ collapsed: false, state: 'completed', type: 'message' })
+      expect(activities[1]).toMatchObject({ type: 'sleep' })
+    })
+
+    it('tracks the latest transient activity and clears it when regular work arrives', () => {
+      const store = useActivityStore.getState()
+      store.handleActivityEvent(
+        activityResult({
+          activityType: 'SLEEP',
+          description: 'Claude Code has gone to sleep',
+          status: 'completed',
+        }),
+      )
+
+      expect(useActivityStore.getState().latestTransientActivity['exec-1']).toMatchObject({
+        type: 'sleep',
+      })
+
+      store.handleActivityEvent(
+        activityResult({
+          actionId: 'tc-1',
+          activityType: 'RESEARCH',
+          description: 'Reading main.go',
+        }),
+      )
+
+      expect(useActivityStore.getState().latestTransientActivity['exec-1']).toBeNull()
+    })
+
+    it('reports a resume transition as the latest transient activity', () => {
+      const store = useActivityStore.getState()
+      store.handleActivityEvent(
+        activityResult({
+          activityType: 'RESUME',
+          description: 'Claude Code has resumed',
+          status: 'completed',
+        }),
+      )
+
+      expect(useActivityStore.getState().latestTransientActivity['exec-1']).toMatchObject({
+        type: 'resume',
+      })
+    })
+  })
+
+  describe('clearActivities transient cleanup', () => {
+    it('drops the stored transient status for the execution', () => {
+      const store = useActivityStore.getState()
+      store.handleActivityEvent(
+        activityResult({
+          activityType: 'SLEEP',
+          description: 'Agent has gone to sleep',
+          status: 'completed',
+        }),
+      )
+      expect(useActivityStore.getState().latestTransientActivity['exec-1']).not.toBeNull()
+
+      store.clearActivities('exec-1')
+
+      expect(useActivityStore.getState().activitiesByExecution['exec-1']).toBeUndefined()
+      expect(useActivityStore.getState().latestTransientActivity['exec-1']).toBeUndefined()
+    })
+  })
+
   describe('handleActivityEvent terminal errors', () => {
     it('creates an error activity carrying the agent message and exit code', () => {
       const store = useActivityStore.getState()

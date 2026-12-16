@@ -75,7 +75,7 @@ public class ExecutionActivityPersistenceService {
         if (actionId == null || actionId.isBlank()) {
             return insert(executionId, activityType, description, null, status, lifecycle);
         }
-        if (activityType == ActivityType.END_TURN || activityType == ActivityType.PUBLISH) {
+        if (activityType == ActivityType.PUBLISH) {
             return insert(executionId, activityType, description, actionId, status, lifecycle);
         }
         return repository
@@ -407,7 +407,7 @@ public class ExecutionActivityPersistenceService {
         AgentHarness harness = execution.getHarness();
         String description = (harness != null ? harness.getName() : "Agent") + " has gone to sleep";
         SandboxExecutionActivity row =
-                recordActivity(executionId, ActivityType.MESSAGE, description, null, ActivityStatus.COMPLETED, null);
+                recordActivity(executionId, ActivityType.SLEEP, description, null, ActivityStatus.COMPLETED, null);
         publishActivity(execution.getChat().getTeam().getId(), row);
     }
 
@@ -420,7 +420,7 @@ public class ExecutionActivityPersistenceService {
         AgentHarness harness = execution.getHarness();
         String description = (harness != null ? harness.getName() : "Agent") + " has resumed";
         SandboxExecutionActivity row =
-                recordActivity(executionId, ActivityType.MESSAGE, description, null, ActivityStatus.COMPLETED, null);
+                recordActivity(executionId, ActivityType.RESUME, description, null, ActivityStatus.COMPLETED, null);
         publishActivity(execution.getChat().getTeam().getId(), row);
     }
 

@@ -869,3 +869,29 @@ html:not(.dark) .diff-tailwindcss-wrapper .diff-style-root,
   padding-top: 2px !important;
   padding-bottom: 2px !important;
 }
+
+/* Slow drifting "zzz" indicator for the transient sleeping status. */
+@keyframes transient-sleep-drift {
+  0% {
+    opacity: 0.45;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+  100% {
+    opacity: 0.45;
+    transform: translateY(0);
+  }
+}
+
+.transient-sleep-indicator {
+  animation: transient-sleep-drift 3.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .transient-sleep-indicator {
+    animation: none;
+  }
+}

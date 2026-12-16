@@ -284,6 +284,21 @@ class ExecutionActivityPersistenceServiceTest {
     }
 
     @Test
+    void recordActivity_transientActivityWithActionIdMergesExistingRow() {
+        UUID executionId = UUID.randomUUID();
+        SandboxExecutionActivity existing = row(
+                executionId, 1, "sleep-1", ActivityType.SLEEP, ActivityStatus.IN_PROGRESS, "Agent has gone to sleep");
+        when(repository.findByExecutionIdAndActionId(executionId, "sleep-1")).thenReturn(Optional.of(existing));
+
+        service.recordActivity(
+                executionId, ActivityType.SLEEP, "Agent has gone to sleep", "sleep-1", ActivityStatus.COMPLETED, null);
+
+        assertThat(existing.getStatus()).isEqualTo(ActivityStatus.COMPLETED);
+        verify(repository).save(existing);
+        verify(repository, never()).nextSequence(executionId);
+    }
+
+    @Test
     void recordActivity_withUnknownActionId_insertsNewRow() {
         UUID executionId = UUID.randomUUID();
         when(repository.findByExecutionIdAndActionId(executionId, "tc-1")).thenReturn(Optional.empty());
@@ -1361,7 +1376,7 @@ class ExecutionActivityPersistenceServiceTest {
     }
 
     @Test
-    void recordHarnessSleep_recordsMessageAndPublishesEvent() {
+    void recordHarnessSleep_recordsSleepActivityAndPublishesEvent() {
         UUID executionId = UUID.randomUUID();
         UUID teamId = UUID.randomUUID();
 
@@ -1385,17 +1400,50 @@ class ExecutionActivityPersistenceServiceTest {
                 executionId,
                 1,
                 null,
-                ActivityType.MESSAGE,
+                ActivityType.SLEEP,
                 ActivityStatus.COMPLETED,
                 "Claude Code has gone to sleep");
-
         ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
         verify(eventPublisher).publishEvent(eventCaptor.capture());
         SandboxExecutionActivityEvent event = (SandboxExecutionActivityEvent) eventCaptor.getValue();
         assertThat(event.teamId()).isEqualTo(teamId);
         assertThat(event.executionId()).isEqualTo(executionId);
-        assertThat(event.activityType()).isEqualTo(ActivityType.MESSAGE);
+        assertThat(event.activityType()).isEqualTo(ActivityType.SLEEP);
         assertThat(event.description()).isEqualTo("Claude Code has gone to sleep");
+    }
+
+    @Test
+    void recordHarnessResume_recordsResumeTransitionAndPublishesEvent() {
+        UUID executionId = UUID.randomUUID();
+        UUID teamId = UUID.randomUUID();
+
+        Team team = new Team();
+        team.setId(teamId);
+        ChatEntity chat = new ChatEntity();
+        chat.setId(UUID.randomUUID());
+        chat.setTeam(team);
+
+        SandboxExecution execution = new SandboxExecution();
+        execution.setId(executionId);
+        execution.setChat(chat);
+        execution.setHarness(AgentHarness.valueOf("CLAUDE_CODE"));
+        when(executionRepository.findById(executionId)).thenReturn(Optional.of(execution));
+        when(repository.nextSequence(executionId)).thenReturn(1L);
+
+        service.recordHarnessResume(executionId);
+
+        assertInsertedRow(
+                capturedSave(),
+                executionId,
+                1,
+                null,
+                ActivityType.RESUME,
+                ActivityStatus.COMPLETED,
+                "Claude Code has resumed");
+        ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        SandboxExecutionActivityEvent event = (SandboxExecutionActivityEvent) eventCaptor.getValue();
+        assertThat(event.activityType()).isEqualTo(ActivityType.RESUME);
     }
 
     @Test

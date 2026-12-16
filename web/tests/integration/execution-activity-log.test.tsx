@@ -1304,6 +1304,36 @@ describe('Execution Activity Log', () => {
     }
   })
 
+  it('renders transient transition rows without crashing the log', async () => {
+    const ws = setupConnected()
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'SLEEP',
+      'Agent has gone to sleep',
+      'completed',
+      'transition-sleep-1',
+      undefined,
+      '2026-10-20T17:32:10.000Z',
+    )
+    triggerMockExecutionActivity(ws, EXECUTION_ID, 'RESEARCH', 'Reading main.go', 'in_progress', 'tc-1')
+    triggerMockExecutionActivity(
+      ws,
+      EXECUTION_ID,
+      'RESUME',
+      'Agent has resumed',
+      'completed',
+      'transition-resume-1',
+      undefined,
+      '2026-10-20T17:32:20.000Z',
+    )
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(await screen.findByText('Reading main.go')).toBeInTheDocument()
+    expect(useActivityStore.getState().activitiesByExecution[EXECUTION_ID].filter((a) => a.type === 'sleep' || a.type === 'resume')).toHaveLength(2)
+  })
+
   it('keeps the user steering bubble visible when all activities are collapsed', async () => {
     const ws = setupConnected()
     triggerMockExecutionActivity(

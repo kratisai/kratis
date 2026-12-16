@@ -17,10 +17,12 @@ import type { Activity } from '@/types/execution-activity-types'
 import { ExecutionDiffTab } from '@/components/session/diff/execution-diff-tab'
 import { SteeringBar } from '@/components/session/diff/steering-bar'
 import { ExecutionActivityLog } from '@/components/session/execution-activity-log'
+import { harnessDisplayName } from '@/components/session/execution-harness-badge'
 import { ExecutionUsageSummary } from '@/components/session/execution-usage-summary'
 import { AllowAllPermissionsToggle } from '@/components/topic/allow-all-permissions-toggle'
 import { CiSteeringToggle } from '@/components/topic/ci-steering-toggle'
 import { PrCiStatus } from '@/components/topic/pr-ci-status'
+import { TransientActivityStatus } from '@/components/topic/transient-activity-status'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -81,6 +83,10 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
   const activities = useActivityStore((state) =>
     executionId ? (state.activitiesByExecution[executionId] ?? EMPTY_ACTIVITIES) : EMPTY_ACTIVITIES,
   )
+  const latestTransientActivity = useActivityStore((state) =>
+    executionId ? (state.latestTransientActivity[executionId] ?? null) : null,
+  )
+  const agentName = execution?.harness ? harnessDisplayName(execution.harness) : undefined
 
   useEffect(() => {
     if (!executionId) return
@@ -311,6 +317,24 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
             </div>
           </div>
         )}
+
+        {/*
+          Transient agent status: directly below the activity log, above the steering bar. The
+          container is a row-direction flex box, so the bar is positioned out of flow: it spans the
+          log width (max-w-4xl, like the log column) and clears the steering bar's height.
+        */}
+        <div
+          className="pointer-events-none fixed inset-x-0 bottom-[max(5rem,calc(env(safe-area-inset-bottom)+4.5rem))] z-20 px-3 md:absolute md:bottom-20"
+          data-testid="transient-activity-status-slot"
+        >
+          <div className="mx-auto w-full max-w-4xl">
+            <TransientActivityStatus
+              activity={latestTransientActivity}
+              agentName={agentName}
+              environmentStatus={environmentStatus}
+            />
+          </div>
+        </div>
 
         {/* Continuous Steering & Publish Bar */}
         <SteeringBar
