@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { toast } from 'sonner'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -92,7 +92,7 @@ describe('ExecutionStageView', () => {
       isPending: false,
       mutate: haltMutateMock,
     } as unknown as ReturnType<typeof useHaltExecution>)
-    useActivityStore.setState({ activitiesByExecution: {} })
+    useActivityStore.setState({ activitiesByExecution: {}, latestTransientActivity: {} })
     useExecutionStore.setState({
       logs: {},
       subscriberCounts: {},
@@ -296,6 +296,33 @@ describe('ExecutionStageView', () => {
 
     const bar = screen.getByTestId('steering-bar')
     expect(bar).toHaveClass('fixed', 'md:absolute')
+  })
+
+  it('positions the transient status bar out of flow, below the log and above the steering bar', async () => {
+    renderView()
+
+    act(() => {
+      useActivityStore.setState({
+        latestTransientActivity: {
+          'exec-1': {
+            actionId: 'transition-SLEEP-1',
+            collapsed: true,
+            description: 'OpenCode has gone to sleep',
+            endedAt: '2026-01-01T00:00:00.000Z',
+            executionId: 'exec-1',
+            id: 'activity-1',
+              startedAt: '2026-01-01T00:00:00.000Z',
+            state: 'completed',
+            type: 'sleep',
+          },
+        },
+      })
+    })
+
+    const slot = screen.getByTestId('transient-activity-status-slot')
+    expect(slot).toHaveClass('fixed', 'md:absolute')
+    expect(slot).not.toHaveClass('flex-1')
+    expect(screen.getByTestId('transient-activity-status')).toBeInTheDocument()
   })
 
   it('shows a sleeping banner and resumes the environment', async () => {

@@ -16,8 +16,8 @@ const (
 
 // ActivityTypes must equal the activityType enum in
 // protocol/environment/schemas/requests/activity.schema.yaml; the protocol
-// conformance test fails otherwise. CP-originated types (END_TURN, PUBLISH,
-// ATTACHMENT, PREVIEW) are intentionally absent: the control plane mints them.
+// conformance test fails otherwise. CP-originated types (SLEEP, RESUME, END_TURN, PUBLISH,
+// ATTACHMENT, PREVIEW) are intentionally absent: the control plane records them itself.
 var ActivityTypes = []ActivityType{
 	ActivityTypeThinking,
 	ActivityTypeResearch,

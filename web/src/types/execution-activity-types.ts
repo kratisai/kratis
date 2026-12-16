@@ -50,6 +50,8 @@ export type Activity =
   | PlanActivity
   | PreviewActivity
   | PublishActivity
+  | ResumeActivity
+  | SleepActivity
   | ThinkingActivity
   | ToolExecutionActivity
   | WarningActivity
@@ -66,6 +68,8 @@ export type ActivityType =
   | 'plan'
   | 'preview'
   | 'publish'
+  | 'resume'
+  | 'sleep'
   | 'thinking'
   | 'tool_execution'
   | 'warning'
@@ -164,6 +168,24 @@ export interface PublishActivity extends BaseActivity {
   providerType?: string
   prUrl?: string
   type: 'publish'
+}
+
+/**
+ * A resume transition of the agent. It carries no audit content of its own; the status bar renders
+ * it as the agent's current state.
+ */
+export interface ResumeActivity extends BaseActivity {
+  description: string
+  type: 'resume'
+}
+
+/**
+ * A sleep transition of the agent. It carries no audit content of its own; the status bar renders it
+ * as the agent's current state.
+ */
+export interface SleepActivity extends BaseActivity {
+  description: string
+  type: 'sleep'
 }
 
 export interface ThinkingActivity extends BaseActivity {

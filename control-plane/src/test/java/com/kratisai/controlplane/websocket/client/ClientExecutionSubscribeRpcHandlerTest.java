@@ -90,6 +90,30 @@ class ClientExecutionSubscribeRpcHandlerTest {
     }
 
     @Test
+    void handle_replaysTransientActivityWithItsTransientFlag() {
+        when(executionRepository.findById(executionId)).thenReturn(Optional.of(execution()));
+        when(teamMemberRepository.existsByTeamIdAndUserId(teamId, userId)).thenReturn(true);
+        SandboxExecutionActivity activity = new SandboxExecutionActivity(
+                executionId,
+                1,
+                null,
+                ActivityType.SLEEP,
+                ActivityStatus.COMPLETED,
+                "Claude Code has gone to sleep",
+                null);
+        activity.setCreatedAt(CREATED_AT);
+        when(activityPersistenceService.getActivities(executionId)).thenReturn(List.of(activity));
+        when(activityPersistenceService.detailOf(any())).thenReturn(null);
+
+        StepVerifier.create(handler.handle("ws-1", 1, new ClientRpcPayload.ExecutionSubscribe(executionId.toString())))
+                .assertNext(payload -> {
+                    ClientPayload.ExecutionActivityResult result = (ClientPayload.ExecutionActivityResult) payload;
+                    assertThat(result.activityType()).isEqualTo(ActivityType.SLEEP);
+                })
+                .verifyComplete();
+    }
+
+    @Test
     void handle_duplicateSubscription_acknowledgesWithoutReplayingAgain() {
         when(executionRepository.findById(executionId)).thenReturn(Optional.of(execution()));
         when(teamMemberRepository.existsByTeamIdAndUserId(teamId, userId)).thenReturn(true);

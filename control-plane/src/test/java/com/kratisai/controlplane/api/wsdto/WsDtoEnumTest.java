@@ -60,6 +60,15 @@ class WsDtoEnumTest {
     }
 
     @Test
+    void activityType_transientSetIsExactlyTheStateTransitions() {
+        for (ActivityType type : ActivityType.values()) {
+            boolean expected =
+                    type == ActivityType.SLEEP || type == ActivityType.RESUME || type == ActivityType.END_TURN;
+            assertThat(type.isTransient()).as("%s transiency", type).isEqualTo(expected);
+        }
+    }
+
+    @Test
     void activityStatus_valuesAndLookup() {
         assertThat(ActivityStatus.PENDING.getValue()).isEqualTo("pending");
         assertThat(ActivityStatus.IN_PROGRESS.getValue()).isEqualTo("in_progress");

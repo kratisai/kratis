@@ -57,6 +57,10 @@ export function deriveAttachmentGroups(activities: Activity[]): ActivityRenderIt
   }
 
   for (const activity of activities) {
+    // Transient transitions drive the status bar, not the audit list.
+    if (activity.type === 'sleep' || activity.type === 'resume') {
+      continue
+    }
     if (activity.type !== 'attachment') {
       flush()
       renderItems.push({ activity, kind: 'single' })

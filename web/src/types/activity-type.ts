@@ -8,6 +8,8 @@ export const WIRE_ACTIVITY_TYPES = [
   'RESEARCH',
   'EDITED',
   'END_TURN',
+  'SLEEP',
+  'RESUME',
   'COMMAND',
   'MESSAGE',
   'ELICITATION',

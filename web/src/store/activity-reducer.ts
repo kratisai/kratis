@@ -11,6 +11,8 @@ import type {
   PlanActivity,
   PreviewActivity,
   PublishActivity,
+  ResumeActivity,
+  SleepActivity,
   ThinkingActivity,
   ToolExecutionActivity,
   WarningActivity,
@@ -28,6 +30,7 @@ type ActivityBucket =
   | 'plan'
   | 'preview'
   | 'publish'
+  | 'sleep'
   | 'thinking'
   | 'tool'
   | 'warning'
@@ -38,6 +41,14 @@ interface ActivityIndex {
 }
 
 type ToolRecord = CommandExecutionActivity | ToolExecutionActivity
+
+/**
+ * Transiency is derived from the activity type (SLEEP, RESUME, END_TURN map onto the internal
+ * `sleep`, `resume` and `end_turn` activities); there is no separate persisted flag.
+ */
+export function isTransientActivity(activity: Activity): boolean {
+  return activity.type === 'sleep' || activity.type === 'resume' || activity.type === 'end_turn'
+}
 
 export function reduceExecutionActivityEvents(
   existing: Activity[],
@@ -87,8 +98,16 @@ function addToIndex(index: ActivityIndex, item: Activity, position: number): voi
 function appendIndexed(items: Activity[], index: ActivityIndex, activity: Activity): void {
   const last = items.at(-1)
   // A superseded terminal activity collapses once the next one arrives. Plan,
-  // preview, publish, and attachment rows stay open as reference material.
-  if (last && isTerminalState(last.state) && !last.collapsed && !staysExpanded(last)) {
+  // preview, publish, and attachment rows stay open as reference material. A
+  // transient state transition (SLEEP, RESUME, END_TURN) is not new work, so it
+  // must never fold away the activity the reader is currently looking at.
+  if (
+    !isTransientActivity(activity) &&
+    last &&
+    isTerminalState(last.state) &&
+    !last.collapsed &&
+    !staysExpanded(last)
+  ) {
     items[items.length - 1] = { ...last, collapsed: true }
   }
   items.push(activity)
@@ -342,6 +361,30 @@ function applyActivityEvent(
     return true
   }
 
+  if (activityType === 'SLEEP' || activityType === 'RESUME') {
+    const type = activityType === 'SLEEP' ? 'sleep' : 'resume'
+    const action = actionId ?? `${type}-${result.createdAt}`
+    const idx = findByAction(index, 'sleep', action)
+    const common = {
+      actionId: action,
+      collapsed: true,
+      description,
+      endedAt: result.createdAt,
+      executionId,
+      id: idx >= 0 ? items[idx].id : nextActivityId(),
+      startedAt: result.createdAt,
+      state: 'completed' as const,
+    }
+    const activity: ResumeActivity | SleepActivity =
+      type === 'sleep' ? { ...common, type: 'sleep' } : { ...common, type: 'resume' }
+    if (idx >= 0) {
+      setIndexed(items, index, idx, activity)
+    } else {
+      appendIndexed(items, index, activity)
+    }
+    return true
+  }
+
   if (activityType === 'PUBLISH') {
     const publishActionId = actionId ?? `pub-${nextActivityId()}`
     const idx = findByAction(index, 'publish', publishActionId)
@@ -496,6 +539,9 @@ function bucketFor(activityType: Activity['type']): ActivityBucket {
       return 'tool'
     case 'error':
       return 'error'
+    case 'resume':
+    case 'sleep':
+      return 'sleep'
     default:
       return activityType
   }
