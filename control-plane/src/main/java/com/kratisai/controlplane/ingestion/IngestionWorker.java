@@ -261,18 +261,16 @@ public class IngestionWorker {
                 ignored -> null);
 
         synopsisService.synthesize(batchId, batchLogger);
-        BatchActivator.Activation activation;
         try {
-            activation = batchActivator.activate(batchId, batchLogger, cloneResult.commitHash());
+            batchActivator.activate(batchId, batchLogger, cloneResult.commitHash(), activation -> {
+                String elapsed = formatDuration(System.nanoTime() - batchStartNanos);
+                return "Ingestion completed in " + elapsed + ": " + activation.relationsWritten()
+                        + " relations written, " + activation.superseded() + " superseded.";
+            });
         } catch (SQLException e) {
             throw new RuntimeException("Activation failed for batch " + batchId + ": " + e.getMessage(), e);
         }
 
-        String elapsed = formatDuration(System.nanoTime() - batchStartNanos);
-        batchLogger.info(
-                "SUCCESS",
-                "Ingestion completed in " + elapsed + ": " + activation.relationsWritten() + " relations written, "
-                        + activation.superseded() + " superseded.");
         return cloneResult;
     }
 

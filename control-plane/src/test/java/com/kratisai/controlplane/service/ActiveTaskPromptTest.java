@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -60,6 +61,13 @@ class ActiveTaskPromptTest {
         assertThat(prompt).contains("Approval prompts WILL be answered via HITL");
         assertThat(prompt).contains("Canonical task copy: " + activeTaskPath());
         assertThat(prompt).contains("Keep command output bounded");
+        assertThat(prompt).contains("Prefer task-specific tools over ad-hoc scripting");
+        assertThat(prompt).contains("check available skills and platform tools");
+        String guidanceLines = prompt.lines()
+                .filter(line -> line.contains("Prefer task-specific tools")
+                        || line.contains("platform tools before writing generic shell."))
+                .collect(Collectors.joining("\n"));
+        assertThat(guidanceLines).isNotEmpty().doesNotContain("kratis").doesNotContain("sandbox-");
         assertThat(prompt).contains("Execute the user's task systematically: prepare, execute and verify.");
         assertThat(prompt).contains("First, Prepare the environment.");
         assertThat(prompt).contains("Inspect `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`");
@@ -126,6 +134,17 @@ class ActiveTaskPromptTest {
         assertThat(document).contains("$TESTCONTAINERS_HOST_OVERRIDE");
         assertThat(document).contains("## OUTPUT (platform, immutable)");
         assertThat(document).contains("Keep command output bounded");
+        assertThat(document).contains("## TOOLS (platform, immutable)");
+        assertThat(document).contains("Prefer task-specific tools over ad-hoc scripting");
+        // Order guard: TOOLS section sits between OUTPUT and REPORT.
+        assertThat(document.indexOf("## OUTPUT (platform, immutable)"))
+                .isLessThan(document.indexOf("## TOOLS (platform, immutable)"));
+        assertThat(document.indexOf("## TOOLS (platform, immutable)"))
+                .isLessThan(document.indexOf("## REPORT (platform, immutable)"));
+        String toolsSection = document.substring(
+                document.indexOf("## TOOLS (platform, immutable)"),
+                document.indexOf("## REPORT (platform, immutable)"));
+        assertThat(toolsSection).doesNotContain("kratis").doesNotContain("sandbox-");
         assertThat(document).contains("## REPORT (platform, immutable)");
         assertThat(document).contains("### Report");
         assertThat(document).contains("- [ ] Evidence shared — command + printed URL:");

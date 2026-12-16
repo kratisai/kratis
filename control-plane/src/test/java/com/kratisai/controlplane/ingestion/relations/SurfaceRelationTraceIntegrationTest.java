@@ -162,7 +162,10 @@ class SurfaceRelationTraceIntegrationTest {
         synthesize(providerBatch, context.team().getId(), provider);
         synthesize(consumerBatch, context.team().getId(), subject);
         activator.activate(
-                providerBatch.getId(), logger(providerBatch, context.team().getId()), "provider-commit");
+                providerBatch.getId(),
+                logger(providerBatch, context.team().getId()),
+                "provider-commit",
+                completed -> "Ingestion completed in test.");
 
         PromptMatcher matching = PromptMatcher.builder()
                 .contains("Compare the supplied surface pairs")
@@ -194,7 +197,10 @@ class SurfaceRelationTraceIntegrationTest {
                 .build();
         fakeChatModel.addMatcher(matching);
         BatchActivator.Activation activation = activator.activate(
-                consumerBatch.getId(), logger(consumerBatch, context.team().getId()), "consumer-commit");
+                consumerBatch.getId(),
+                logger(consumerBatch, context.team().getId()),
+                "consumer-commit",
+                completed -> "Ingestion completed in test.");
 
         assertThat(matching.getMatchCount()).isEqualTo(1);
         assertThat(activation.relationsWritten()).isEqualTo(1);
@@ -277,7 +283,11 @@ class SurfaceRelationTraceIntegrationTest {
                 .response("{\"matches\":[]}")
                 .maxMatches(2)
                 .build());
-        activator.activate(thirdBatch.getId(), logger(thirdBatch, context.team().getId()), "third-commit");
+        activator.activate(
+                thirdBatch.getId(),
+                logger(thirdBatch, context.team().getId()),
+                "third-commit",
+                completed -> "Ingestion completed in test.");
         transactions.executeWithoutResult(
                 status -> assertThat(relations.findAll()).singleElement().satisfies(relation -> {
                     assertThat(relation.getState()).isEqualTo(RelationState.CURRENT);

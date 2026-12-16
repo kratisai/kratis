@@ -188,6 +188,10 @@ class IngestionWorkerComponentTest {
                             ingestionBatchRepository.findById(batch.getId()).orElseThrow();
                     assertThat(finishedBatch.getStatus()).isEqualTo(IngestionStatus.SUCCESS);
                     assertThat(finishedBatch.getCommitHash()).isNotNull();
+                    // The SUCCESS row commits atomically with the SUCCESS transition, so a
+                    // status-polling reader can never observe one without the other.
+                    assertThat(ingestionBatchLogService.getLogsForBatch(batch.getId()))
+                            .anySatisfy(log -> assertThat(log.getStep()).isEqualTo("SUCCESS"));
                 });
 
         // Assert that the CtxNodes were correctly parsed and persisted by

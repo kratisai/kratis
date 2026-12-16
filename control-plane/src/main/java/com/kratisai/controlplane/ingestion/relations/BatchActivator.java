@@ -2,18 +2,21 @@ package com.kratisai.controlplane.ingestion.relations;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.kratisai.controlplane.ingestion.IngestionBatchLogService;
 import com.kratisai.controlplane.ingestion.IngestionBatchLogService.BatchLogger;
 import com.kratisai.controlplane.model.Ceiling;
 import com.kratisai.controlplane.model.CtxRepoRelation;
 import com.kratisai.controlplane.model.CtxSurface;
 import com.kratisai.controlplane.model.Direction;
 import com.kratisai.controlplane.model.IngestionBatch;
+import com.kratisai.controlplane.model.IngestionBatchLog;
 import com.kratisai.controlplane.model.IngestionStatus;
 import com.kratisai.controlplane.model.Nature;
 import com.kratisai.controlplane.model.RelationState;
 import com.kratisai.controlplane.repository.CtxRepoRelationRepository;
 import com.kratisai.controlplane.repository.CtxRepoSynopsisRepository;
 import com.kratisai.controlplane.repository.CtxSurfaceRepository;
+import com.kratisai.controlplane.repository.IngestionBatchLogRepository;
 import com.kratisai.controlplane.repository.IngestionBatchRepository;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -22,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -34,6 +38,7 @@ public class BatchActivator {
     private final CtxSurfaceRepository ctxSurfaceRepository;
     private final CtxRepoRelationRepository ctxRepoRelationRepository;
     private final CtxRepoSynopsisRepository ctxRepoSynopsisRepository;
+    private final IngestionBatchLogRepository ingestionBatchLogRepository;
     private final CrossRepoMatchingService crossRepoMatchingService;
     private final TeamActivationLock teamActivationLock;
     private final ObjectMapper objectMapper;
@@ -44,6 +49,7 @@ public class BatchActivator {
             CtxSurfaceRepository ctxSurfaceRepository,
             CtxRepoRelationRepository ctxRepoRelationRepository,
             CtxRepoSynopsisRepository ctxRepoSynopsisRepository,
+            IngestionBatchLogRepository ingestionBatchLogRepository,
             CrossRepoMatchingService crossRepoMatchingService,
             TeamActivationLock teamActivationLock,
             ObjectMapper objectMapper,
@@ -52,6 +58,7 @@ public class BatchActivator {
         this.ctxSurfaceRepository = ctxSurfaceRepository;
         this.ctxRepoRelationRepository = ctxRepoRelationRepository;
         this.ctxRepoSynopsisRepository = ctxRepoSynopsisRepository;
+        this.ingestionBatchLogRepository = ingestionBatchLogRepository;
         this.crossRepoMatchingService = crossRepoMatchingService;
         this.teamActivationLock = teamActivationLock;
         this.objectMapper = objectMapper;
@@ -65,19 +72,16 @@ public class BatchActivator {
 
     record RelationKey(UUID otherBatchId, Nature nature) {}
 
-    public Activation activate(UUID batchId, BatchLogger batchLogger, String commitHash) throws SQLException {
+    public Activation activate(
+            UUID batchId, BatchLogger batchLogger, String commitHash, Function<Activation, String> successMessage)
+            throws SQLException {
         UUID teamId = loadBatch(batchId).getRepository().getTeam().getId();
         try (TeamActivationLock.TeamLock ignored = teamActivationLock.acquire(teamId)) {
             Prepared prepared = transactionTemplate.execute(status -> prepare(batchId, teamId));
             CrossRepoMatchingService.InferenceResult result =
                     crossRepoMatchingService.infer(batchId, prepared.subject(), prepared.others(), batchLogger);
-            Activation activation =
-                    transactionTemplate.execute(status -> activateLocked(batchId, prepared, result, commitHash));
-            batchLogger.info(
-                    "ACTIVATE_BATCH",
-                    "Batch activated; " + result.accepted().size() + " surface matches accepted and "
-                            + result.discarded() + " rejected.");
-            return activation;
+            return transactionTemplate.execute(
+                    status -> activateLocked(batchId, prepared, result, commitHash, successMessage));
         }
     }
 
@@ -132,7 +136,11 @@ public class BatchActivator {
     }
 
     private Activation activateLocked(
-            UUID batchId, Prepared prepared, CrossRepoMatchingService.InferenceResult result, String commitHash) {
+            UUID batchId,
+            Prepared prepared,
+            CrossRepoMatchingService.InferenceResult result,
+            String commitHash,
+            Function<Activation, String> successMessage) {
         IngestionBatch subject = loadBatch(batchId);
         UUID teamId = subject.getRepository().getTeam().getId();
         List<UUID> expected = prepared.others().stream()
@@ -196,7 +204,27 @@ public class BatchActivator {
         subject.setActive(true);
         ingestionBatchRepository.saveAndFlush(subject);
         ingestionBatchRepository.deactivateOtherBatches(subject.getRepository().getId(), subject.getId());
-        return new Activation(grouped.size(), superseded);
+        // The terminal log rows commit with the SUCCESS transition itself: a rolled-back
+        // activation then leaves no stale success row, and a status poller can never observe a
+        // SUCCESS batch without its completion row.
+        journal(
+                subject,
+                "INFO",
+                "ACTIVATE_BATCH",
+                "Batch activated; " + result.accepted().size() + " surface matches accepted and " + result.discarded()
+                        + " rejected.");
+        Activation activation = new Activation(grouped.size(), superseded);
+        journal(subject, "INFO", "SUCCESS", successMessage.apply(activation));
+        return activation;
+    }
+
+    private void journal(IngestionBatch batch, String level, String step, String message) {
+        ingestionBatchLogRepository.save(new IngestionBatchLog(
+                batch,
+                batch.getRepository().getTeam().getId(),
+                level,
+                step,
+                IngestionBatchLogService.boundMessage(message)));
     }
 
     private String citations(List<CrossRepoMatchingService.AcceptedProposal> proposals) {
