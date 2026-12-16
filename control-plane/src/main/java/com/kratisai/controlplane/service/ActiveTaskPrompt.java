@@ -48,6 +48,11 @@ public final class ActiveTaskPrompt {
             A single multi-megabyte command result can exceed the model context window and abort the run.
             """;
 
+    // A purpose-built tool already encodes addressing, retry, and audit behavior; ad-hoc shell
+    // for the same job silently drifts from it.
+    private static final String TOOL_GUIDANCE = "Prefer task-specific tools over ad-hoc scripting: check available "
+            + "skills and platform tools before writing generic shell.";
+
     private ActiveTaskPrompt() {}
 
     public static String withTaskPointer(String promptText, String activeTaskPath) {
@@ -82,6 +87,7 @@ public final class ActiveTaskPrompt {
                  subproject) and any repo `skills` for build/setup instructions
                  - Install toolchains and project dependencies. The `sandbox-package-install` skill \
                  covers system packages, language toolchains, and project dependencies.
+                 - %s
 
                 Next execute the task.
                  - Plan. Before edits: extract the Definition of Done (canvas acceptance plus \
@@ -115,7 +121,7 @@ public final class ActiveTaskPrompt {
                 ### User Task follows - use the above structure to fully deliver this task
                 =====================================
                 %s
-                """.formatted(activeTaskPath, OUTPUT_GUIDANCE, canvas);
+                """.formatted(activeTaskPath, OUTPUT_GUIDANCE, TOOL_GUIDANCE, canvas);
     }
 
     // The skills section ships as a marker pair with a placeholder only: the sidecar renders and
@@ -158,6 +164,10 @@ public final class ActiveTaskPrompt {
 
                 %s
 
+                ## TOOLS (platform, immutable)
+
+                %s
+
                 ## REPORT (platform, immutable)
 
                 Report once, at the end of the task, after the Definition of Done gates pass.
@@ -195,6 +205,7 @@ public final class ActiveTaskPrompt {
                         GUIDANCE_PLACEHOLDER,
                         DOCKER_GUIDANCE,
                         OUTPUT_GUIDANCE,
+                        TOOL_GUIDANCE,
                         canvasHash,
                         AGENT_SCRATCH_HEADING);
     }

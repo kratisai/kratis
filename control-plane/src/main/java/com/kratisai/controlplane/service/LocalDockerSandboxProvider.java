@@ -177,9 +177,30 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
             logger.info("No runner container or suspended state for environment {}; nothing to preserve", envId);
             return false;
         }
+        // The tar export walks the container's live writable layer, so background writes of a
+        // live agent (git clones, package installs) tear the commit with "archive/tar: write
+        // too long". Suspend ends in teardown right after, so stop the container first and
+        // snapshot a filesystem no process can mutate.
+        stopRunnerContainer(runnerRef);
         commitSnapshot(envKey, runnerRef);
         terminateSandboxResources(envKey);
         return true;
+    }
+
+    // Best effort: a runner the daemon cannot stop keeps the previous unfrozen commit path
+    // (still guarded by the transient retry), and a stopped runner is committed as-is, which
+    // is fully deterministic compared to the running one.
+    private void stopRunnerContainer(String runnerRef) {
+        try {
+            ProcessExecutor.ProcessResult result =
+                    processExecutor.execute(List.of("docker", "stop", runnerRef), null, null);
+            if (result.exitCode() != 0) {
+                logger.warn(
+                        "Could not stop runner {} before snapshot; committing without a stopped filesystem", runnerRef);
+            }
+        } catch (IOException | InterruptedException e) {
+            logger.warn("Failed to stop runner before snapshot: {}", runnerRef, e);
+        }
     }
 
     @Override

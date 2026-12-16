@@ -1188,7 +1188,14 @@ class LocalDockerSandboxProviderTest {
         assertThat(provider.suspend(envUuid)).isTrue();
 
         String snapshotRef = "kratis-snapshot-" + envUuid + ":latest";
-        verify(mockProcessExecutor)
+        // The tar export walks the container's live writable layer, so background writes of a
+        // live agent can tear the diff; suspend snapshots a stopped filesystem instead.
+        InOrder suspendSequence = inOrder(mockProcessExecutor);
+        suspendSequence
+                .verify(mockProcessExecutor)
+                .execute(eq(List.of("docker", "stop", "runner-container-id")), any(), any());
+        suspendSequence
+                .verify(mockProcessExecutor)
                 .execute(
                         eq(List.of(
                                 "docker",
@@ -1235,6 +1242,47 @@ class LocalDockerSandboxProviderTest {
 
         // A failed docker invocation is not an absence verdict: the caller must fail open.
         assertThatThrownBy(() -> provider.suspend(envUuid)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void testSuspendKeepsCommittingWhenTheDaemonCannotStopTheRunner() throws Exception {
+        UUID envUuid = UUID.randomUUID();
+        AtomicInteger imageLookups = new AtomicInteger();
+        when(mockProcessExecutor.execute(any(), any(), any())).thenAnswer(invocation -> {
+            List<String> cmd = invocation.getArgument(0);
+            if (cmd.equals(List.of("docker", "stop", "runner-container-id"))) {
+                return new ProcessExecutor.ProcessResult(1, "container is paused".getBytes());
+            }
+            if (cmd.contains("inspect") && cmd.stream().anyMatch(arg -> arg.contains("kratis-snapshot-"))) {
+                return imageLookups.getAndIncrement() == 0
+                        ? new ProcessExecutor.ProcessResult(1, "".getBytes())
+                        : new ProcessExecutor.ProcessResult(0, "new-image-id".getBytes());
+            }
+            if ((cmd.size() >= 5 && cmd.get(0).equals("docker") && cmd.get(1).equals("rm"))
+                    || (cmd.size() >= 4
+                            && cmd.get(0).equals("docker")
+                            && cmd.get(1).equals("network")
+                            && cmd.get(2).equals("rm"))) {
+                removedInTest.add(cmd.getLast());
+                return new ProcessExecutor.ProcessResult(0, "".getBytes());
+            }
+            if (cmd.contains("ps")) {
+                return removedInTest.contains("runner-container-id")
+                        ? new ProcessExecutor.ProcessResult(0, "".getBytes())
+                        : new ProcessExecutor.ProcessResult(0, "runner-container-id\n".getBytes());
+            }
+            return defaultMockResult(cmd);
+        });
+
+        // A daemon-side stop failure degrades to the unfrozen commit instead of wedging the
+        // environment in a state that can never suspend.
+        assertThat(provider.suspend(envUuid)).isTrue();
+        verify(mockProcessExecutor)
+                .execute(
+                        argThat(cmd ->
+                                cmd.contains("commit") && cmd.contains("kratis-snapshot-" + envUuid + ":latest")),
+                        any(),
+                        any());
     }
 
     @Test

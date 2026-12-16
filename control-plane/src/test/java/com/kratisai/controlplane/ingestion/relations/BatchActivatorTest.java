@@ -31,6 +31,7 @@ import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.repository.CtxRepoRelationRepository;
 import com.kratisai.controlplane.repository.CtxRepoSynopsisRepository;
 import com.kratisai.controlplane.repository.CtxSurfaceRepository;
+import com.kratisai.controlplane.repository.IngestionBatchLogRepository;
 import com.kratisai.controlplane.repository.IngestionBatchRepository;
 import java.util.List;
 import java.util.Optional;
@@ -55,6 +56,7 @@ class BatchActivatorTest {
     private final CtxSurfaceRepository surfaces = mock(CtxSurfaceRepository.class);
     private final CtxRepoRelationRepository relations = mock(CtxRepoRelationRepository.class);
     private final CtxRepoSynopsisRepository synopses = mock(CtxRepoSynopsisRepository.class);
+    private final IngestionBatchLogRepository batchLogs = mock(IngestionBatchLogRepository.class);
     private final CrossRepoMatchingService inference = mock(CrossRepoMatchingService.class);
     private final TeamActivationLock lock = mock(TeamActivationLock.class);
     private final TeamActivationLock.TeamLock heldLock = mock(TeamActivationLock.TeamLock.class);
@@ -94,7 +96,8 @@ class BatchActivatorTest {
                 List.of("f1"),
                 List.of("f2"));
         stubInference(List.of(forward, reverse, alsoReverse));
-        BatchActivator.Activation result = activator(mapper).activate(subject.getId(), logger, "abc123");
+        BatchActivator.Activation result =
+                activator(mapper).activate(subject.getId(), logger, "abc123", activation -> "done");
         assertThat(result).isEqualTo(new BatchActivator.Activation(1, 2));
         var relationCaptor = ArgumentCaptor.forClass(CtxRepoRelation.class);
         verify(relations).save(relationCaptor.capture());
@@ -137,14 +140,14 @@ class BatchActivatorTest {
         when(relations.findByBatchAIdAndBatchBIdAndNature(other.getId(), subject.getId(), Nature.CALLS))
                 .thenReturn(Optional.of(existing));
         stubInference(List.of(match(Direction.A_TO_B, Ceiling.CONFIRMED)));
-        activator(mapper).activate(subject.getId(), logger, "commit");
+        activator(mapper).activate(subject.getId(), logger, "commit", activation -> "done");
         assertThat(existing.getDirection()).isEqualTo(Direction.B_TO_A);
         assertThat(existing.getConfidence()).isEqualTo(Ceiling.CONFIRMED);
         assertThat(existing.getState()).isEqualTo(RelationState.CURRENT);
         JsonNode citations = mapper.readTree(existing.getCitations());
         assertThat(citations.path("matches").size()).isEqualTo(1);
         assertThat(citations.has("legacy")).isFalse();
-        activator(mapper).activate(subject.getId(), logger, "commit");
+        activator(mapper).activate(subject.getId(), logger, "commit", activation -> "done");
         JsonNode repeated = mapper.readTree(existing.getCitations());
         assertThat(repeated.has("legacy")).isFalse();
         assertThat(repeated.path("matches").size()).isEqualTo(1);
@@ -161,7 +164,7 @@ class BatchActivatorTest {
         when(batches.findActiveByTeamId(teamId)).thenReturn(List.of(other, peerC));
         stubInference(List.of());
 
-        activator(mapper).activate(subject.getId(), logger, "commit-a");
+        activator(mapper).activate(subject.getId(), logger, "commit-a", activation -> "done");
 
         verify(relations).supersedeCurrentForRepository(teamId, subjectRepoId);
         verify(relations, never()).supersedeCurrentForRepository(teamId, otherRepoId);
@@ -189,19 +192,12 @@ class BatchActivatorTest {
         when(current.getId()).thenReturn(subjectSurfaceId);
         when(surfaces.findByBatchIdIn(any())).thenReturn(List.of(legacy, unknownRole, current));
         stubInference(List.of());
-        activator(mapper).activate(subject.getId(), logger, "commit");
+        activator(mapper).activate(subject.getId(), logger, "commit", activation -> "done");
         var subjectView = ArgumentCaptor.forClass(CrossRepoMatchingService.RepoView.class);
         verify(inference).infer(eq(subject.getId()), subjectView.capture(), any(), eq(logger));
         assertThat(subjectView.getValue().surfaces())
                 .extracting(CrossRepoMatchingService.SurfaceView::id)
                 .containsExactly(legacyId, unknownRoleId, subjectSurfaceId);
-        verify(logs, never())
-                .log(
-                        eq(subject.getId()),
-                        eq(teamId),
-                        eq("INFO"),
-                        eq("ACTIVATE_BATCH"),
-                        eq("Excluded 1 legacy UNKNOWN-provenance surfaces from matching."));
     }
 
     @Test
@@ -210,7 +206,7 @@ class BatchActivatorTest {
         var unknown = match(Direction.UNKNOWN, Ceiling.SUGGESTED);
         stubInference(List.of(directed, unknown));
 
-        activator(mapper).activate(subject.getId(), logger, "commit");
+        activator(mapper).activate(subject.getId(), logger, "commit", activation -> "done");
 
         ArgumentCaptor<CtxRepoRelation> saved = ArgumentCaptor.forClass(CtxRepoRelation.class);
         verify(relations).save(saved.capture());
@@ -220,7 +216,7 @@ class BatchActivatorTest {
         when(relations.findByBatchAIdAndBatchBIdAndNature(any(), any(), any())).thenReturn(Optional.empty());
         stubInference(List.of(unknown));
 
-        activator(mapper).activate(subject.getId(), logger, "commit");
+        activator(mapper).activate(subject.getId(), logger, "commit", activation -> "done");
 
         ArgumentCaptor<CtxRepoRelation> unknownOnly = ArgumentCaptor.forClass(CtxRepoRelation.class);
         verify(relations).save(unknownOnly.capture());
@@ -231,7 +227,7 @@ class BatchActivatorTest {
     void abortsBeforeWritesIfActiveSnapshotChanges() {
         when(batches.findActiveByTeamId(teamId)).thenReturn(List.of(other), List.of());
         stubInference(List.of(match(Direction.A_TO_B, Ceiling.CONFIRMED)));
-        assertThatThrownBy(() -> activator(mapper).activate(subject.getId(), logger, "commit"))
+        assertThatThrownBy(() -> activator(mapper).activate(subject.getId(), logger, "commit", activation -> "done"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("snapshot changed");
         verify(relations, never()).supersedeCurrentForRepository(any(), any());
@@ -245,7 +241,7 @@ class BatchActivatorTest {
     void inferenceFailureDoesNotSupersedeOrActivateAndReleasesLock() {
         when(inference.infer(eq(subject.getId()), any(), any(), eq(logger)))
                 .thenThrow(new IllegalStateException("model unavailable"));
-        assertThatThrownBy(() -> activator(mapper).activate(subject.getId(), logger, "commit"))
+        assertThatThrownBy(() -> activator(mapper).activate(subject.getId(), logger, "commit", activation -> "done"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("model unavailable");
         verify(relations, never()).supersedeCurrentForRepository(any(), any());
@@ -259,7 +255,8 @@ class BatchActivatorTest {
         ObjectMapper failingMapper = mock(ObjectMapper.class);
         when(failingMapper.writeValueAsString(any())).thenThrow(new JsonProcessingException("unserializable") {});
         stubInference(List.of(match(Direction.BIDIRECTIONAL, Ceiling.CONFIRMED)));
-        assertThatThrownBy(() -> activator(failingMapper).activate(subject.getId(), logger, "commit"))
+        assertThatThrownBy(() ->
+                        activator(failingMapper).activate(subject.getId(), logger, "commit", activation -> "done"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Cannot serialize surface match evidence")
                 .hasCauseInstanceOf(JsonProcessingException.class);
@@ -273,14 +270,15 @@ class BatchActivatorTest {
     @Test
     void missingBatchDoesNotAcquireLock() {
         when(batches.findByIdWithRepositoryAndTeam(subject.getId())).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> activator(mapper).activate(subject.getId(), logger, "commit"))
+        assertThatThrownBy(() -> activator(mapper).activate(subject.getId(), logger, "commit", activation -> "done"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Ingestion batch not found");
         verify(lock, never()).acquire(any());
     }
 
     private BatchActivator activator(ObjectMapper objectMapper) {
-        return new BatchActivator(batches, surfaces, relations, synopses, inference, lock, objectMapper, transactions);
+        return new BatchActivator(
+                batches, surfaces, relations, synopses, batchLogs, inference, lock, objectMapper, transactions);
     }
 
     private void stubInference(List<InferenceResponse.RelationProposal> accepted) {

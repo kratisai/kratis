@@ -41,7 +41,7 @@ public class IngestionBatchLogService {
                 java.sql.Timestamp.from(Instant.now()));
     }
 
-    static String boundMessage(String message) {
+    public static String boundMessage(String message) {
         if (message == null) {
             return "";
         }
