@@ -1,5 +1,7 @@
 package com.kratisai.controlplane.e2e;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kratisai.controlplane.api.wsdto.ActivityType;
 import com.kratisai.controlplane.model.AgentHarness;
 import com.kratisai.controlplane.model.ModelProvider;
@@ -9,6 +11,8 @@ import com.kratisai.controlplane.testsupport.SpringIntegrationTest;
 import com.kratisai.controlplane.testsupport.llm.HttpRequestMatcher;
 import com.kratisai.controlplane.testsupport.llm.LlmMockScenarios;
 import com.kratisai.controlplane.testsupport.llm.LlmResponseBuilders;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -53,7 +57,6 @@ class CodexExecutionRealTest extends AbstractAgentExecutionRealTest {
     protected void configureWireMockScenario() {
         LlmMockScenarios.openAiCompat(wireMockLlmServer);
 
-        // Codex uses OpenAI Responses API (SSE streaming) with write_file/execute_command
         wireMockLlmServer.addMatcher(HttpRequestMatcher.builder()
                 .contains("\"tools\"")
                 .sseResponse(
@@ -72,10 +75,8 @@ class CodexExecutionRealTest extends AbstractAgentExecutionRealTest {
                 .maxMatches(1)
                 .build());
 
-        // Catch-all: completion text (follow-up requests after tool execution)
         wireMockLlmServer.addMatcher(HttpRequestMatcher.builder()
-                .notContains("\"tools\"")
-                .notContains("\"function_call_output\"")
+                .condition(body -> countFunctionCallOutputs(body) >= 2)
                 .sseResponse(LlmResponseBuilders.responsesSseText("Task complete."))
                 .maxMatches(2)
                 .build());
@@ -83,13 +84,32 @@ class CodexExecutionRealTest extends AbstractAgentExecutionRealTest {
 
     @Override
     protected int getExpectedMinimumLlmRequests() {
-        // Initial tool call + tool result = at least 2
         return 2;
     }
 
     @Override
     protected int getExpectedHitlRequestCount() {
         return 0;
+    }
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private static int countFunctionCallOutputs(String body) {
+        try {
+            JsonNode input = MAPPER.readTree(body).path("input");
+            if (!input.isArray()) {
+                return 0;
+            }
+            int count = 0;
+            for (JsonNode item : input) {
+                if ("function_call_output".equals(item.path("type").asText())) {
+                    count++;
+                }
+            }
+            return count;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     @Override
