@@ -544,38 +544,44 @@ public class SandboxExecutionService {
         }
     }
 
-    @Transactional
     public void steerExecution(UUID userId, UUID chatId, UUID executionId, SteerExecutionRequest request) {
         Objects.requireNonNull(request, "request is required");
-        ChatEntity chat = chatRepository
-                .findById(chatId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat not found"));
+        transactionTemplate.executeWithoutResult(status -> {
+            ChatEntity chat = chatRepository
+                    .findById(chatId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat not found"));
 
-        requireTeamMembership(userId, chat.getTeam().getId());
+            requireTeamMembership(userId, chat.getTeam().getId());
 
-        SandboxExecution execution = sandboxExecutionRepository
-                .findById(executionId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found"));
+            SandboxExecution execution = sandboxExecutionRepository
+                    .findById(executionId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found"));
 
-        if (!execution.getChat().getId().equals(chatId)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Execution does not belong to chat");
-        }
+            if (!execution.getChat().getId().equals(chatId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Execution does not belong to chat");
+            }
 
-        ExecutionEnvironment environment = execution.getEnvironment();
-        if (environment == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Execution has no associated environment");
-        }
-        if (environment.getStatus() != EnvironmentStatus.CONNECTED) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "Environment is not awake; resume it before steering");
-        }
-        if (execution.getStatus() == SandboxExecutionStatus.COMPLETED) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST, "Completed executions cannot be steered; start a new execution");
-        }
+            ExecutionEnvironment environment = execution.getEnvironment();
+            if (environment == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Execution has no associated environment");
+            }
+            if (execution.getStatus() == SandboxExecutionStatus.COMPLETED) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Completed executions cannot be steered; start a new execution");
+            }
+        });
 
         String compiledPrompt = compileSteeringPrompt(request);
-        beginAndDispatchTurn(execution, compiledPrompt);
+        SteerOutcome outcome = steerOrWakeExecution(executionId, compiledPrompt);
+        if (outcome == SteerOutcome.SKIPPED) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Execution is no longer in a state that can be steered");
+        }
+        if (outcome == SteerOutcome.WAKE_FAILED) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Failed to wake the environment; the prompt is queued until the environment resumes");
+        }
     }
 
     public SteerOutcome dispatchSystemSteering(UUID executionId, String promptText) {

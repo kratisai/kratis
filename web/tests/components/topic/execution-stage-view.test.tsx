@@ -325,7 +325,7 @@ describe('ExecutionStageView', () => {
     expect(screen.getByTestId('transient-activity-status')).toBeInTheDocument()
   })
 
-  it('shows a sleeping banner and resumes the environment', async () => {
+  it('does not render a sleeping banner or manual resume action when asleep', async () => {
     const user = userEvent.setup()
     vi.mocked(useChatExecutions).mockReturnValue({
       data: [
@@ -342,12 +342,42 @@ describe('ExecutionStageView', () => {
 
     renderView()
 
-    expect(screen.getByTestId('execution-sleeping-banner')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /resume environment/i }))
-    expect(resumeMutateMock).toHaveBeenCalledWith('env-1')
+    expect(screen.queryByTestId('execution-sleeping-banner')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /activity log options/i }))
+    expect(screen.queryByRole('menuitem', { name: /resume environment/i })).toBeNull()
+    expect(resumeMutateMock).not.toHaveBeenCalled()
   })
 
-  it('offers Resume environment from the options menu when asleep', async () => {
+  it('keeps passive actions passive while the environment is asleep', async () => {
+    const user = userEvent.setup()
+    vi.mocked(downloadPatchFile).mockResolvedValue(undefined)
+    vi.mocked(useChatExecutions).mockReturnValue({
+      data: [
+        {
+          ...completedExecution(),
+          completedAt: null,
+          environmentId: 'env-1',
+          environmentStatus: 'SLEEPING',
+          status: 'IDLE',
+        },
+      ],
+      refetch: vi.fn(),
+    } as unknown as ReturnType<typeof useChatExecutions>)
+
+    renderView()
+
+    await user.click(screen.getByRole('button', { name: /activity log options/i }))
+    await user.click(screen.getByRole('menuitem', { name: /export activity log/i }))
+    await user.click(screen.getByRole('button', { name: /activity log options/i }))
+    await user.click(screen.getByRole('menuitem', { name: /download diff/i }))
+
+    await waitFor(() => {
+      expect(vi.mocked(downloadPatchFile)).toHaveBeenCalledWith('session-1', 'exec-1')
+    })
+    expect(resumeMutateMock).not.toHaveBeenCalled()
+  })
+
+  it('wakes the environment when opening the terminal drawer', async () => {
     const user = userEvent.setup()
     vi.mocked(useChatExecutions).mockReturnValue({
       data: [
@@ -365,9 +395,107 @@ describe('ExecutionStageView', () => {
     renderView()
 
     await user.click(screen.getByRole('button', { name: /activity log options/i }))
-    await user.click(screen.getByRole('menuitem', { name: /resume environment/i }))
+    await user.click(screen.getByRole('menuitem', { name: /show terminal/i }))
 
     expect(resumeMutateMock).toHaveBeenCalledWith('env-1')
+    expect(useExecutionStore.getState().terminalOpen).toBe(true)
+  })
+
+  it('shows immediate waking feedback when steering wakes a sleeping environment', async () => {
+    const user = userEvent.setup()
+    vi.mocked(useChatExecutions).mockReturnValue({
+      data: [
+        {
+          ...completedExecution(),
+          environmentId: 'env-1',
+          environmentStatus: 'SLEEPING',
+          harness: 'OPENCODE',
+          status: 'IDLE',
+        },
+      ],
+      refetch: vi.fn(),
+    } as unknown as ReturnType<typeof useChatExecutions>)
+
+    renderView()
+
+    await user.click(screen.getByText(/Tap to steer agent/i))
+    const textarea = await screen.findByLabelText('Steering guidance input')
+    await user.type(textarea, 'Continue')
+
+    expect(resumeMutateMock).toHaveBeenCalledTimes(1)
+    expect(resumeMutateMock).toHaveBeenCalledWith('env-1')
+    expect(screen.getByTestId('transient-activity-status-label')).toHaveTextContent(/is waking/i)
+  })
+
+  it('can wake a different execution after switching executions while one wake is pending', async () => {
+    const user = userEvent.setup()
+    const execA = {
+      ...completedExecution(),
+      completedAt: null,
+      environmentId: 'env-a',
+      environmentStatus: 'SLEEPING' as const,
+      id: 'exec-a',
+      status: 'IDLE' as const,
+    }
+    const execB = {
+      ...completedExecution(),
+      completedAt: null,
+      environmentId: 'env-b',
+      environmentStatus: 'SLEEPING' as const,
+      id: 'exec-b',
+      status: 'IDLE' as const,
+    }
+    vi.mocked(useChatExecutions).mockReturnValue({
+      data: [execA, execB],
+      refetch: vi.fn(),
+    } as unknown as ReturnType<typeof useChatExecutions>)
+
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <ExecutionStageView chatId="session-1" executionId="exec-a" />
+      </QueryClientProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: /activity log options/i }))
+    await user.click(screen.getByRole('menuitem', { name: /show terminal/i }))
+    expect(resumeMutateMock).toHaveBeenCalledWith('env-a')
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <ExecutionStageView chatId="session-1" executionId="exec-b" />
+      </QueryClientProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: /activity log options/i }))
+    await user.click(screen.getByRole('menuitem', { name: /hide terminal/i }))
+    await user.click(screen.getByRole('button', { name: /activity log options/i }))
+    await user.click(screen.getByRole('menuitem', { name: /show terminal/i }))
+
+    expect(resumeMutateMock).toHaveBeenCalledWith('env-b')
+  })
+
+  it('shows immediate waking feedback when opening the terminal wakes a sleeping environment', async () => {
+    const user = userEvent.setup()
+    vi.mocked(useChatExecutions).mockReturnValue({
+      data: [
+        {
+          ...completedExecution(),
+          environmentId: 'env-1',
+          environmentStatus: 'SLEEPING',
+          harness: 'OPENCODE',
+          status: 'IDLE',
+        },
+      ],
+      refetch: vi.fn(),
+    } as unknown as ReturnType<typeof useChatExecutions>)
+
+    renderView()
+
+    await user.click(screen.getByRole('button', { name: /activity log options/i }))
+    await user.click(screen.getByRole('menuitem', { name: /show terminal/i }))
+
+    expect(resumeMutateMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('transient-activity-status-label')).toHaveTextContent(/is waking/i)
   })
 
   it('does not show the sleeping banner when the environment is awake', () => {
@@ -381,13 +509,14 @@ describe('ExecutionStageView', () => {
     expect(screen.queryByTestId('execution-sleeping-banner')).not.toBeInTheDocument()
   })
 
-  it('hides the terminal while the environment is asleep even though the run is active', async () => {
+  it('offers the terminal while the environment is asleep and the run is active', async () => {
     const user = userEvent.setup()
     vi.mocked(useChatExecutions).mockReturnValue({
       data: [
         {
           ...completedExecution(),
           completedAt: null,
+          environmentId: 'env-1',
           environmentStatus: 'SLEEPING',
           status: 'IDLE',
         },
@@ -398,8 +527,8 @@ describe('ExecutionStageView', () => {
     renderView()
 
     await user.click(screen.getByRole('button', { name: /activity log options/i }))
-    expect(screen.queryByRole('menuitem', { name: /show terminal/i })).toBeNull()
-    expect(screen.getByRole('menuitem', { name: /resume environment/i })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: /show terminal/i })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /resume environment/i })).toBeNull()
   })
 
   it('does not offer the terminal for a resumed execution that is not live', async () => {
@@ -425,7 +554,7 @@ describe('ExecutionStageView', () => {
     expect(screen.getByRole('menuitem', { name: /halt/i })).toBeInTheDocument()
   })
 
-  it('hides terminal, halt and steering when the environment is connecting', async () => {
+  it('keeps steering available but hides terminal and halt while the environment is connecting', async () => {
     const user = userEvent.setup()
     vi.mocked(useChatExecutions).mockReturnValue({
       data: [
@@ -441,7 +570,7 @@ describe('ExecutionStageView', () => {
 
     renderView()
 
-    expect(screen.queryByTestId('steering-bar')).not.toBeInTheDocument()
+    expect(screen.getByTestId('steering-bar')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /activity log options/i }))
     expect(screen.queryByRole('menuitem', { name: /show terminal/i })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: /halt/i })).toBeNull()

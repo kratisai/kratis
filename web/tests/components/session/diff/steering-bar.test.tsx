@@ -3,15 +3,27 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SteeringBar } from '@/components/session/diff/steering-bar'
+import { useResumeEnvironment } from '@/hooks/use-environments'
 import * as diffApi from '@/lib/diff-api'
 import * as publishApi from '@/lib/publish-api'
 import { useDiffReviewStore } from '@/store/diff-review-store'
+
+const resumeMutateMock = vi.fn()
+
+vi.mock('@/hooks/use-environments', () => ({
+  useResumeEnvironment: vi.fn(),
+}))
 
 describe('SteeringBar', () => {
   let queryClient: QueryClient
 
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(useResumeEnvironment).mockReturnValue({
+      isError: false,
+      isPending: false,
+      mutate: resumeMutateMock,
+    } as unknown as ReturnType<typeof useResumeEnvironment>)
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
@@ -112,7 +124,7 @@ describe('SteeringBar', () => {
     expect(await screen.findByText('Publish Changes')).toBeInTheDocument()
   })
 
-  it('disables steering when execution status is COMPLETED', () => {
+  it('offers publish instead of a dead-end steer box when the execution is COMPLETED', () => {
     const steerSpy = vi.spyOn(diffApi, 'steerExecution').mockResolvedValue()
 
     render(
@@ -121,18 +133,33 @@ describe('SteeringBar', () => {
       </QueryClientProvider>,
     )
 
-    fireEvent.click(screen.getByText(/Tap to steer agent/i))
-
-    expect(screen.getByLabelText('Steering guidance input')).toBeDisabled()
-    expect(screen.getByRole('button', { name: /Send Guidance/i })).toBeDisabled()
+    expect(screen.getByText(/this execution has finished/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Tap to steer agent/i)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Steering guidance input')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Send Guidance/i })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /publish/i })).not.toHaveLength(0)
     expect(steerSpy).not.toHaveBeenCalled()
   })
 
-  it('renders nothing while the environment is asleep', () => {
+  it('does not claim the execution finished while the status is still unknown', () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SteeringBar chatId="chat-1" executionId="exec-1" />
+      </QueryClientProvider>,
+    )
+
+    expect(screen.queryByText(/this execution has finished/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/preparing execution/i)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Steering guidance input')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /publish/i })).not.toBeInTheDocument()
+  })
+
+  it('keeps the steer box for a sleeping environment while the execution can still run', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <SteeringBar
           chatId="chat-1"
+          environmentId="env-1"
           environmentStatus="SLEEPING"
           executionId="exec-1"
           executionStatus="IDLE"
@@ -140,8 +167,106 @@ describe('SteeringBar', () => {
       </QueryClientProvider>,
     )
 
+    expect(screen.getByText(/Tap to steer agent/i)).toBeInTheDocument()
+  })
+
+  it('renders and triggers resume on focus while the environment is asleep', async () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SteeringBar
+          chatId="chat-1"
+          environmentId="env-1"
+          environmentStatus="SLEEPING"
+          executionId="exec-1"
+          executionStatus="IDLE"
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(screen.getByTestId('steering-bar')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /publish/i }).length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByText(/Tap to steer agent/i))
+    const textarea = await screen.findByLabelText('Steering guidance input')
+    fireEvent.focus(textarea)
+
+    expect(resumeMutateMock).toHaveBeenCalledWith('env-1')
+  })
+
+  it('triggers resume once on the first character typed and dispatches the prompt', async () => {
+    const steerSpy = vi.spyOn(diffApi, 'steerExecution').mockResolvedValue()
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SteeringBar
+          chatId="chat-1"
+          environmentId="env-1"
+          environmentStatus="SLEEPING"
+          executionId="exec-1"
+          executionStatus="IDLE"
+        />
+      </QueryClientProvider>,
+    )
+
+    fireEvent.click(screen.getByText(/Tap to steer agent/i))
+    const textarea = await screen.findByLabelText('Steering guidance input')
+    fireEvent.change(textarea, { target: { value: 'a' } })
+    fireEvent.change(textarea, { target: { value: 'ab' } })
+
+    expect(resumeMutateMock).toHaveBeenCalledTimes(1)
+    expect(resumeMutateMock).toHaveBeenCalledWith('env-1')
+
+    fireEvent.click(screen.getByRole('button', { name: /Send Guidance/i }))
+    await waitFor(() => {
+      expect(steerSpy).toHaveBeenCalledWith('chat-1', 'exec-1', {
+        comments: [],
+        prompt: 'ab',
+      })
+    })
+  })
+
+  it('allows submitting a prompt while the environment is waking', async () => {
+    const steerSpy = vi.spyOn(diffApi, 'steerExecution').mockResolvedValue()
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SteeringBar
+          chatId="chat-1"
+          environmentId="env-1"
+          environmentStatus="PENDING_CONNECT"
+          executionId="exec-1"
+          executionStatus="IDLE"
+        />
+      </QueryClientProvider>,
+    )
+
+    fireEvent.click(screen.getByText(/Tap to steer agent/i))
+    const textarea = await screen.findByLabelText('Steering guidance input')
+    fireEvent.change(textarea, { target: { value: 'Continue' } })
+    fireEvent.click(screen.getByRole('button', { name: /Send Guidance/i }))
+
+    await waitFor(() => {
+      expect(steerSpy).toHaveBeenCalledWith('chat-1', 'exec-1', {
+        comments: [],
+        prompt: 'Continue',
+      })
+    })
+    expect(resumeMutateMock).not.toHaveBeenCalled()
+  })
+
+  it('renders nothing while the environment is terminated', () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SteeringBar
+          chatId="chat-1"
+          environmentId="env-1"
+          environmentStatus="TERMINATED"
+          executionId="exec-1"
+          executionStatus="IDLE"
+        />
+      </QueryClientProvider>,
+    )
+
     expect(screen.queryByTestId('steering-bar')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Steering guidance input')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /publish/i })).not.toBeInTheDocument()
   })
 })

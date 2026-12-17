@@ -1,14 +1,5 @@
 import { useSearch } from '@tanstack/react-router'
-import {
-  FileDiff,
-  FileOutput,
-  Loader2,
-  Moon,
-  MoreHorizontal,
-  Play,
-  Square,
-  Terminal,
-} from 'lucide-react'
+import { FileDiff, FileOutput, MoreHorizontal, Square, Terminal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
@@ -55,6 +46,7 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
   const activeSubTab: ExecutionSubTab = tab ?? (search.tab === 'changes' ? 'changes' : 'activity')
 
   const [isAutoHidden, setIsAutoHidden] = useState(false)
+  const [wakeRequested, setWakeRequested] = useState(false)
   const lastScrollTopRef = useRef(0)
   const isMobile = useIsMobile()
   const isBelowXl = useIsBelowXl()
@@ -74,11 +66,34 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
   const subscribeExecution = useExecutionStore((state) => state.subscribeExecution)
   const unsubscribeExecution = useExecutionStore((state) => state.unsubscribeExecution)
 
+  useEffect(() => {
+    setWakeRequested(false)
+  }, [executionId, environmentId])
+
+  useEffect(() => {
+    if (environmentStatus !== 'SLEEPING') setWakeRequested(false)
+  }, [environmentStatus])
+
+  useEffect(() => {
+    if (resumeEnvironment.isError) setWakeRequested(false)
+  }, [resumeEnvironment.isError])
+
   const handleResume = () => {
-    if (!environmentId) return
+    if (!environmentId || wakeRequested) return
+    setWakeRequested(true)
     // Console replay is driven by the PENDING_CONNECT -> CONNECTED transition, not by resume.
     resumeEnvironment.mutate(environmentId)
   }
+
+  const handleToggleTerminal = () => {
+    if (!terminalOpen && isEnvironmentSleeping) {
+      handleResume()
+    }
+    setTerminalOpen(!terminalOpen)
+  }
+
+  const effectiveEnvironmentStatus =
+    wakeRequested && isEnvironmentSleeping ? ('PENDING_CONNECT' as const) : environmentStatus
 
   const activities = useActivityStore((state) =>
     executionId ? (state.activitiesByExecution[executionId] ?? EMPTY_ACTIVITIES) : EMPTY_ACTIVITIES,
@@ -151,7 +166,7 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
 
   const hasActiveExecution = execution?.status === 'RUNNING' || execution?.status === 'IDLE'
   const canHalt = Boolean(execution) && (isEnvironmentSleeping || isEnvironmentAwake)
-  const canViewTerminal = hasActiveExecution && isEnvironmentAwake
+  const canViewTerminal = hasActiveExecution && (isEnvironmentAwake || isEnvironmentSleeping)
 
   return (
     <div
@@ -174,7 +189,7 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
             <Button
               aria-label={terminalOpen ? 'Hide terminal' : 'Show terminal'}
               className="text-muted-foreground hover:text-foreground h-7 w-7"
-              onClick={() => setTerminalOpen(!terminalOpen)}
+              onClick={handleToggleTerminal}
               size="icon"
               variant="ghost"
             >
@@ -195,15 +210,9 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-44">
               {canViewTerminal && (
-                <DropdownMenuItem onClick={() => setTerminalOpen(!terminalOpen)}>
+                <DropdownMenuItem onClick={handleToggleTerminal}>
                   <Terminal className="mr-2 h-3.5 w-3.5" />
                   {terminalOpen ? 'Hide terminal' : 'Show terminal'}
-                </DropdownMenuItem>
-              )}
-              {isEnvironmentSleeping && (
-                <DropdownMenuItem disabled={resumeEnvironment.isPending} onClick={handleResume}>
-                  <Play className="mr-2 h-3.5 w-3.5 fill-current" />
-                  Resume environment
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem
@@ -251,34 +260,6 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
           </div>
         )}
 
-      {isEnvironmentSleeping && (
-        <div
-          className="border-border/60 flex items-center justify-between gap-3 border-b bg-indigo-500/10 px-3 py-2 text-xs text-indigo-700 dark:text-indigo-300"
-          data-testid="execution-sleeping-banner"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <Moon className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">
-              Environment is asleep. Resume it to steer the agent or publish changes.
-            </span>
-          </span>
-          <Button
-            className="h-7 shrink-0 text-xs"
-            disabled={resumeEnvironment.isPending || !environmentId}
-            onClick={handleResume}
-            size="sm"
-            variant="secondary"
-          >
-            {resumeEnvironment.isPending ? (
-              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Play className="mr-1 h-3.5 w-3.5 fill-current" />
-            )}
-            Resume environment
-          </Button>
-        </div>
-      )}
-
       {/* Main Tab Content */}
       <div className="relative flex min-h-0 flex-1 overflow-visible md:overflow-hidden">
         {activeSubTab === 'activity' ? (
@@ -309,10 +290,12 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
             <div className="min-w-0 flex-1 overflow-visible md:overflow-hidden">
               <ExecutionDiffTab
                 chatId={chatId}
-                environmentStatus={environmentStatus}
+                environmentId={environmentId}
+                environmentStatus={effectiveEnvironmentStatus}
                 executionId={executionId}
                 executionStatus={execution?.status}
                 onScroll={handleScroll}
+                onWake={handleResume}
               />
             </div>
           </div>
@@ -331,7 +314,7 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
             <TransientActivityStatus
               activity={latestTransientActivity}
               agentName={agentName}
-              environmentStatus={environmentStatus}
+              environmentStatus={effectiveEnvironmentStatus}
             />
           </div>
         </div>
@@ -339,10 +322,12 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
         {/* Continuous Steering & Publish Bar */}
         <SteeringBar
           chatId={chatId}
-          environmentStatus={environmentStatus}
+          environmentId={environmentId}
+          environmentStatus={effectiveEnvironmentStatus}
           executionId={executionId}
           executionStatus={execution?.status}
           isAutoHidden={isAutoHidden}
+          onWake={handleResume}
         />
       </div>
     </div>

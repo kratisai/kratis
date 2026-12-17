@@ -3,14 +3,26 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DiffFileCard } from '@/components/session/diff/diff-file-card'
+import { useResumeEnvironment } from '@/hooks/use-environments'
 import * as diffApi from '@/lib/diff-api'
 import { useDiffReviewStore } from '@/store/diff-review-store'
+
+const resumeMutateMock = vi.fn()
+
+vi.mock('@/hooks/use-environments', () => ({
+  useResumeEnvironment: vi.fn(),
+}))
 
 describe('DiffFileCard', () => {
   let queryClient: QueryClient
 
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(useResumeEnvironment).mockReturnValue({
+      isError: false,
+      isPending: false,
+      mutate: resumeMutateMock,
+    } as unknown as ReturnType<typeof useResumeEnvironment>)
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
@@ -124,5 +136,56 @@ describe('DiffFileCard', () => {
     const viewer = await screen.findByTestId('diff-hunk-viewer')
     expect(viewer).toBeInTheDocument()
     expect(screen.getByText('index.ts')).toBeInTheDocument()
+  })
+
+  it('wakes a sleeping environment when expanding a collapsed file', () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DiffFileCard
+          chatId="chat-1"
+          environmentId="env-1"
+          environmentStatus="SLEEPING"
+          executionId="exec-1"
+          file={{
+            additions: 5,
+            deletions: 0,
+            isCollapsedByDefault: true,
+            path: 'src/asleep.ts',
+            status: 'ADDED',
+          }}
+        />
+      </QueryClientProvider>,
+    )
+
+    fireEvent.click(screen.getByText('asleep.ts'))
+    expect(resumeMutateMock).toHaveBeenCalledWith('env-1')
+    expect(useDiffReviewStore.getState().collapsedFiles['src/asleep.ts']).toBe(false)
+
+    // Collapsing is passive and must not trigger another wake.
+    fireEvent.click(screen.getByText('asleep.ts'))
+    expect(resumeMutateMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not wake when expanding a file while the environment is awake', () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DiffFileCard
+          chatId="chat-1"
+          environmentId="env-1"
+          environmentStatus="CONNECTED"
+          executionId="exec-1"
+          file={{
+            additions: 5,
+            deletions: 0,
+            isCollapsedByDefault: true,
+            path: 'src/awake.ts',
+            status: 'ADDED',
+          }}
+        />
+      </QueryClientProvider>,
+    )
+
+    fireEvent.click(screen.getByText('awake.ts'))
+    expect(resumeMutateMock).not.toHaveBeenCalled()
   })
 })

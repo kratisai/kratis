@@ -13,6 +13,7 @@ import type { EnvironmentStatus } from '@/types/websocket-types'
 
 import { Button } from '@/components/ui/button'
 import { useDiffSummary } from '@/hooks/use-diff'
+import { useResumeEnvironment } from '@/hooks/use-environments'
 import { canPublishChanges } from '@/lib/execution-api'
 import { cn } from '@/lib/utils'
 import { useDiffReviewStore } from '@/store/diff-review-store'
@@ -23,21 +24,36 @@ import { PublishModal } from './publish-modal'
 
 interface ExecutionDiffTabProps {
   chatId: string
+  environmentId?: null | string
   environmentStatus?: EnvironmentStatus
   executionId: string
   executionStatus?: ExecutionStatus
   onScroll?: (e: React.UIEvent<HTMLDivElement>) => void
+  onWake?: () => void
 }
 
 export function ExecutionDiffTab({
   chatId,
+  environmentId,
   environmentStatus,
   executionId,
   executionStatus,
   onScroll,
+  onWake,
 }: ExecutionDiffTabProps) {
   const { data: summary, isError, isLoading, refetch } = useDiffSummary(chatId, executionId)
   const [isPublishModalOpen, setIsPublishModalOpen] = useState(false)
+  const resumeEnvironment = useResumeEnvironment()
+
+  const wakeIfSleeping = () => {
+    if (environmentStatus === 'SLEEPING' && environmentId) {
+      if (onWake) {
+        onWake()
+      } else {
+        resumeEnvironment.mutate(environmentId)
+      }
+    }
+  }
 
   const collapseAll = useDiffReviewStore((state) => state.collapseAll)
   const expandAll = useDiffReviewStore((state) => state.expandAll)
@@ -99,6 +115,7 @@ export function ExecutionDiffTab({
                 aria-label="Expand All"
                 className="text-muted-foreground hover:text-foreground h-7 px-1.5 text-xs sm:px-2"
                 onClick={() => {
+                  wakeIfSleeping()
                   if (filePaths.length > 0) {
                     expandAll(filePaths)
                   }
@@ -152,7 +169,10 @@ export function ExecutionDiffTab({
                 aria-label="Refresh diff"
                 className="text-muted-foreground hover:text-foreground h-7 w-7 p-0"
                 disabled={isLoading}
-                onClick={() => void refetch()}
+                onClick={() => {
+                  wakeIfSleeping()
+                  void refetch()
+                }}
                 size="sm"
                 variant="ghost"
               >
@@ -196,9 +216,12 @@ export function ExecutionDiffTab({
               {sortedFiles.map((file) => (
                 <DiffFileCard
                   chatId={chatId}
+                  environmentId={environmentId}
+                  environmentStatus={environmentStatus}
                   executionId={executionId}
                   file={file}
                   key={file.path}
+                  onWake={onWake}
                 />
               ))}
             </div>
@@ -209,10 +232,12 @@ export function ExecutionDiffTab({
       {/* Publish Dialog Modal */}
       <PublishModal
         chatId={chatId}
+        environmentId={environmentId}
         environmentStatus={environmentStatus}
         executionId={executionId}
         executionStatus={executionStatus}
         onOpenChange={setIsPublishModalOpen}
+        onWake={onWake}
         open={isPublishModalOpen}
       />
     </div>
