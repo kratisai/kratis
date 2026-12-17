@@ -566,32 +566,52 @@ are relayed.
 | `available_commands_update` | — | captured as session metadata |
 | unknown / future | `[Update] <type>` | `THINKING` with `detail.rawUpdate` capture |
 
-Message and thought chunks are grouped into **chunk runs**: one contiguous run
-of same-kind chunks is one activity. The run owns its `actionId` (the run key)
-from open to close:
+Message and thought chunks are grouped into **chunk runs**: chunks sharing the
+same wire kind and `messageId` accumulate into one activity. Runs are keyed by
+`(streamKind, messageId)` and several runs may be open at once — Kilo
+multiplexes interleaved thought and message deltas with distinct messageIds
+over one wire, and the earlier rule "a chunk of a different kind or id starts
+a new run" minted one fragment row per delta (thousands of split and empty
+activity rows). The run owns its `actionId` (the run key) from open to close:
 
 - Run 1 of an ACP `messageId` uses that `messageId` as its key.
-- Run *n* ≥ 2 of the same `messageId` (the id may return after an
-  interruption, e.g. `thought → tool → thought`) uses `<messageId>#<n>`.
-  Continuity is not identity: each run is its own activity.
+- Run *n* ≥ 2 of the same `messageId` uses `<messageId>#<n>`. The counter
+  advances only when a run for that `messageId` is opened fresh, so an
+  interleave of other streams never renumbers an open run. The id *may*
+  return after an interruption (e.g. `thought → tool → thought`): continuity
+  is not identity, each run is its own activity.
 - ACP `messageId` is optional. When an agent omits it, the sidecar mints
-  `inferred-<n>` from a monotonic counter; each new inferred run gets a fresh
-  key.
+  `inferred-<n>` from a monotonic counter; chunks without a messageId belong
+  to their stream kind's inferred run until a real boundary closes it.
 - `detail.messageId` always carries the raw ACP `messageId` (empty when
   absent) — never the run key.
 
 A run ends, and the sidecar emits its accumulated text with status
-`completed`, when any of these arrives: a chunk of a different stream kind, a
-chunk with a different `messageId` (including present-vs-absent), any
-non-chunk `sessionUpdate` (`tool_call`, `tool_call_update`, `plan`,
-`current_mode_update`, unknown), or the end of the prompt turn. Metadata-only
-updates (`usage_update`, `session_info_update`, `available_commands_update`,
-`config_option_update`) do not end a run. Chunk activity emissions carry
-**cumulative** run text, throttled to at most one per 250 ms or per 512 new
-bytes, and always at the run boundary; downstream layers replace, never
-concatenate. The terminal relay (`[Agent]`/`[Thought]` lines) stays on every
-delta. Every open/key/close decision is logged with the `[ACP][MSGID]` prefix
-(always in the sidecar log, in `env.output` only under `--debug`).
+`completed`, when any of these arrives (whichever comes first):
+
+- any non-chunk `sessionUpdate` (`tool_call`, `tool_call_update`, `plan`,
+  `current_mode_update`, unknown) — a real boundary that closes **all** open
+  runs, or the end of the prompt turn;
+- the run's **segment window** (`chunkRunSegmentAge`, 40 s since the run
+  opened), swept on the next chunk of any stream: a long-lived multiplexed
+  stream is flushed and continues under a fresh continuation key
+  (`<messageId>#<n>`, or a fresh `inferred-<n>` for id-less streams), so a
+  row's description stops being rewritten within seconds of its neighbors
+  being recorded and the log keeps reading as a linear audit — history is
+  append-only slices, never long-lived revisions;
+- briefly, the concurrency backstop: at most 8 runs stay open; when a new
+  stream would exceed the cap, the least-recently-updated open run is flushed
+  with status `completed`.
+
+Metadata-only updates (`usage_update`, `session_info_update`,
+`available_commands_update`, `config_option_update`) do not close runs. Chunk
+activity emissions carry **cumulative** run text, throttled to at most one per
+250 ms or per 512 new bytes, and always at the run boundary; downstream layers
+replace, never concatenate. Runs whose cumulative text is whitespace-only are
+never emitted, so the log cannot gain empty records. The terminal relay
+(`[Agent]`/`[Thought]` lines) stays on every delta. Every open/key/close
+decision is logged with the `[ACP][MSGID]` prefix (always in the sidecar log,
+in `env.output` only under `--debug`).
 
 ACP `plan` updates are replace-all per update (the agent sends the complete
 entry list) and Kratis displays every update as a fresh activity in the

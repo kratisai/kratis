@@ -812,59 +812,95 @@ func TestHandleSessionUpdate_InferredMessageID_ConsecutiveChunksShareID(t *testi
 	}
 }
 
-func TestHandleSessionUpdate_InferredMessageID_ThoughtMessageThought_ThreeStreams(t *testing.T) {
+// A stream switch does not close a run: harnesses multiplex interleaved
+// thought and message deltas on one wire, and closing on every switch minted
+// one fragment row per delta (see §9.1 of docs/knowledge/acp-lifecycle.md).
+// Runs coexist keyed by (stream kind, messageId) and close at real boundaries.
+func TestHandleSessionUpdate_InferredMessageID_ThoughtMessageThought_CoexistingRuns(t *testing.T) {
 	sink := &mockEventSink{}
 	h := NewHandler(sink, nil, "")
 
 	for _, tc := range []struct{ kind, text string }{
-		{"agent_thought_chunk", "thought one"},
+		{"agent_thought_chunk", "thought one "},
 		{"agent_message_chunk", "message"},
 		{"agent_thought_chunk", "thought two"},
 	} {
 		h.handleSessionUpdate(sessionUpdateParams(tc.kind, "", tc.text))
 	}
+	h.CloseChunkRun("prompt turn ended")
 
-	if len(sink.activities) != 5 {
-		t.Fatalf("expected 5 activities, got %d: %+v", len(sink.activities), sink.activities)
+	runs := map[string][]capturedActivity{}
+	for _, a := range sink.activities {
+		runs[a.actionID] = append(runs[a.actionID], a)
 	}
-	a := sink.activities
-	if a[0].actionID == a[2].actionID || a[2].actionID == a[4].actionID || a[0].actionID == a[4].actionID {
-		t.Errorf("thought→message→thought must yield three distinct run IDs, got %q, %q, %q", a[0].actionID, a[2].actionID, a[4].actionID)
+	if len(runs) != 2 {
+		t.Fatalf("expected two coexisting runs (thought, message), got %d: %+v", len(runs), sink.activities)
 	}
-	if a[0].activityType != "THINKING" || a[2].activityType != "MESSAGE" || a[4].activityType != "THINKING" {
-		t.Errorf("unexpected activity types: %q, %q, %q", a[0].activityType, a[2].activityType, a[4].activityType)
+	var wantTextByActivityType = map[ActivityType]string{
+		ActivityTypeThinking: "thought one thought two",
+		ActivityTypeMessage:  "message",
 	}
-	if a[0].status != "in_progress" || a[1].status != "completed" || a[2].status != "in_progress" || a[3].status != "completed" || a[4].status != "in_progress" {
-		t.Errorf("expected closed runs to emit completed, got statuses %q %q %q %q %q", a[0].status, a[1].status, a[2].status, a[3].status, a[4].status)
-	}
-	if a[1].description != "thought one" || a[3].description != "message" || a[4].description != "thought two" {
-		t.Errorf("expected cumulative text per run, got %q, %q, %q", a[1].description, a[3].description, a[4].description)
+	for _, ems := range runs {
+		wantText := wantTextByActivityType[ems[0].activityType]
+		completed := 0
+		for _, em := range ems {
+			if em.status == "completed" {
+				completed++
+				if em.description != wantText {
+					t.Errorf("expected cumulative text %q, got %q", wantText, em.description)
+				}
+				continue
+			}
+			if !strings.HasPrefix(wantText, em.description) {
+				t.Errorf("expected an in-progress emission that is a prefix of %q, got %q", wantText, em.description)
+			}
+		}
+		if completed != 1 {
+			t.Errorf("expected exactly one completed emission, got %d: %+v", completed, ems)
+		}
 	}
 }
 
-func TestHandleSessionUpdate_InferredMessageID_RealMessageIdResetsStream(t *testing.T) {
+// Chunks without a messageId belong to their stream's inferred run until a
+// real boundary closes it; a real messageId merely opens a second run.
+func TestHandleSessionUpdate_InferredMessageID_RealMessageIdSeparatesRuns(t *testing.T) {
 	sink := &mockEventSink{}
 	h := NewHandler(sink, nil, "")
 
-	h.handleSessionUpdate(sessionUpdateParams("agent_message_chunk", "", "inferred "))
+	h.handleSessionUpdate(sessionUpdateParams("agent_message_chunk", "", "inferred one"))
 	h.handleSessionUpdate(sessionUpdateParams("agent_message_chunk", "real-1", "real"))
-	h.handleSessionUpdate(sessionUpdateParams("agent_message_chunk", "", " again"))
+	h.handleSessionUpdate(sessionUpdateParams("agent_message_chunk", "", " inferred two"))
+	h.CloseChunkRun("prompt turn ended")
 
-	if len(sink.activities) != 5 {
-		t.Fatalf("expected 5 activities, got %d: %+v", len(sink.activities), sink.activities)
+	runs := map[string][]capturedActivity{}
+	for _, a := range sink.activities {
+		runs[a.actionID] = append(runs[a.actionID], a)
 	}
-	a := sink.activities
-	if a[2].actionID != "real-1" || a[3].actionID != "real-1" {
-		t.Errorf("expected the agent messageId as actionID, got %q / %q", a[2].actionID, a[3].actionID)
+	if len(runs) != 2 {
+		t.Fatalf("expected the inferred and real-id runs to coexist, got %d: %+v", len(runs), sink.activities)
 	}
-	if a[2].detail.MessageID != "real-1" {
-		t.Errorf("expected detail.messageId to carry the raw ACP messageId, got %q", a[2].detail.MessageID)
+	realRun, ok := runs["real-1"]
+	if !ok || len(realRun) == 0 {
+		t.Fatalf("expected a real-1 run, got %+v", sink.activities)
 	}
-	if a[4].actionID == a[0].actionID {
-		t.Errorf("chunk after a real messageId must not reuse the previous inferred ID")
+	if realRun[0].detail.MessageID != "real-1" {
+		t.Errorf("expected detail.messageId to carry the raw ACP messageId, got %q", realRun[0].detail.MessageID)
 	}
-	if a[4].actionID == "real-1" || !strings.HasPrefix(a[4].actionID, "inferred-") {
-		t.Errorf("chunk without messageId after a real messageId must start a fresh inferred run, got %q", a[4].actionID)
+	var inferredRun []capturedActivity
+	for actionID, ems := range runs {
+		if actionID != "real-1" {
+			if !strings.HasPrefix(actionID, "inferred-") {
+				t.Fatalf("unexpected run key %q", actionID)
+			}
+			inferredRun = ems
+		}
+	}
+	var inferredText string
+	for _, em := range inferredRun {
+		inferredText = em.description
+	}
+	if inferredText != "inferred one inferred two" {
+		t.Errorf("expected the inferred run to accumulate chunks before and after the real-id interleave, got %q", inferredText)
 	}
 }
 
@@ -948,26 +984,59 @@ func TestHandleSessionUpdate_ForwardsChunkMetaAndRawUpdate(t *testing.T) {
 	}
 }
 
-func TestHandleSessionUpdate_UserMessageChunkSeparatesAgentMessageStream(t *testing.T) {
+// An agent↔user message interleave must not close the agent run: both streams
+// coexist keyed by (stream kind, messageId) and close at the next boundary.
+func TestHandleSessionUpdate_UserMessageChunkCoexistsWithAgentMessageStream(t *testing.T) {
 	sink := &mockEventSink{}
 	h := NewHandler(sink, nil, "")
 
 	h.handleSessionUpdate(sessionUpdateParams("agent_message_chunk", "", "agent reply "))
 	h.handleSessionUpdate(sessionUpdateParams("user_message_chunk", "", "user follow-up"))
 	h.handleSessionUpdate(sessionUpdateParams("agent_message_chunk", "", "agent reply two"))
+	h.CloseChunkRun("prompt turn ended")
 
-	if len(sink.activities) != 5 {
-		t.Fatalf("expected 5 activities, got %d: %+v", len(sink.activities), sink.activities)
+	runs := map[string][]capturedActivity{}
+	for _, a := range sink.activities {
+		runs[a.actionID] = append(runs[a.actionID], a)
 	}
-	a := sink.activities
-	if a[0].actionID == a[4].actionID {
-		t.Errorf("agent message chunks separated by a user message must not share an inferred ID")
+	if len(runs) != 2 {
+		t.Fatalf("expected two coexisting runs (agent, user), got %d: %+v", len(runs), sink.activities)
 	}
-	if a[2].detail.Role != "user" {
-		t.Errorf("expected user role on the user message chunk, got %q", a[2].detail.Role)
+	var agentText, userText string
+	wantTextByRole := map[string]string{
+		"agent": "agent reply agent reply two",
+		"user":  "user follow-up",
 	}
-	if a[1].status != "completed" || a[3].status != "completed" {
-		t.Errorf("expected both closed runs to emit completed, got %q and %q", a[1].status, a[3].status)
+	for _, ems := range runs {
+		switch ems[0].detail.Role {
+		case "user":
+			userText = ems[len(ems)-1].description
+		case "agent":
+			agentText = ems[len(ems)-1].description
+		default:
+			t.Fatalf("unexpected role %q in %+v", ems[0].detail.Role, ems[0])
+		}
+		wantText := wantTextByRole[ems[0].detail.Role]
+		completed := 0
+		for _, em := range ems {
+			if em.status == "completed" {
+				completed++
+				if em.description != wantText {
+					t.Errorf("expected cumulative text %q, got %q", wantText, em.description)
+				}
+			} else if !strings.HasPrefix(wantText, em.description) {
+				t.Errorf("expected an in-progress emission that is a prefix of %q, got %q", wantText, em.description)
+			}
+		}
+		if completed != 1 {
+			t.Errorf("expected exactly one completed emission, got %d: %+v", completed, ems)
+		}
+	}
+	if agentText != "agent reply agent reply two" {
+		t.Errorf("expected the agent run to accumulate across the user-message interleave, got %q", agentText)
+	}
+	if userText != "user follow-up" {
+		t.Errorf("expected the user run to carry its own text, got %q", userText)
 	}
 }
 
