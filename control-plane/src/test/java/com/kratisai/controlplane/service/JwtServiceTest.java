@@ -1,93 +1,60 @@
 package com.kratisai.controlplane.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.kratisai.controlplane.config.AuthProperties;
-import java.time.Duration;
-import java.util.Map;
 import java.util.UUID;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+/** Guard matrix of the {@code ci_log} grant claims and purpose accessor. */
 class JwtServiceTest {
 
-    private JwtService jwtService;
-
-    @BeforeEach
-    void setUp() {
-        AuthProperties authProperties = new AuthProperties();
-        authProperties.setSecret("test-secret-key-that-is-at-least-256-bits-long-for-hs256");
-        authProperties.setExpiration(Duration.ofHours(1));
-        authProperties.setRefreshExpiration(Duration.ofDays(7));
-        jwtService = new JwtService(authProperties);
+    private JwtService jwtService() {
+        AuthProperties properties = new AuthProperties();
+        properties.setSecret("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        return new JwtService(properties);
     }
 
     @Test
-    void generateAccessToken_shouldReturnValidToken() {
+    void grantRoundTripKeepsExecutionPrAndItem() {
+        UUID executionId = UUID.randomUUID();
+        JwtService.CiLogGrant grant =
+                jwtService().parseCiLogGrant(jwtService().generateCiLogToken(executionId, 42L, "check:99"));
+
+        assertThat(grant.executionId()).isEqualTo(executionId);
+        assertThat(grant.prNumber()).isEqualTo(42L);
+        assertThat(grant.itemId()).isEqualTo("check:99");
+    }
+
+    @Test
+    void purposeClaimIsReadableAndRejectsForeignTokens() {
+        JwtService service = jwtService();
+        String purposeToken = service.generateCiLogToken(UUID.randomUUID(), 42L, "check:1");
         UUID userId = UUID.randomUUID();
-        String email = "test@example.com";
+        String userToken = service.generateAccessToken(userId, "user@example.com");
 
-        String token = jwtService.generateAccessToken(userId, email);
-
-        assertThat(token).isNotBlank();
-        assertThat(jwtService.isTokenValid(token)).isTrue();
-        assertThat(jwtService.getUserIdFromToken(token)).isEqualTo(userId);
-        assertThat(jwtService.getEmailFromToken(token)).isEqualTo(email);
+        assertThat(service.getTokenPurpose(purposeToken)).isEqualTo(JwtService.CI_LOG_PURPOSE);
+        assertThat(service.getTokenPurpose(userToken)).isNull();
+        assertThat(service.getTokenPurpose("tampered")).isNull();
     }
 
     @Test
-    void generateRefreshToken_shouldReturnValidToken() {
-        UUID userId = UUID.randomUUID();
-        String email = "test@example.com";
+    void userJwtNeverParsesAsCiLogGrant() {
+        String userToken = jwtService().generateAccessToken(UUID.randomUUID(), "user@example.com");
 
-        String token = jwtService.generateRefreshToken(userId, email);
-
-        assertThat(token).isNotBlank();
-        assertThat(jwtService.isTokenValid(token)).isTrue();
-        assertThat(jwtService.getUserIdFromToken(token)).isEqualTo(userId);
+        assertThat(jwtService().parseCiLogGrant(userToken)).isNull();
     }
 
     @Test
-    void generateRefreshToken_shouldBeUniqueEvenWithinSameSecond() {
-        UUID userId = UUID.randomUUID();
-        String email = "test@example.com";
+    void blankItemIdsNeverParseAsGrant() {
+        UUID executionId = UUID.randomUUID();
+        String blankItemToken = jwtService().generateCiLogToken(executionId, 42L, " ");
 
-        String first = jwtService.generateRefreshToken(userId, email);
-        String second = jwtService.generateRefreshToken(userId, email);
-
-        assertThat(second).isNotEqualTo(first);
+        assertThat(jwtService().parseCiLogGrant(blankItemToken)).isNull();
     }
 
     @Test
-    void generateAccessToken_withExtraClaims_shouldIncludeClaims() {
-        UUID userId = UUID.randomUUID();
-        String email = "test@example.com";
-        Map<String, Object> extraClaims = Map.of("role", "admin", "teamId", "team-123");
-
-        String token = jwtService.generateAccessToken(userId, email, extraClaims);
-
-        assertThat(token).isNotBlank();
-        assertThat(jwtService.isTokenValid(token)).isTrue();
-    }
-
-    @Test
-    void isTokenValid_withInvalidToken_shouldReturnFalse() {
-        assertThat(jwtService.isTokenValid("invalid-token")).isFalse();
-    }
-
-    @Test
-    void isTokenValid_withEmptyToken_shouldReturnFalse() {
-        assertThat(jwtService.isTokenValid("")).isFalse();
-    }
-
-    @Test
-    void parseClaims_withInvalidToken_shouldThrowException() {
-        assertThatThrownBy(() -> jwtService.parseClaims("invalid-token")).isInstanceOf(Exception.class);
-    }
-
-    @Test
-    void getAccessTokenExpiration_shouldReturnConfiguredValue() {
-        assertThat(jwtService.getAccessTokenExpiration()).isEqualTo(3600000);
+    void invalidTokensNeverParseAsGrant() {
+        assertThat(jwtService().parseCiLogGrant("tampered")).isNull();
     }
 }

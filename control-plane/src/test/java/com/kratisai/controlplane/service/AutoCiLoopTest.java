@@ -196,7 +196,6 @@ class AutoCiLoopTest {
                 "boom",
                 "boom",
                 List.of(),
-                null,
                 List.of());
     }
 

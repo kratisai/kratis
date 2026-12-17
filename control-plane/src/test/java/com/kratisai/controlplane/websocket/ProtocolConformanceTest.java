@@ -45,16 +45,7 @@ import java.lang.reflect.Type;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Iterator;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.TreeMap;
+import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -73,17 +64,20 @@ class ProtocolConformanceTest {
      * Schema enum positions whose Java owner is not reachable by record traversal, or whose owner
      * is deliberately narrower than the Java ingestion model.
      */
-    private static final Map<String, Class<?>> SCHEMA_ENUM_OWNERS = Map.of(
-            "client/schemas/results/execution_activity.schema.yaml#/properties/activityType",
-            ActivityType.class,
-            "client/schemas/results/execution_activity.schema.yaml#/properties/detail/properties/kind",
-            ActivityKind.class,
-            "client/schemas/results/execution_activity.schema.yaml#/properties/status",
-            ActivityStatus.class,
-            "environment/schemas/requests/activity.schema.yaml#/properties/activityType",
-            ConnectorActivityType.class,
-            "environment/schemas/requests/register_git_auth.schema.yaml#/properties/credentialType",
-            CredentialType.class);
+    private static final Map<String, Class<?>> SCHEMA_ENUM_OWNERS = Map.ofEntries(
+            Map.entry(
+                    "client/schemas/results/execution_activity.schema.yaml#/properties/activityType",
+                    ActivityType.class),
+            Map.entry(
+                    "client/schemas/results/execution_activity.schema.yaml#/properties/detail/properties/kind",
+                    ActivityKind.class),
+            Map.entry("client/schemas/results/execution_activity.schema.yaml#/properties/status", ActivityStatus.class),
+            Map.entry(
+                    "environment/schemas/requests/activity.schema.yaml#/properties/activityType",
+                    ConnectorActivityType.class),
+            Map.entry(
+                    "environment/schemas/requests/register_git_auth.schema.yaml#/properties/credentialType",
+                    CredentialType.class));
 
     /**
      * The activity types the connector may emit. Mirrors {@code sidecar/acp.ActivityTypes}; the
@@ -1128,8 +1122,7 @@ class ProtocolConformanceTest {
     private static void assertSchemaEnumsMatch(Path schemaFile, JsonNode root, Class<?> owner) {
         String schema = protocolRelative(schemaFile);
         walkSchema(schemaFile, root, root, "", owner, new HashSet<>(), (pointer, members, resolvedType) -> {
-            List<String> actual =
-                    members.stream().filter(member -> member != null).toList();
+            List<String> actual = members.stream().filter(Objects::nonNull).toList();
             // A one-member enum pins a literal discriminator; the shared payload-type enum owns it.
             if (actual.size() <= 1) {
                 return;

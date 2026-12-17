@@ -73,11 +73,10 @@ class EnvironmentPrRpcHandlersTest {
                 "boom",
                 "boom",
                 List.of(),
-                "boom",
                 List.of());
         when(pullRequestAgentService.getActivityItem(executionId, 5L, "check:1", true))
                 .thenReturn(new EnvironmentResponsePayload.PrActivityItemResult(
-                        EnvironmentResultType.ENV_PR_ACTIVITY_ITEM, 5L, item));
+                        EnvironmentResultType.ENV_PR_ACTIVITY_ITEM, 5L, item, null));
 
         EnvironmentPrActivityItemRpcHandler handler =
                 new EnvironmentPrActivityItemRpcHandler(executionGuard, pullRequestAgentService);

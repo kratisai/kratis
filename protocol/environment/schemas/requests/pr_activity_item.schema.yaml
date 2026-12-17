@@ -16,5 +16,5 @@ properties:
     description: "Id of the activity item from a prior env.pr_activity response (e.g. \"thread:123\", \"check:456\")."
   includeLogs:
     type: boolean
-    description: "Include a bounded log tail for failed CI checks when available."
+    description: "When true and the item is a failed check, the result includes a short-lived ci_log download grant for the check log."
 additionalProperties: false

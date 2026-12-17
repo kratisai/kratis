@@ -11,6 +11,18 @@ properties:
     - "env_pr_activity_item"
   prNumber:
     type: integer
+  logDownload:
+    type: object
+    description: "Present only when includeLogs was set and the item is a failed check. POST-free download grant: GET <path> with Authorization: Bearer <token> streams the check log as text/plain. The token is a single-purpose (ci_log) JWT valid for about a minute on any control-plane replica."
+    required:
+    - path
+    - token
+    properties:
+      path:
+        type: string
+      token:
+        type: string
+    additionalProperties: false
   item:
       type: object
       required:
@@ -69,8 +81,6 @@ properties:
               body:
                 type: string
             additionalProperties: false
-        logExcerpt:
-          type: string
         annotations:
           type: array
           items:

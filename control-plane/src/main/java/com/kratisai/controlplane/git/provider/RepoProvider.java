@@ -6,6 +6,7 @@ import com.kratisai.controlplane.git.credential.GitAuthMaterial;
 import com.kratisai.controlplane.model.RepoCredential;
 import com.kratisai.controlplane.model.Repository;
 import com.kratisai.controlplane.model.RepositoryType;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Optional;
 
@@ -51,17 +52,19 @@ public interface RepoProvider {
         throw new UnsupportedOperationException("Pull request activity is not supported for " + supportedType());
     }
 
-    /**
-     * Fetches a single activity item with provider-specific detail: full check output and
-     * annotations for checks, log tail for failed checks when requested. Defaults to locating the
-     * item in {@link #listPullRequestActivity}.
-     */
+    /** Location falls back to {@link #listPullRequestActivity}. */
     default PullRequestActivityItem getPullRequestActivityItem(
-            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId, boolean includeLogs) {
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId) {
         return listPullRequestActivity(repo, auth, prNumber, headSha, false).stream()
                 .filter(item -> item.id().equals(itemId))
                 .findFirst()
                 .orElseThrow(() -> new ProviderUnavailableException("Pull request activity item not found: " + itemId));
+    }
+
+    /** Streams a failed check's full log from the host */
+    default InputStream openPullRequestLogStream(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId) {
+        return null;
     }
 
     /** Post a reply to a review thread/comment or a general pull request comment. */

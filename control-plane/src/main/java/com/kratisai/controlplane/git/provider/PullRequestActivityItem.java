@@ -6,12 +6,6 @@ import java.util.List;
 /**
  * One normalized entry in a pull request's activity feed, regardless of whether it originated as a
  * review thread, a top-level discussion comment, a review, a CI check run, or a commit status.
- *
- * <p>{@code id} is stable and namespaced ({@code thread:}, {@code comment:}, {@code review:},
- * {@code check:}, {@code status:}) and is used to fetch the full item on demand. {@code body}
- * carries the full text when available; list responses may blank it in favor of {@code preview} and
- * {@code bodyLength}. {@code state} is provider-normalized; {@link State#RESOLVED} applies to
- * threads only, the CI states apply to checks and statuses.
  */
 public record PullRequestActivityItem(
         String id,
@@ -30,12 +24,15 @@ public record PullRequestActivityItem(
         String preview,
         String body,
         List<Reply> replies,
-        String logExcerpt,
         List<Annotation> annotations) {
 
     public PullRequestActivityItem {
         replies = replies == null ? List.of() : List.copyOf(replies);
         annotations = annotations == null ? List.of() : List.copyOf(annotations);
+    }
+
+    public boolean isFailedCheck() {
+        return state == State.FAILURE && id.startsWith("check:");
     }
 
     /** Reply routing for the agent's reply action. Null for items that cannot be replied to. */

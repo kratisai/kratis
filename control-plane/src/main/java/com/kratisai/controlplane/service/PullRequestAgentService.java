@@ -14,6 +14,7 @@ import com.kratisai.controlplane.model.ChangeSet;
 import com.kratisai.controlplane.model.Repository;
 import com.kratisai.controlplane.model.SandboxExecution;
 import com.kratisai.controlplane.repository.SandboxExecutionRepository;
+import java.io.InputStream;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
@@ -33,22 +34,27 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class PullRequestAgentService {
 
+    static final String CI_LOG_PATH = "/ci-logs";
+
     static final int DEFAULT_PAGE_SIZE = 25;
     static final int MAX_PAGE_SIZE = 100;
 
     private final RepoProviderRegistry providerRegistry;
     private final GitCredentialResolver credentialResolver;
     private final SandboxExecutionRepository executionRepository;
+    private final JwtService jwtService;
     private final TransactionTemplate readOnlyTemplate;
 
     public PullRequestAgentService(
             RepoProviderRegistry providerRegistry,
             GitCredentialResolver credentialResolver,
             SandboxExecutionRepository executionRepository,
+            JwtService jwtService,
             PlatformTransactionManager transactionManager) {
         this.providerRegistry = Objects.requireNonNull(providerRegistry);
         this.credentialResolver = Objects.requireNonNull(credentialResolver);
         this.executionRepository = Objects.requireNonNull(executionRepository);
+        this.jwtService = Objects.requireNonNull(jwtService);
         this.readOnlyTemplate = new TransactionTemplate(transactionManager);
         this.readOnlyTemplate.setReadOnly(true);
     }
@@ -104,13 +110,25 @@ public class PullRequestAgentService {
         GitAuthMaterial auth = credentialResolver.resolve(context.repository());
         PullRequestSnapshot snapshot = requirePullRequest(context, auth, requestedPrNumber);
         PullRequestActivityItem item = context.provider()
-                .getPullRequestActivityItem(
-                        context.repository(), auth, snapshot.number(), snapshot.headSha(), itemId, includeLogs);
+                .getPullRequestActivityItem(context.repository(), auth, snapshot.number(), snapshot.headSha(), itemId);
         if (item == null) {
             throw new RpcErrorException(JsonRpcError.InvalidParams("Activity item not found: " + itemId));
         }
+        EnvironmentResponsePayload.LogDownload logDownload = includeLogs && item.isFailedCheck()
+                ? new EnvironmentResponsePayload.LogDownload(
+                        CI_LOG_PATH, jwtService.generateCiLogToken(executionId, snapshot.number(), itemId))
+                : null;
         return new EnvironmentResponsePayload.PrActivityItemResult(
-                EnvironmentResultType.ENV_PR_ACTIVITY_ITEM, snapshot.number(), toDetailItem(item));
+                EnvironmentResultType.ENV_PR_ACTIVITY_ITEM, snapshot.number(), toItemDto(item), logDownload);
+    }
+
+    /** Resolves a short-lived {@code ci_log} download back to the item's upstream byte stream. */
+    public InputStream openCheckLogStream(UUID executionId, long prNumber, String itemId) {
+        PrInspectionContext context = loadContext(executionId);
+        GitAuthMaterial auth = credentialResolver.resolve(context.repository());
+        PullRequestSnapshot snapshot = requirePullRequest(context, auth, prNumber);
+        return context.provider()
+                .openPullRequestLogStream(context.repository(), auth, snapshot.number(), snapshot.headSha(), itemId);
     }
 
     private static int pageSize(Integer limit) {
@@ -180,12 +198,7 @@ public class PullRequestAgentService {
                 dto.preview(),
                 null,
                 List.of(),
-                null,
                 List.of());
-    }
-
-    private static EnvironmentResponsePayload.PrActivityItem toDetailItem(PullRequestActivityItem item) {
-        return toItemDto(item);
     }
 
     private static EnvironmentResponsePayload.PrActivityItem toItemDto(PullRequestActivityItem item) {
@@ -225,7 +238,6 @@ public class PullRequestAgentService {
                 item.preview(),
                 item.body(),
                 replies,
-                item.logExcerpt(),
                 annotations);
     }
 

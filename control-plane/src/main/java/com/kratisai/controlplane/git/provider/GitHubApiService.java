@@ -13,6 +13,7 @@ import io.jsonwebtoken.Jwts;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
@@ -42,6 +43,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpStatusCodeException;
 
 @Service
 public class GitHubApiService {
@@ -51,11 +53,16 @@ public class GitHubApiService {
 
     private final GitHubApiClient gitHubApiClient;
     private final GitHubAppConfig gitHubAppConfig;
+    private final GitHubActionsLogFetcher actionsLogFetcher;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public GitHubApiService(GitHubApiClient gitHubApiClient, GitHubAppConfig gitHubAppConfig) {
+    public GitHubApiService(
+            GitHubApiClient gitHubApiClient,
+            GitHubAppConfig gitHubAppConfig,
+            GitHubActionsLogFetcher actionsLogFetcher) {
         this.gitHubApiClient = gitHubApiClient;
         this.gitHubAppConfig = gitHubAppConfig;
+        this.actionsLogFetcher = actionsLogFetcher;
     }
 
     /**
@@ -606,7 +613,7 @@ public class GitHubApiService {
                 items.addAll(listIssueComments(owner, repo, pullNumber, token));
                 items.addAll(listReviews(owner, repo, pullNumber, token));
             }
-            items.addAll(listCheckItems(owner, repo, headSha, token, false, false));
+            items.addAll(listCheckItems(owner, repo, headSha, token, false));
             items.addAll(listStatusItems(owner, repo, headSha, token));
             return items;
         } catch (Exception e) {
@@ -622,13 +629,7 @@ public class GitHubApiService {
     }
 
     public PullRequestActivityItem getPullRequestActivityItem(
-            String owner,
-            String repo,
-            long pullNumber,
-            String headSha,
-            String itemId,
-            boolean includeLogs,
-            String token) {
+            String owner, String repo, long pullNumber, String headSha, String itemId, String token) {
         try {
             if (itemId.startsWith("check:")) {
                 long checkRunId;
@@ -641,7 +642,7 @@ public class GitHubApiService {
                 if (full == null || !full.isObject() || full.isEmpty()) {
                     throw new ProviderUnavailableException("Check run not found: " + checkRunId);
                 }
-                return checkRunItem(owner, repo, full, includeLogs, token, true);
+                return checkRunItem(owner, repo, full, token, true);
             }
             return listPullRequestActivity(owner, repo, pullNumber, headSha, token, false).stream()
                     .filter(item -> item.id().equals(itemId))
@@ -659,6 +660,47 @@ public class GitHubApiService {
             }
             throw new ProviderUnavailableException("GitHub getPullRequestActivityItem failed: " + e.getMessage(), e);
         }
+    }
+
+    /** Serves a failed check's log: Actions job output when it exists, else the check-run text. */
+    public InputStream openLogStream(String owner, String repo, String itemId, String token) {
+        long checkRunId;
+        try {
+            checkRunId = Long.parseLong(itemId.substring("check:".length()));
+        } catch (NumberFormatException e) {
+            throw new ProviderUnavailableException("Malformed activity item id: " + itemId, e);
+        }
+        JsonNode checkRun;
+        try {
+            checkRun = parse(gitHubApiClient.getCheckRun(owner, repo, checkRunId, "Bearer " + token));
+        } catch (HttpStatusCodeException e) {
+            int status = e.getStatusCode().value();
+            if (status == 404) {
+                return null;
+            }
+            if (status == 429
+                    || (status == 403
+                            && e.getResponseHeaders() != null
+                            && ProviderUnavailableException.isRateLimit(e))) {
+                throw ProviderUnavailableException.rateLimited("GitHub", e);
+            }
+            if (status == 403) {
+                throw ProviderUnavailableException.permissionDenied("GitHub", "the Checks read permission", e);
+            }
+            throw new ProviderUnavailableException("GitHub check run fetch failed: " + e.getMessage(), e);
+        }
+        if (checkRun == null || !checkRun.isObject() || checkRun.isEmpty()) {
+            return null;
+        }
+        Long jobId = actionsJobId(checkRun);
+        if (jobId != null) {
+            InputStream jobLog = actionsLogFetcher.openJobLogStream(owner, repo, jobId, token);
+            if (jobLog != null) {
+                return jobLog;
+            }
+        }
+        String text = checkRun.path("output").path("text").asText("");
+        return text.isBlank() ? null : new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8));
     }
 
     private List<PullRequestActivityItem> listReviewThreads(String owner, String repo, long pullNumber, String token) {
@@ -738,7 +780,6 @@ public class GitHubApiService {
                     replyItems.size(),
                     body,
                     replyItems,
-                    null,
                     List.of()));
         }
         return items;
@@ -767,7 +808,6 @@ public class GitHubApiService {
                     0,
                     body,
                     List.of(),
-                    null,
                     List.of()));
         }
         return items;
@@ -798,25 +838,24 @@ public class GitHubApiService {
                     0,
                     body,
                     List.of(),
-                    null,
                     List.of()));
         }
         return items;
     }
 
     private List<PullRequestActivityItem> listCheckItems(
-            String owner, String repo, String headSha, String token, boolean includeLogs, boolean detail) {
+            String owner, String repo, String headSha, String token, boolean detail) {
         JsonNode checkRuns = fetchCheckRunPages(
                 page -> gitHubApiClient.listCheckRuns(owner, repo, headSha, PAGE_SIZE, page, "Bearer " + token));
         List<PullRequestActivityItem> items = new ArrayList<>();
         for (JsonNode node : checkRuns.path("check_runs")) {
-            items.add(checkRunItem(owner, repo, node, includeLogs, token, detail));
+            items.add(checkRunItem(owner, repo, node, token, detail));
         }
         return items;
     }
 
     private PullRequestActivityItem checkRunItem(
-            String owner, String repo, JsonNode node, boolean includeLogs, String token, boolean detail) {
+            String owner, String repo, JsonNode node, String token, boolean detail) {
         PullRequestActivityItem.State state = githubCheckState(node);
         String name = node.path("name").asText("check");
         String title = node.path("output").path("title").asText("");
@@ -832,17 +871,6 @@ public class GitHubApiService {
         String body = String.join("\n\n", parts);
         if (body.isBlank() && !title.isBlank()) {
             body = title;
-        }
-        String logExcerpt = null;
-        if (detail && includeLogs && state == PullRequestActivityItem.State.FAILURE) {
-            if (!text.isBlank()) {
-                logExcerpt = boundedTail(text, 120);
-            } else {
-                Long jobId = actionsJobId(node);
-                if (jobId != null) {
-                    logExcerpt = fetchActionsJobLogTail(owner, repo, jobId, token);
-                }
-            }
         }
         List<PullRequestActivityItem.Annotation> annotations =
                 detail ? fetchCheckRunAnnotations(owner, repo, node, token) : List.of();
@@ -865,7 +893,6 @@ public class GitHubApiService {
                 0,
                 body,
                 List.of(),
-                logExcerpt,
                 annotations);
     }
 
@@ -893,7 +920,6 @@ public class GitHubApiService {
                     0,
                     description,
                     List.of(),
-                    null,
                     List.of()));
         }
         return items;
@@ -963,30 +989,6 @@ public class GitHubApiService {
             }
         }
         return null;
-    }
-
-    private String fetchActionsJobLogTail(String owner, String repo, long jobId, String token) {
-        try {
-            ResponseEntity<String> logResponse =
-                    gitHubApiClient.getActionsJobLogs(owner, repo, jobId, "Bearer " + token);
-            if (logResponse.getStatusCode().is2xxSuccessful() && logResponse.getBody() != null) {
-                String tail = boundedTail(logResponse.getBody(), 120);
-                return tail != null && !tail.isBlank() ? tail : null;
-            }
-        } catch (Exception e) {
-            logger.debug("No GitHub Actions job logs available for job {}: {}", jobId, e.getMessage());
-        }
-        return null;
-    }
-
-    static String boundedTail(String text, int maxLines) {
-        if (text == null || text.isBlank()) {
-            return null;
-        }
-        String[] lines = text.split("\\R");
-        int start = Math.max(0, lines.length - maxLines);
-        String joined = String.join("\n", java.util.Arrays.copyOfRange(lines, start, lines.length));
-        return joined.length() > 16_000 ? joined.substring(0, 16_000) : joined;
     }
 
     private static PullRequestActivityItem.State githubCheckState(JsonNode node) {

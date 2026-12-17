@@ -6,6 +6,7 @@ import com.kratisai.controlplane.git.credential.GitAuthMaterial;
 import com.kratisai.controlplane.model.RepoCredential;
 import com.kratisai.controlplane.model.Repository;
 import com.kratisai.controlplane.model.RepositoryType;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.stereotype.Component;
@@ -89,8 +90,35 @@ public class BitbucketRepoProvider implements RepoProvider {
                 BitbucketApiService.extractWorkspace(repo.getUrl()),
                 BitbucketApiService.extractRepoSlug(repo.getUrl()),
                 prNumber,
+                headSha,
                 requireToken(auth, "Bitbucket pull request activity"),
                 checksOnly);
+    }
+
+    @Override
+    public PullRequestActivityItem getPullRequestActivityItem(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId) {
+        return bitbucketApiService.getPullRequestActivityItem(
+                BitbucketApiService.extractWorkspace(repo.getUrl()),
+                BitbucketApiService.extractRepoSlug(repo.getUrl()),
+                prNumber,
+                headSha,
+                requireToken(auth, "Bitbucket pull request activity item"),
+                itemId);
+    }
+
+    @Override
+    public InputStream openPullRequestLogStream(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId) {
+        try {
+            return bitbucketApiService.openPipelineLogStream(
+                    BitbucketApiService.extractWorkspace(repo.getUrl()),
+                    BitbucketApiService.extractRepoSlug(repo.getUrl()),
+                    itemId,
+                    requireToken(auth, "Bitbucket pull request logs"));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     @Override

@@ -80,7 +80,6 @@ public final class PullRequestActivity {
             int replyCount,
             String body,
             List<PullRequestActivityItem.Reply> replies,
-            String logExcerpt,
             List<PullRequestActivityItem.Annotation> annotations) {
         String safeBody = body == null ? "" : body;
         return new PullRequestActivityItem(
@@ -100,7 +99,6 @@ public final class PullRequestActivity {
                 previewOf(safeBody),
                 safeBody,
                 replies,
-                logExcerpt,
                 annotations);
     }
 

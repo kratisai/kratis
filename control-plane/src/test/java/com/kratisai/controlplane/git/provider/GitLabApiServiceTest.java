@@ -9,8 +9,13 @@ import static org.mockito.Mockito.when;
 import com.kratisai.controlplane.api.restdto.RemoteRepositoryDto;
 import com.kratisai.controlplane.client.GitLabApiClient;
 import com.kratisai.controlplane.model.RepositoryVisibility;
+import com.sun.net.httpserver.HttpServer;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -149,6 +154,176 @@ class GitLabApiServiceTest {
                 .isEqualTo("https://gitlab.com");
         assertThat(GitLabApiService.extractBaseUrl("git@gitlab.mycompany.com:group/repo.git"))
                 .isEqualTo("https://gitlab.mycompany.com");
+    }
+
+    @Test
+    void openJobLogStream_streamsTraceAndForwardsPrivateToken() throws Exception {
+        AtomicReference<String> token = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            token.set(exchange.getRequestHeaders().getFirst("PRIVATE-TOKEN"));
+            byte[] payload = "JOB LOG".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, payload.length);
+            try (var os = exchange.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+        server.start();
+        try {
+            try (InputStream log = service.openJobLogStream(
+                    "group/repo",
+                    "check:55",
+                    "tok",
+                    "http://127.0.0.1:" + server.getAddress().getPort())) {
+                assertThat(new String(log.readAllBytes(), StandardCharsets.UTF_8))
+                        .isEqualTo("JOB LOG");
+            }
+            assertThat(token.get()).isEqualTo("tok");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void openJobLogStream_followsSameOriginRedirectWithToken() throws Exception {
+        AtomicReference<String> traceToken = new AtomicReference<>();
+        AtomicReference<String> redirectToken = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            if (path.endsWith("/trace")) {
+                traceToken.set(exchange.getRequestHeaders().getFirst("PRIVATE-TOKEN"));
+                exchange.getResponseHeaders()
+                        .add(
+                                "Location",
+                                "http://127.0.0.1:" + server.getAddress().getPort() + "/log-target");
+                exchange.sendResponseHeaders(302, -1);
+                try (var os = exchange.getResponseBody()) {
+                    os.write(new byte[0]);
+                }
+                return;
+            }
+            redirectToken.set(exchange.getRequestHeaders().getFirst("PRIVATE-TOKEN"));
+            byte[] payload = "REDIRECTED LOG".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, payload.length);
+            try (var os = exchange.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+        server.start();
+        try {
+            try (InputStream log = service.openJobLogStream(
+                    "group/repo",
+                    "check:55",
+                    "tok",
+                    "http://127.0.0.1:" + server.getAddress().getPort())) {
+                assertThat(new String(log.readAllBytes(), StandardCharsets.UTF_8))
+                        .isEqualTo("REDIRECTED LOG");
+            }
+            assertThat(traceToken.get()).isEqualTo("tok");
+            assertThat(redirectToken.get()).isEqualTo("tok");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void openJobLogStream_crossOriginRedirect_returnsNull() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getResponseHeaders().add("Location", "http://evil.example/x");
+            exchange.sendResponseHeaders(302, -1);
+            try (var os = exchange.getResponseBody()) {
+                os.write(new byte[0]);
+            }
+        });
+        server.start();
+        try {
+            assertThat(service.openJobLogStream(
+                            "group/repo",
+                            "check:55",
+                            "tok",
+                            "http://127.0.0.1:" + server.getAddress().getPort()))
+                    .isNull();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void openJobLogStream_malformedRedirect_returnsNull() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getResponseHeaders().add("Location", "http://bad host with spaces/#");
+            exchange.sendResponseHeaders(302, -1);
+            try (var os = exchange.getResponseBody()) {
+                os.write(new byte[0]);
+            }
+        });
+        server.start();
+        try {
+            assertThat(service.openJobLogStream(
+                            "group/repo",
+                            "check:55",
+                            "tok",
+                            "http://127.0.0.1:" + server.getAddress().getPort()))
+                    .isNull();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void openJobLogStream_forbidden_throwsPermissionDenied() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(403, -1);
+            try (var os = exchange.getResponseBody()) {
+                os.write(new byte[0]);
+            }
+        });
+        server.start();
+        try {
+            assertThatThrownBy(() -> service.openJobLogStream(
+                            "group/repo",
+                            "check:55",
+                            "tok",
+                            "http://127.0.0.1:" + server.getAddress().getPort()))
+                    .isInstanceOf(ProviderUnavailableException.class)
+                    .hasMessageContaining("api scope")
+                    .satisfies(e -> assertThat(((ProviderUnavailableException) e).mappedStatus())
+                            .isEqualTo(403));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void openJobLogStream_otherErrorStatus_returnsNull() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(500, -1);
+            try (var os = exchange.getResponseBody()) {
+                os.write(new byte[0]);
+            }
+        });
+        server.start();
+        try {
+            assertThat(service.openJobLogStream(
+                            "group/repo",
+                            "check:55",
+                            "tok",
+                            "http://127.0.0.1:" + server.getAddress().getPort()))
+                    .isNull();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void openJobLogStream_malformedItemId_propagatesParsingFailure() {
+        assertThatThrownBy(() -> service.openJobLogStream("group/repo", "check:abc", "tok", "http://127.0.0.1:1"))
+                .isInstanceOf(NumberFormatException.class);
     }
 
     @Test

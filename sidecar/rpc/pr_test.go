@@ -66,7 +66,13 @@ func startPrTestServer(t *testing.T, hitlResponse string) (*httptest.Server, *pr
 			case "env.pr_activity":
 				result = json.RawMessage(`{"type":"env_pr_activity","prNumber":42,"state":"OPEN","url":"https://github.com/acme/repo/pull/42","headBranch":"feat","baseBranch":"main","headSha":"sha1","checksState":"FAILED","totalItems":2,"items":[{"id":"thread:t1","author":"reviewer","updatedAt":"2026-12-08T09:30:00Z","createdAt":"2026-12-08T09:00:00Z","path":"src/App.java","line":3,"replyCommentId":"c1","replyCount":0,"bodyLength":3,"preview":"Fix","replies":[]},{"id":"check:1","author":"ci","updatedAt":"2026-12-08T10:15:00Z","createdAt":"2026-12-08T10:10:00Z","state":"FAILURE","title":"build","replyCount":0,"bodyLength":4,"preview":"boom","replies":[],"annotations":[]}]}`)
 			case "env.pr_activity_item":
-				result = json.RawMessage(`{"type":"env_pr_activity_item","prNumber":42,"item":{"id":"check:1","author":"ci","updatedAt":"2026-12-08T10:15:00Z","createdAt":"2026-12-08T10:10:00Z","state":"FAILURE","title":"build","replyCount":0,"bodyLength":4,"preview":"boom","body":"boom","logExcerpt":"boom","replies":[],"annotations":[]}}`)
+				var itemParams PrActivityItemParams
+				_ = json.Unmarshal(rawParams, &itemParams)
+				grantTail := ""
+				if itemParams.IncludeLogs != nil && *itemParams.IncludeLogs && itemParams.ItemID == "check:1" {
+					grantTail = `,"logDownload":{"path":"/ci-logs","token":"jwt-token"}`
+				}
+				result = json.RawMessage(`{"type":"env_pr_activity_item","prNumber":42,"item":{"id":"check:1","author":"ci","updatedAt":"2026-12-08T10:15:00Z","createdAt":"2026-12-08T10:10:00Z","state":"FAILURE","title":"build","replyCount":0,"bodyLength":4,"preview":"boom","body":"boom","replies":[],"annotations":[]}` + grantTail + `}`)
 			default:
 				continue
 			}
@@ -133,19 +139,54 @@ func TestPrCLI_ActivitySendsRequestAndPrintsItems(t *testing.T) {
 	}
 }
 
-func TestPrCLI_ShowFetchesItemDetail(t *testing.T) {
+func TestPrCLI_ActivityFailedOnlyIsSentToServer(t *testing.T) {
 	srv, frames := startPrTestServer(t, "answered")
 	c := startPrClient(t, srv)
 
 	var stdout, stderr bytes.Buffer
 	code := RunPrCLI([]string{
-		"show", "check:1", "--socket", c.cliSocket, "--logs", "--json",
+		"activity", "--socket", c.cliSocket, "--failed-only", "--limit", "50", "--json",
 	}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), `"logExcerpt":"boom"`) {
-		t.Errorf("stdout = %q", stdout.String())
+	var params PrActivityParams
+	if err := json.Unmarshal(frames.snapshot()[0].Params, &params); err != nil {
+		t.Fatalf("decode params: %v", err)
+	}
+	if params.FailedOnly == nil || !*params.FailedOnly {
+		t.Errorf("failedOnly not set: %+v", params)
+	}
+	if params.Limit == nil || *params.Limit != 50 {
+		t.Errorf("limit not set: %+v", params)
+	}
+}
+
+func TestPrCLI_ShowDownloadsLogToWorkspaceAndReturnsPath(t *testing.T) {
+	srv, frames := startPrTestServer(t, "answered")
+	c := startPrClient(t, srv)
+
+	var stdout, stderr bytes.Buffer
+	code := RunPrCLI([]string{
+		"show", "check:1", "--socket", c.cliSocket, "--save-logs", "--json",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+	}
+	out := stdout.String()
+	if strings.Contains(out, "jwt-token") {
+		t.Errorf("download token must not reach stdout: %q", out)
+	}
+	expected := filepath.Join(c.workspace, ".kratis", "ci-logs", "check-1-logs.txt")
+	if !strings.Contains(out, `"logPath":"`+expected+`"`) {
+		t.Errorf("stdout = %q", out)
+	}
+	written, err := os.ReadFile(expected) //nolint:gosec // test temp dir
+	if err != nil {
+		t.Fatalf("read saved log: %v", err)
+	}
+	if string(written) != "boom" {
+		t.Errorf("saved log = %q", string(written))
 	}
 	snap := frames.snapshot()
 	if len(snap) != 1 || snap[0].Method != "env.pr_activity_item" {
@@ -163,30 +204,65 @@ func TestPrCLI_ShowFetchesItemDetail(t *testing.T) {
 	}
 }
 
-func TestPrCLI_ActivityFailedOnlyIsSentToServer(t *testing.T) {
+func TestPrCLI_ShowWithoutGrantKeepsItemAndWarns(t *testing.T) {
 	srv, frames := startPrTestServer(t, "answered")
 	c := startPrClient(t, srv)
 
 	var stdout, stderr bytes.Buffer
 	code := RunPrCLI([]string{
-		"activity", "--socket", c.cliSocket, "--failed-only", "--limit", "50", "--json",
+		"show", "thread:t1", "--socket", c.cliSocket, "--save-logs", "--json",
 	}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
 	}
-	snap := frames.snapshot()
-	if len(snap) != 1 || snap[0].Method != "env.pr_activity" {
-		t.Fatalf("expected env.pr_activity frame, got %+v", snap)
+	if !strings.Contains(stderr.String(), "no log is available for this item") {
+		t.Errorf("stderr = %q stdout = %q code-debug", stderr.String(), stdout.String())
 	}
-	var params PrActivityParams
-	if err := json.Unmarshal(snap[0].Params, &params); err != nil {
-		t.Fatalf("decode params: %v", err)
+	if !strings.Contains(stdout.String(), `"id":"check:1"`) {
+		t.Errorf("item must survive a missing grant: %q", stdout.String())
 	}
-	if params.FailedOnly == nil || !*params.FailedOnly {
-		t.Errorf("failedOnly not sent: %+v", params)
+	if len(frames.snapshot()) != 1 {
+		t.Fatalf("expected one frame, got %+v", frames.snapshot())
 	}
-	if params.Limit == nil || *params.Limit != 50 {
-		t.Errorf("limit not sent: %+v", params)
+}
+
+func TestPrCLI_ShowRejectsSaveWithoutLogs(t *testing.T) {
+	srv, _ := startPrTestServer(t, "answered")
+	c := startPrClient(t, srv)
+
+	var stdout, stderr bytes.Buffer
+	code := RunPrCLI([]string{
+		"show", "check:1", "--socket", c.cliSocket, "--save", filepath.Join(t.TempDir(), "x.log"),
+	}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2", code)
+	}
+	if !strings.Contains(stderr.String(), "--save requires --save-logs") {
+		t.Errorf("stderr = %q", stderr.String())
+	}
+}
+
+func TestPrCLI_ShowSaveUsesExplicitPath(t *testing.T) {
+	srv, _ := startPrTestServer(t, "answered")
+	c := startPrClient(t, srv)
+
+	path := filepath.Join(t.TempDir(), "tail.log")
+	var stdout, stderr bytes.Buffer
+	code := RunPrCLI([]string{
+		"show", "check:1", "--socket", c.cliSocket, "--logs", "--save", path,
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+	}
+	written, err := os.ReadFile(path) //nolint:gosec // test temp dir
+	if err != nil {
+		t.Fatalf("read saved log: %v", err)
+	}
+	if string(written) != "boom" {
+		t.Errorf("saved log = %q", string(written))
+	}
+	if !strings.Contains(stdout.String(), path) {
+		t.Errorf("stdout should name the saved file: %q", stdout.String())
 	}
 }
 

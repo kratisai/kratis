@@ -32,10 +32,11 @@ type CliSocketRequest struct {
 
 // CliSocketResponse wraps the domain-specific response from the sidecar.
 type CliSocketResponse struct {
-	OK    bool            `json:"ok"`
-	URL   string          `json:"url,omitempty"`
-	Data  json.RawMessage `json:"data,omitempty"`
-	Error string          `json:"error,omitempty"`
+	OK      bool            `json:"ok"`
+	URL     string          `json:"url,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
+	Error   string          `json:"error,omitempty"`
+	Warning string          `json:"warning,omitempty"`
 }
 
 func (c *Client) startCliServer() {
@@ -269,7 +270,9 @@ func (c *Client) handleCliConnection(conn *net.UnixConn) {
 			resp = CliSocketResponse{OK: false, Error: "missing pr payload"}
 		} else {
 			prResp := c.handlePrRequest(*req.Pr)
-			resp = CliSocketResponse{OK: prResp.OK, Data: prResp.Data, Error: prResp.Error}
+			resp = CliSocketResponse{
+				OK: prResp.OK, Data: prResp.Data, Error: prResp.Error, Warning: prResp.Warning,
+			}
 		}
 	default:
 		resp = CliSocketResponse{OK: false, Error: fmt.Sprintf("unknown CLI domain %q", req.Domain)}

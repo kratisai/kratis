@@ -31,6 +31,7 @@ class PullRequestAgentServiceTest {
     private final RepoProviderRegistry providerRegistry = mock(RepoProviderRegistry.class);
     private final GitCredentialResolver credentialResolver = mock(GitCredentialResolver.class);
     private final SandboxExecutionRepository executionRepository = mock(SandboxExecutionRepository.class);
+    private final JwtService jwtService = mock(JwtService.class);
     private final RepoProvider provider = mock(RepoProvider.class);
     private final Repository repository =
             new Repository("repo", "https://github.com/acme/repo.git", "main", RepositoryType.GITHUB);
@@ -44,7 +45,7 @@ class PullRequestAgentServiceTest {
         PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
         when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         service = new PullRequestAgentService(
-                providerRegistry, credentialResolver, executionRepository, transactionManager);
+                providerRegistry, credentialResolver, executionRepository, jwtService, transactionManager);
         execution = new SandboxExecution();
         execution.setId(java.util.UUID.randomUUID());
         execution.setRepository(repository);
@@ -199,7 +200,6 @@ class PullRequestAgentServiceTest {
                 "old",
                 "old",
                 List.of(),
-                null,
                 List.of());
         when(provider.listPullRequestActivity(repository, auth, 42L, "headsha", false))
                 .thenReturn(List.of(outdated));
@@ -231,9 +231,8 @@ class PullRequestAgentServiceTest {
                 "x".repeat(600),
                 "x".repeat(100),
                 List.of(new PullRequestActivityItem.Reply("b", Instant.parse("2024-01-03T00:00:00Z"), "reply body")),
-                null,
                 List.of());
-        when(provider.getPullRequestActivityItem(repository, auth, 42L, "headsha", "thread:1", false))
+        when(provider.getPullRequestActivityItem(repository, auth, 42L, "headsha", "thread:1"))
                 .thenReturn(item);
 
         EnvironmentResponsePayload.PrActivityItemResult result =
@@ -249,7 +248,7 @@ class PullRequestAgentServiceTest {
             String id, String author, PullRequestActivityItem.State state, Instant updatedAt) {
         return new PullRequestActivityItem(
                 id, author, updatedAt, updatedAt, state, null, null, null, null, false, null, 0, 4, "body", "body",
-                List.of(), null, List.of());
+                List.of(), List.of());
     }
 
     @Test
