@@ -9,12 +9,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PublishCapabilities } from '@/types/diff-types'
 
 import { PublishModal, sanitizeBranchName } from '@/components/session/diff/publish-modal'
+import { useResumeEnvironment } from '@/hooks/use-environments'
 import { ApiError } from '@/lib/auth-api'
 import * as publishApi from '@/lib/publish-api'
 
 import { mockPublishCapabilities, setupFetchMock } from '../../../support/test-fetch-mocks'
 
 let queryClient: QueryClient
+const resumeMutateMock = vi.fn()
+
+vi.mock('@/hooks/use-environments', () => ({
+  useResumeEnvironment: vi.fn(),
+}))
 
 vi.mock('@/hooks/use-credentials', () => ({
   useCredentials: vi.fn(() => ({
@@ -99,6 +105,12 @@ describe('PublishModal', () => {
 
   beforeEach(() => {
     vi.restoreAllMocks()
+    resumeMutateMock.mockClear()
+    vi.mocked(useResumeEnvironment).mockReturnValue({
+      isError: false,
+      isPending: false,
+      mutate: resumeMutateMock,
+    } as unknown as ReturnType<typeof useResumeEnvironment>)
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
@@ -390,23 +402,73 @@ describe('PublishModal', () => {
     expect(source).not.toContain('steerExecution')
   })
 
-  it.each(['SLEEPING', 'TERMINATED'] as const)(
-    'shows an offline state instead of publish actions when the environment is %s',
-    async (environmentStatus) => {
-      const capabilitiesSpy = vi.spyOn(publishApi, 'fetchPublishCapabilities')
-      const downloadSpy = vi.spyOn(publishApi, 'downloadPatchFile').mockResolvedValue(undefined)
+  it('shows an offline state instead of publish actions when the environment is TERMINATED', async () => {
+    const capabilitiesSpy = vi.spyOn(publishApi, 'fetchPublishCapabilities')
+    const downloadSpy = vi.spyOn(publishApi, 'downloadPatchFile').mockResolvedValue(undefined)
 
-      renderModal({ environmentStatus })
+    renderModal({ environmentId: 'env-1', environmentStatus: 'TERMINATED' })
 
-      expect(await screen.findByText(/publishing needs a running environment/i)).toBeInTheDocument()
-      expect(screen.queryByText(/there are no changes to publish/i)).not.toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: /create pull request/i })).not.toBeInTheDocument()
-      expect(capabilitiesSpy).not.toHaveBeenCalled()
+    expect(await screen.findByText(/publishing needs a running environment/i)).toBeInTheDocument()
+    expect(screen.queryByText(/there are no changes to publish/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /create pull request/i })).not.toBeInTheDocument()
+    expect(capabilitiesSpy).not.toHaveBeenCalled()
+    expect(resumeMutateMock).not.toHaveBeenCalled()
 
-      fireEvent.click(screen.getByRole('button', { name: /download diff/i }))
-      expect(downloadSpy).toHaveBeenCalledWith('chat-123', '9b3c2a3f-55b7-47a7-83ac-6b9c592f2a07')
-    },
-  )
+    fireEvent.click(screen.getByRole('button', { name: /download diff/i }))
+    expect(downloadSpy).toHaveBeenCalledWith('chat-123', '9b3c2a3f-55b7-47a7-83ac-6b9c592f2a07')
+  })
+
+  it('wakes a sleeping environment on open and shows the waking spinner until connected', async () => {
+    const capabilitiesSpy = vi.spyOn(publishApi, 'fetchPublishCapabilities').mockResolvedValue(
+      makeCapabilities(),
+    )
+
+    const { rerender } = renderModal({
+      environmentId: 'env-1',
+      environmentStatus: 'SLEEPING',
+    })
+
+    expect(resumeMutateMock).toHaveBeenCalledWith('env-1')
+    expect(
+      await screen.findByText(/waking environment to check repository status/i),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/publishing needs a running environment/i)).not.toBeInTheDocument()
+    expect(capabilitiesSpy).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /retry wake/i }))
+    expect(resumeMutateMock).toHaveBeenCalledTimes(2)
+
+    rerender(modalTree({ environmentId: 'env-1', environmentStatus: 'PENDING_CONNECT' }))
+    expect(screen.getByText(/waking environment to check repository status/i)).toBeInTheDocument()
+    expect(capabilitiesSpy).not.toHaveBeenCalled()
+
+    rerender(modalTree({ environmentId: 'env-1', environmentStatus: 'CONNECTED' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /create pull request/i })).toBeInTheDocument()
+    })
+    expect(capabilitiesSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows an actionable error state when the wake request fails', async () => {
+    vi.mocked(useResumeEnvironment).mockReturnValue({
+      isError: true,
+      isPending: false,
+      mutate: resumeMutateMock,
+    } as unknown as ReturnType<typeof useResumeEnvironment>)
+
+    renderModal({ environmentId: 'env-1', environmentStatus: 'SLEEPING' })
+
+    expect(await screen.findByText(/could not wake the environment/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /retry wake/i })).toBeInTheDocument()
+  })
+
+  it('does not wake a connected environment on open', () => {
+    vi.spyOn(publishApi, 'fetchPublishCapabilities').mockResolvedValue(makeCapabilities())
+
+    renderModal({ environmentId: 'env-1', environmentStatus: 'CONNECTED' })
+
+    expect(resumeMutateMock).not.toHaveBeenCalled()
+  })
 
   describe('sanitizeBranchName', () => {
     it('replaces spaces and invalid git ref characters with underscores', () => {

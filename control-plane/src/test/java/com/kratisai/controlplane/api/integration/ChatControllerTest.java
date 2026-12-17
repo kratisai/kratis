@@ -22,6 +22,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -122,6 +124,21 @@ class ChatControllerTest {
         Team team = teamRepository.findById(UUID.fromString(teamId)).orElseThrow();
         ModelProvider provider = testDataFactory.createModelProviderWithLiteLLM(
                 team, "OpenAI", ProviderType.OPENAI, "sk-dummy", List.of("gpt-4o"));
+        CountDownLatch agentRelease = new CountDownLatch(1);
+        fakeChatModel.addMatcherFirst(PromptMatcher.builder()
+                .condition(prompt -> !prompt.getContents().contains("Output only the title"))
+                .response(prompt -> {
+                    try {
+                        assertThat(agentRelease.await(5, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Interrupted while waiting to release the fake agent", e);
+                    }
+                    return new org.springframework.ai.chat.model.ChatResponse(
+                            List.of(new org.springframework.ai.chat.model.Generation(
+                                    new org.springframework.ai.chat.messages.AssistantMessage("{}"))));
+                })
+                .build());
 
         CreateChatRequest createRequest =
                 new CreateChatRequest(team.getId(), provider.getId(), "gpt-4o", "Hello, system!");
@@ -137,7 +154,11 @@ class ChatControllerTest {
         String responseJson = result.getResponse().getContentAsString();
         CreateChatResponse createChatResponse = objectMapper.readValue(responseJson, CreateChatResponse.class);
 
-        assertThat(chatFluxRegistry.containsKey(createChatResponse.id())).isTrue();
+        try {
+            assertThat(chatFluxRegistry.containsKey(createChatResponse.id())).isTrue();
+        } finally {
+            agentRelease.countDown();
+        }
     }
 
     @Test

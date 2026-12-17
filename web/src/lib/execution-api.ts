@@ -63,9 +63,13 @@ export function canPublishChanges(
   executionStatus?: ExecutionStatus,
   environmentStatus?: EnvironmentStatus,
 ): boolean {
-  const isEnvironmentAlive = !environmentStatus || environmentStatus === 'CONNECTED'
+  const isEnvironmentAliveOrSleeping =
+    !environmentStatus ||
+    environmentStatus === 'CONNECTED' ||
+    environmentStatus === 'SLEEPING' ||
+    environmentStatus === 'PENDING_CONNECT'
   const isSettled = executionStatus === 'IDLE' || executionStatus === 'COMPLETED'
-  return isEnvironmentAlive && isSettled
+  return isEnvironmentAliveOrSleeping && isSettled
 }
 
 export async function createSandboxExecution(

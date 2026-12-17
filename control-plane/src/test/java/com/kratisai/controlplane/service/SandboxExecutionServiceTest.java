@@ -1971,6 +1971,7 @@ class SandboxExecutionServiceTest {
         when(chatRepository.findById(CHAT_ID)).thenReturn(Optional.of(execution.getChat()));
         when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
                 .thenReturn(null);
 
@@ -2909,6 +2910,7 @@ class SandboxExecutionServiceTest {
         when(chatRepository.findById(CHAT_ID)).thenReturn(Optional.of(execution.getChat()));
         when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
                 .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
 
@@ -2943,6 +2945,7 @@ class SandboxExecutionServiceTest {
         when(chatRepository.findById(CHAT_ID)).thenReturn(Optional.of(execution.getChat()));
         when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
                 .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
 
@@ -2971,6 +2974,7 @@ class SandboxExecutionServiceTest {
         when(chatRepository.findById(CHAT_ID)).thenReturn(Optional.of(execution.getChat()));
         when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
                 .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
 
@@ -2995,6 +2999,7 @@ class SandboxExecutionServiceTest {
         when(chatRepository.findById(CHAT_ID)).thenReturn(Optional.of(execution.getChat()));
         when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
                 .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.ACCEPTED, null));
         ExecutionActivityPersistenceService activity = spy(activityPersistenceService);
@@ -3020,6 +3025,7 @@ class SandboxExecutionServiceTest {
         when(chatRepository.findById(CHAT_ID)).thenReturn(Optional.of(execution.getChat()));
         when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
         when(environmentRpcClient.request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class)))
                 .thenReturn(new EnvironmentConnectorResult.Steer(PromptStatus.FAILED, "busy agent"));
 
@@ -3033,17 +3039,47 @@ class SandboxExecutionServiceTest {
     }
 
     @Test
-    void steerExecution_whenEnvironmentSleeping_isRejected() {
+    void steerExecution_whenEnvironmentSleeping_queuesPromptAndInitiatesWake() throws Exception {
         SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
         execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
         when(chatRepository.findById(CHAT_ID)).thenReturn(Optional.of(execution.getChat()));
         when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
         when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+
+        assertThatCode(() -> sandboxExecutionService.steerExecution(
+                        USER_ID, CHAT_ID, execution.getId(), new SteerExecutionRequest("nope", List.of())))
+                .doesNotThrowAnyException();
+
+        assertThat(execution.getPendingSystemSteerPrompt()).isEqualTo("nope");
+        assertThat(execution.getStatus()).isEqualTo(SandboxExecutionStatus.IDLE);
+        verify(sandboxExecutionRepository).save(execution);
+        verify(executionEnvironmentService).resumeEnvironmentSystem(TEAM_ID, ENVIRONMENT_ID);
+        verify(environmentRpcClient, never()).request(eq(ENVIRONMENT_ID), any(EnvironmentRpcPayload.Steer.class));
+    }
+
+    @Test
+    void steerExecution_whenWakeFails_queuesPromptAndReportsUnavailable() {
+        SandboxExecution execution = createTestExecution();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
+        when(chatRepository.findById(CHAT_ID)).thenReturn(Optional.of(execution.getChat()));
+        when(teamMemberRepository.existsByTeamIdAndUserId(TEAM_ID, USER_ID)).thenReturn(true);
+        when(sandboxExecutionRepository.findById(execution.getId())).thenReturn(Optional.of(execution));
+        when(sandboxExecutionRepository.findByIdForUpdate(execution.getId())).thenReturn(Optional.of(execution));
+        when(executionEnvironmentService.resumeEnvironmentSystem(TEAM_ID, ENVIRONMENT_ID))
+                .thenThrow(
+                        new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Failed to resume environment"));
 
         assertThatThrownBy(() -> sandboxExecutionService.steerExecution(
-                        USER_ID, CHAT_ID, execution.getId(), new SteerExecutionRequest("nope", List.of())))
-                .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("Environment is not awake");
+                        USER_ID, CHAT_ID, execution.getId(), new SteerExecutionRequest("later", List.of())))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        exception -> assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE))
+                .hasMessageContaining("queued until the environment resumes");
+
+        assertThat(execution.getPendingSystemSteerPrompt()).isEqualTo("later");
     }
 
     @Test

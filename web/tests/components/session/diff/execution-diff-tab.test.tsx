@@ -3,14 +3,26 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ExecutionDiffTab } from '@/components/session/diff/execution-diff-tab'
+import { useResumeEnvironment } from '@/hooks/use-environments'
 import * as diffApi from '@/lib/diff-api'
 import { useDiffReviewStore } from '@/store/diff-review-store'
+
+const resumeMutateMock = vi.fn()
+
+vi.mock('@/hooks/use-environments', () => ({
+  useResumeEnvironment: vi.fn(),
+}))
 
 describe('ExecutionDiffTab', () => {
   let queryClient: QueryClient
 
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(useResumeEnvironment).mockReturnValue({
+      isError: false,
+      isPending: false,
+      mutate: resumeMutateMock,
+    } as unknown as ReturnType<typeof useResumeEnvironment>)
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
@@ -246,5 +258,79 @@ describe('ExecutionDiffTab', () => {
       'diff-file-src/middle.ts',
       'diff-file-src/zebra.ts',
     ])
+  })
+
+  it('wakes a sleeping environment when refreshing the diff or expanding all files', async () => {
+    vi.spyOn(diffApi, 'fetchDiffSummary').mockResolvedValue({
+      baseCommit: 'commit-a',
+      files: [
+        {
+          additions: 1,
+          deletions: 0,
+          isCollapsedByDefault: true,
+          path: 'src/A.ts',
+          status: 'MODIFIED',
+        },
+      ],
+      headCommit: 'commit-b',
+      totalAdditions: 1,
+      totalDeletions: 0,
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ExecutionDiffTab
+          chatId="chat-1"
+          environmentId="env-1"
+          environmentStatus="SLEEPING"
+          executionId="exec-1"
+          executionStatus="COMPLETED"
+        />
+      </QueryClientProvider>,
+    )
+
+    await screen.findByText('A.ts')
+    fireEvent.click(screen.getByRole('button', { name: /refresh diff/i }))
+    expect(resumeMutateMock).toHaveBeenCalledWith('env-1')
+
+    resumeMutateMock.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /expand all/i }))
+    expect(resumeMutateMock).toHaveBeenCalledWith('env-1')
+    expect(useDiffReviewStore.getState().collapsedFiles['src/A.ts']).toBe(false)
+  })
+
+  it('does not wake a connected environment when expanding all files', async () => {
+    vi.spyOn(diffApi, 'fetchDiffSummary').mockResolvedValue({
+      baseCommit: 'commit-a',
+      files: [
+        {
+          additions: 1,
+          deletions: 0,
+          isCollapsedByDefault: true,
+          path: 'src/B.ts',
+          status: 'MODIFIED',
+        },
+      ],
+      headCommit: 'commit-b',
+      totalAdditions: 1,
+      totalDeletions: 0,
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ExecutionDiffTab
+          chatId="chat-1"
+          environmentId="env-1"
+          environmentStatus="CONNECTED"
+          executionId="exec-1"
+          executionStatus="COMPLETED"
+        />
+      </QueryClientProvider>,
+    )
+
+    await screen.findByText('B.ts')
+    fireEvent.click(screen.getByRole('button', { name: /expand all/i }))
+    fireEvent.click(screen.getByRole('button', { name: /refresh diff/i }))
+    expect(resumeMutateMock).not.toHaveBeenCalled()
   })
 })

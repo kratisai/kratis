@@ -9,7 +9,7 @@ import {
   Moon,
   RefreshCw,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import type { ExecutionStatus } from '@/lib/execution-api'
@@ -42,6 +42,7 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { useCredentials } from '@/hooks/use-credentials'
+import { useResumeEnvironment } from '@/hooks/use-environments'
 import { ApiError } from '@/lib/auth-api'
 import {
   downloadPatchFile,
@@ -55,10 +56,12 @@ import { isSafeHttpUrl } from '@/lib/utils'
 
 export interface PublishModalProps {
   chatId: string
+  environmentId?: null | string
   environmentStatus?: EnvironmentStatus
   executionId: string
   executionStatus?: ExecutionStatus
   onOpenChange: (open: boolean) => void
+  onWake?: () => void
   open: boolean
 }
 
@@ -71,10 +74,12 @@ interface PublishActionError {
 
 export function PublishModal({
   chatId,
+  environmentId,
   environmentStatus,
   executionId,
   executionStatus,
   onOpenChange,
+  onWake,
   open,
 }: PublishModalProps) {
   const [branchName, setBranchName] = useState('')
@@ -100,9 +105,40 @@ export function PublishModal({
     void queryClient.invalidateQueries({ queryKey: ['chat-executions', chatId] })
   }
 
+  const { isError: wakeFailed, mutate: resumeMutation } = useResumeEnvironment()
+  const hasRequestedWakeRef = useRef(false)
+
+  const wakeEnvironment = useCallback(() => {
+    if (!environmentId) return
+    hasRequestedWakeRef.current = true
+    if (onWake) {
+      onWake()
+    } else {
+      resumeMutation(environmentId)
+    }
+  }, [environmentId, onWake, resumeMutation])
+
   // Publishing reads live git state from the sandbox; without it the control plane answers
   // 409, which would be a lie about unpublished work if it were rendered as zeros.
   const isEnvironmentAlive = !environmentStatus || environmentStatus === 'CONNECTED'
+  const isEnvironmentWaking =
+    environmentStatus === 'SLEEPING' || environmentStatus === 'PENDING_CONNECT'
+
+  useEffect(() => {
+    if (wakeFailed) {
+      // The wake request failed, so the user must be able to try again from the dialog.
+      hasRequestedWakeRef.current = false
+    }
+  }, [wakeFailed])
+
+  useEffect(() => {
+    if (!open) {
+      hasRequestedWakeRef.current = false
+      return
+    }
+    if (environmentStatus !== 'SLEEPING' || !environmentId || hasRequestedWakeRef.current) return
+    wakeEnvironment()
+  }, [open, environmentStatus, wakeEnvironment])
 
   // Capabilities are live sandbox git state. A cached answer from an earlier open is never
   // shown as current, so every open refetches regardless of the app-wide staleTime.
@@ -325,7 +361,37 @@ export function PublishModal({
           </DialogDescription>
         </DialogHeader>
 
-        {!isEnvironmentAlive ? (
+        {isEnvironmentWaking ? (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 py-12 text-center">
+            {wakeFailed ? (
+              <>
+                <AlertCircle className="text-destructive h-7 w-7" />
+                <p className="text-sm font-medium">Could not wake the environment.</p>
+                <p className="text-muted-foreground mx-auto max-w-sm text-xs">
+                  The sandbox did not accept the wake request, so the repository status cannot be
+                  read yet.
+                </p>
+              </>
+            ) : (
+              <>
+                <Loader2 className="text-primary h-7 w-7 animate-spin" />
+                <p className="text-sm font-medium">
+                  Waking environment to check repository status...
+                </p>
+              </>
+            )}
+            <Button
+              onClick={() => {
+                hasRequestedWakeRef.current = false
+                wakeEnvironment()
+              }}
+              size="sm"
+              variant="outline"
+            >
+              Retry wake
+            </Button>
+          </div>
+        ) : !isEnvironmentAlive ? (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 py-8 text-center">
             <Moon className="text-muted-foreground h-7 w-7" />
             <div className="space-y-1">

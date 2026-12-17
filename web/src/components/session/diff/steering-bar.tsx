@@ -1,5 +1,5 @@
 import { GitPullRequest, Loader2, MessageSquare, Send, Sparkles, X } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import type { ExecutionStatus } from '@/lib/execution-api'
@@ -9,6 +9,7 @@ import type { EnvironmentStatus } from '@/types/websocket-types'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useSteerExecution } from '@/hooks/use-diff'
+import { useResumeEnvironment } from '@/hooks/use-environments'
 import { canPublishChanges } from '@/lib/execution-api'
 import { cn } from '@/lib/utils'
 import { useDiffReviewStore } from '@/store/diff-review-store'
@@ -19,18 +20,22 @@ const EMPTY_COMMENTS: DiffCommentDraft[] = []
 
 interface SteeringBarProps {
   chatId: string
+  environmentId?: null | string
   environmentStatus?: EnvironmentStatus
   executionId: string
   executionStatus?: ExecutionStatus
   isAutoHidden?: boolean
+  onWake?: () => void
 }
 
 export function SteeringBar({
   chatId,
+  environmentId,
   environmentStatus,
   executionId,
   executionStatus,
   isAutoHidden = false,
+  onWake,
 }: SteeringBarProps) {
   const [promptText, setPromptText] = useState('')
   const [isFocused, setIsFocused] = useState(false)
@@ -44,15 +49,32 @@ export function SteeringBar({
   const clearDraftComments = useDiffReviewStore((state) => state.clearDraftComments)
 
   const steerMutation = useSteerExecution(chatId, executionId)
+  const resumeEnvironment = useResumeEnvironment()
+  const hasRequestedWakeRef = useRef(false)
+
+  useEffect(() => {
+    if (environmentStatus !== 'SLEEPING') {
+      hasRequestedWakeRef.current = false
+    }
+  }, [environmentStatus])
+
+  const wakeIfSleeping = () => {
+    if (environmentStatus !== 'SLEEPING' || !environmentId || hasRequestedWakeRef.current) return
+    hasRequestedWakeRef.current = true
+    if (onWake) {
+      onWake()
+    } else {
+      resumeEnvironment.mutate(environmentId)
+    }
+  }
 
   // Completely hide when typing an inline comment
   if (activeCommentBox !== null) {
     return null
   }
 
-  // Steering talks to a live sandbox, so the bar is hidden unless the environment is awake; a
-  // sleeping, connecting, disconnected or terminated environment cannot be steered.
-  if (environmentStatus && environmentStatus !== 'CONNECTED') {
+  // Steering a sleeping or waking environment queues the prompt and wakes the sandbox.
+  if (environmentStatus === 'TERMINATED') {
     return null
   }
 
@@ -104,11 +126,33 @@ export function SteeringBar({
       data-testid="steering-bar"
     >
       <div className="pointer-events-auto w-full max-w-4xl">
-        {!isFocused && !promptText.trim() ? (
+        {executionStatus === 'COMPLETED' ? (
+          /* The execution cannot accept steering, so the bar only offers the actions that still work. */
+          <div className="border-border/80 bg-card/90 text-muted-foreground flex items-center justify-between gap-3 rounded-full border px-4 py-2 text-xs shadow-xs">
+            <div className="flex items-center gap-2">
+              <Sparkles className="text-primary h-3.5 w-3.5 shrink-0" />
+              <span>This execution has finished. Publish the changes or start a new run.</span>
+            </div>
+            {canPublish && (
+              <Button
+                className="hidden h-6 gap-1 px-2.5 text-xs md:inline-flex"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setIsPublishModalOpen(true)
+                }}
+                size="sm"
+              >
+                <GitPullRequest className="h-3 w-3" />
+                Publish
+              </Button>
+            )}
+          </div>
+        ) : !isFocused && !promptText.trim() ? (
           /* Unfocused / Idle Single-Line Bar */
           <div
             className="border-border/80 bg-card/90 text-muted-foreground hover:border-primary/50 hover:bg-card flex cursor-pointer items-center justify-between gap-3 rounded-full border px-4 py-2 text-xs shadow-xs transition-all"
             onClick={() => {
+              if (!canSteer) return
               setIsFocused(true)
               setTimeout(() => textareaRef.current?.focus(), 50)
             }}
@@ -116,9 +160,11 @@ export function SteeringBar({
             <div className="flex items-center gap-2">
               <Sparkles className="text-primary h-3.5 w-3.5 shrink-0" />
               <span>
-                {commentCount > 0
-                  ? `${commentCount} review ${commentCount === 1 ? 'comment' : 'comments'} pending · Tap to steer agent...`
-                  : 'Tap to steer agent or provide feedback...'}
+                {!canSteer
+                  ? 'Preparing execution...'
+                  : commentCount > 0
+                    ? `${commentCount} review ${commentCount === 1 ? 'comment' : 'comments'} pending · Tap to steer agent...`
+                    : 'Tap to steer agent or provide feedback...'}
               </span>
             </div>
 
@@ -167,7 +213,11 @@ export function SteeringBar({
               aria-label="Steering guidance input"
               className="max-h-36 min-h-[60px] resize-none border-none p-0 text-xs shadow-none focus-visible:ring-0"
               disabled={steerMutation.isPending || !canSteer}
-              onChange={(e) => setPromptText(e.target.value)}
+              onChange={(e) => {
+                setPromptText(e.target.value)
+                wakeIfSleeping()
+              }}
+              onFocus={wakeIfSleeping}
               onKeyDown={handleKeyDown}
               placeholder={
                 commentCount > 0
@@ -232,10 +282,12 @@ export function SteeringBar({
 
       <PublishModal
         chatId={chatId}
+        environmentId={environmentId}
         environmentStatus={environmentStatus}
         executionId={executionId}
         executionStatus={executionStatus}
         onOpenChange={setIsPublishModalOpen}
+        onWake={onWake}
         open={isPublishModalOpen}
       />
     </div>
