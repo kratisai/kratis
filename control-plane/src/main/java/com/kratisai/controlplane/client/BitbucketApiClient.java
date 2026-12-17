@@ -95,6 +95,24 @@ public interface BitbucketApiClient {
             @RequestBody Map<String, Object> body,
             @RequestHeader("Authorization") String authorization);
 
+    @GetExchange("/repositories/{workspace}/{repo}/pipelines")
+    ResponseEntity<String> listPipelines(
+            @PathVariable("workspace") String workspace,
+            @PathVariable("repo") String repo,
+            @RequestParam("target.commit.hash") String targetCommitHash,
+            @RequestParam("pagelen") int pageLength,
+            @RequestParam("page") int page,
+            @RequestHeader("Authorization") String authorization);
+
+    @GetExchange("/repositories/{workspace}/{repo}/pipelines/{pipelineUuid}/steps")
+    ResponseEntity<String> listPipelineSteps(
+            @PathVariable("workspace") String workspace,
+            @PathVariable("repo") String repo,
+            @PathVariable("pipelineUuid") String pipelineUuid,
+            @RequestParam("pagelen") int pageLength,
+            @RequestParam("page") int page,
+            @RequestHeader("Authorization") String authorization);
+
     @PostExchange("/repositories/{workspace}/{repo}/pullrequests")
     ResponseEntity<String> createPullRequest(
             @PathVariable("workspace") String workspace,

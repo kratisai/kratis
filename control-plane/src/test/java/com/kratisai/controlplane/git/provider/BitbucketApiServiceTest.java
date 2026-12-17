@@ -4,12 +4,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.kratisai.controlplane.api.restdto.RemoteRepositoryDto;
 import com.kratisai.controlplane.client.BitbucketApiClient;
 import com.kratisai.controlplane.model.RepositoryVisibility;
+import com.sun.net.httpserver.HttpServer;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -253,5 +262,304 @@ class BitbucketApiServiceTest {
         assertThatThrownBy(() -> service.createRepository("myteam", command, "tok"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("creation failed");
+    }
+
+    @Test
+    void listPullRequestActivity_pipelinesSurfaceAsCheckItems() {
+        when(bitbucketApiClient.getPullRequestComments(
+                        anyString(), anyString(), anyLong(), anyInt(), anyInt(), anyString()))
+                .thenReturn(ResponseEntity.ok("{\"values\": []}"));
+        when(bitbucketApiClient.getPullRequestStatuses(
+                        anyString(), anyString(), anyLong(), anyInt(), anyInt(), anyString()))
+                .thenReturn(ResponseEntity.ok("{\"values\": []}"));
+        when(bitbucketApiClient.listPipelines(
+                        eq("team"), eq("repo"), eq("head-sha"), eq(100), anyInt(), eq("Bearer tok")))
+                .thenReturn(ResponseEntity.ok(pipelinesJson()));
+
+        List<PullRequestActivityItem> items =
+                service.listPullRequestActivity("team", "repo", 7L, "head-sha", "tok", false);
+
+        assertThat(items)
+                .extracting(PullRequestActivityItem::id)
+                .containsExactlyInAnyOrder(
+                        "check:pipeline:{p-ok}",
+                        "check:pipeline:{p-fail}",
+                        "check:pipeline:{p-err}",
+                        "check:pipeline:{p-run}",
+                        "check:pipeline:{p-stop}");
+        assertThat(itemById(items, "check:pipeline:{p-ok}").state()).isEqualTo(PullRequestActivityItem.State.SUCCESS);
+        assertThat(itemById(items, "check:pipeline:{p-ok}").title()).isEqualTo("feature/bb #12");
+        assertThat(itemById(items, "check:pipeline:{p-ok}").url())
+                .isEqualTo("https://bitbucket.org/team/repo/pipelines/results/12");
+        assertThat(itemById(items, "check:pipeline:{p-ok}").author()).isEqualTo("ci-bot");
+        assertThat(itemById(items, "check:pipeline:{p-ok}").createdAt())
+                .isEqualTo(Instant.parse("2026-12-08T10:00:00Z"));
+        assertThat(itemById(items, "check:pipeline:{p-ok}").updatedAt())
+                .isEqualTo(Instant.parse("2026-12-08T10:12:00Z"));
+        assertThat(itemById(items, "check:pipeline:{p-fail}").state()).isEqualTo(PullRequestActivityItem.State.FAILURE);
+        assertThat(itemById(items, "check:pipeline:{p-fail}").title()).isEqualTo("branch #13");
+        assertThat(itemById(items, "check:pipeline:{p-fail}").author()).isNull();
+        assertThat(itemById(items, "check:pipeline:{p-err}").state()).isEqualTo(PullRequestActivityItem.State.FAILURE);
+        assertThat(itemById(items, "check:pipeline:{p-err}").title()).isEqualTo("pipeline #14");
+        assertThat(itemById(items, "check:pipeline:{p-run}").state()).isEqualTo(PullRequestActivityItem.State.PENDING);
+        assertThat(itemById(items, "check:pipeline:{p-stop}").state()).isEqualTo(PullRequestActivityItem.State.SKIPPED);
+    }
+
+    @Test
+    void listPullRequestActivity_checksOnlyIncludesPipelineChecksAndSkipsComments() {
+        when(bitbucketApiClient.getPullRequestStatuses(
+                        anyString(), anyString(), anyLong(), anyInt(), anyInt(), anyString()))
+                .thenReturn(ResponseEntity.ok("{\"values\": [{\"key\": \"build\", \"state\": \"FAILED\"}]}"));
+        when(bitbucketApiClient.listPipelines(anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString()))
+                .thenReturn(
+                        ResponseEntity.ok(
+                                "{\"values\": [{\"uuid\": \"{p-fail}\", \"build_number\": 13, \"state\": {\"name\": \"COMPLETED\", \"result\": {\"name\": \"FAILED\"}},"
+                                        + " \"created_on\": \"2026-12-08T11:00:00Z\", \"target\": {\"ref_name\": \"feature/bb\"}}]}"));
+
+        List<PullRequestActivityItem> items =
+                service.listPullRequestActivity("team", "repo", 7L, "head-sha", "tok", true);
+
+        assertThat(items)
+                .extracting(PullRequestActivityItem::id)
+                .containsExactlyInAnyOrder("check:pipeline:{p-fail}", "status:build");
+        verify(bitbucketApiClient, never())
+                .getPullRequestComments(anyString(), anyString(), anyLong(), anyInt(), anyInt(), anyString());
+    }
+
+    @Test
+    void listPullRequestActivity_pipelineDiscoveryFailureLeavesFeedIntact() {
+        when(bitbucketApiClient.getPullRequestComments(
+                        anyString(), anyString(), anyLong(), anyInt(), anyInt(), anyString()))
+                .thenReturn(ResponseEntity.ok("{\"values\": []}"));
+        when(bitbucketApiClient.getPullRequestStatuses(
+                        anyString(), anyString(), anyLong(), anyInt(), anyInt(), anyString()))
+                .thenReturn(ResponseEntity.ok("{\"values\": [{\"key\": \"build\", \"state\": \"FAILED\"}]}"));
+        when(bitbucketApiClient.listPipelines(anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString()))
+                .thenThrow(new RuntimeException("no pipelines scope"));
+
+        List<PullRequestActivityItem> items =
+                service.listPullRequestActivity("team", "repo", 7L, "head-sha", "tok", false);
+
+        assertThat(items).hasSize(1);
+        assertThat(items.getFirst().id()).isEqualTo("status:build");
+    }
+
+    @Test
+    void listPullRequestActivity_withoutHeadSha_skipsPipelineDiscovery() {
+        when(bitbucketApiClient.getPullRequestComments(
+                        anyString(), anyString(), anyLong(), anyInt(), anyInt(), anyString()))
+                .thenReturn(ResponseEntity.ok("{\"values\": []}"));
+        when(bitbucketApiClient.getPullRequestStatuses(
+                        anyString(), anyString(), anyLong(), anyInt(), anyInt(), anyString()))
+                .thenReturn(ResponseEntity.ok("{\"values\": []}"));
+
+        List<PullRequestActivityItem> items = service.listPullRequestActivity("team", "repo", 7L, null, "tok", false);
+
+        assertThat(items).isEmpty();
+        verify(bitbucketApiClient, never())
+                .listPipelines(anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString());
+    }
+
+    @Test
+    void getPullRequestActivityItem_returnsMetadataForPipeline() {
+        stubFeedWithFailedPipeline();
+
+        PullRequestActivityItem item =
+                service.getPullRequestActivityItem("team", "repo", 7L, "head-sha", "tok", "check:pipeline:{p-fail}");
+
+        assertThat(item.isFailedCheck()).isTrue();
+        assertThat(item.title()).isNotBlank();
+    }
+
+    @Test
+    void openPipelineLogStreamsTheFailedStepFromTheUpstream() throws Exception {
+        when(bitbucketApiClient.listPipelineSteps(
+                        eq("team"), eq("repo"), eq("{p-fail}"), eq(100), anyInt(), eq("Bearer tok")))
+                .thenReturn(
+                        ResponseEntity.ok(
+                                "{\"values\": [{\"uuid\": \"{step-1}\", \"state\": {\"name\": \"COMPLETED\", \"result\": {\"name\": \"SUCCESSFUL\"}}},"
+                                        + "{\"uuid\": \"{step-2}\", \"state\": {\"name\": \"COMPLETED\", \"result\": {\"name\": \"FAILED\"}}}]}"));
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/2.0/repositories/team/repo/pipelines/{p-fail}/steps/{step-2}/log", exchange -> {
+            byte[] payload = "FATAL: compile error".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, payload.length);
+            try (var os = exchange.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+        upstream.start();
+        try {
+            BitbucketApiService streaming = new BitbucketApiService(
+                    bitbucketApiClient,
+                    HttpClient.newBuilder()
+                            .followRedirects(HttpClient.Redirect.NORMAL)
+                            .build(),
+                    "http://127.0.0.1:" + upstream.getAddress().getPort());
+
+            try (InputStream log = streaming.openPipelineLogStream("team", "repo", "check:pipeline:{p-fail}", "tok")) {
+                assertThat(new String(log.readAllBytes(), StandardCharsets.UTF_8))
+                        .isEqualTo("FATAL: compile error");
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    @Test
+    void openPipelineLogStream_withoutFailedStep_returnsNull() {
+        when(bitbucketApiClient.listPipelineSteps(
+                        eq("team"), eq("repo"), eq("{p-ok}"), eq(100), anyInt(), eq("Bearer tok")))
+                .thenReturn(
+                        ResponseEntity.ok(
+                                "{\"values\": ["
+                                        + "{\"uuid\": \"{step-1}\", \"state\": {\"name\": \"COMPLETED\", \"result\": {\"name\": \"SUCCESSFUL\"}}},"
+                                        + "{\"uuid\": \"{step-2}\", \"state\": {\"name\": \"COMPLETED\", \"result\": {\"name\": \"STOPPED\"}}}]}"));
+
+        assertThat(service.openPipelineLogStream("team", "repo", "check:pipeline:{p-ok}", "tok"))
+                .isNull();
+    }
+
+    @Test
+    void openPipelineLogStream_stepsMissingResponse_returnsNull() {
+        when(bitbucketApiClient.listPipelineSteps(
+                        eq("team"), eq("repo"), eq("{p-gone}"), eq(100), anyInt(), eq("Bearer tok")))
+                .thenReturn(ResponseEntity.status(404).body("{}"));
+
+        assertThat(service.openPipelineLogStream("team", "repo", "check:pipeline:{p-gone}", "tok"))
+                .isNull();
+    }
+
+    @Test
+    void openPipelineLogStream_steps404_returnsNull() {
+        when(bitbucketApiClient.listPipelineSteps(
+                        eq("team"), eq("repo"), eq("{p-404}"), eq(100), anyInt(), eq("Bearer tok")))
+                .thenThrow(HttpClientErrorException.create(
+                        HttpStatus.NOT_FOUND, "Not Found", HttpHeaders.EMPTY, new byte[0], null));
+
+        assertThat(service.openPipelineLogStream("team", "repo", "check:pipeline:{p-404}", "tok"))
+                .isNull();
+    }
+
+    @Test
+    void openPipelineLogStream_steps403SurfacesAsPermissionDenied() {
+        when(bitbucketApiClient.listPipelineSteps(
+                        eq("team"), eq("repo"), eq("{p-403}"), eq(100), anyInt(), eq("Bearer tok")))
+                .thenThrow(HttpClientErrorException.create(
+                        HttpStatus.FORBIDDEN, "Forbidden", HttpHeaders.EMPTY, new byte[0], null));
+
+        assertThatThrownBy(() -> service.openPipelineLogStream("team", "repo", "check:pipeline:{p-403}", "tok"))
+                .isInstanceOf(ProviderUnavailableException.class)
+                .satisfies(e -> assertThat(((ProviderUnavailableException) e).mappedStatus())
+                        .isEqualTo(403));
+    }
+
+    @Test
+    void openPipelineLogStream_logEndpoint404_returnsNull() throws Exception {
+        when(bitbucketApiClient.listPipelineSteps(
+                        eq("team"), eq("repo"), eq("{p-fail}"), eq(100), anyInt(), eq("Bearer tok")))
+                .thenReturn(
+                        ResponseEntity.ok(
+                                "{\"values\": [{\"uuid\": \"{step-2}\", \"state\": {\"name\": \"COMPLETED\", \"result\": {\"name\": \"FAILED\"}}}]}"));
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(404, -1);
+            try (var os = exchange.getResponseBody()) {
+                os.write(new byte[0]);
+            }
+        });
+        upstream.start();
+        try {
+            BitbucketApiService streaming = new BitbucketApiService(
+                    bitbucketApiClient,
+                    HttpClient.newBuilder()
+                            .followRedirects(HttpClient.Redirect.NORMAL)
+                            .build(),
+                    "http://127.0.0.1:" + upstream.getAddress().getPort());
+
+            assertThat(streaming.openPipelineLogStream("team", "repo", "check:pipeline:{p-fail}", "tok"))
+                    .isNull();
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    @Test
+    void openPipelineLogStream_logForbidden_throwsPermissionDenied() throws Exception {
+        when(bitbucketApiClient.listPipelineSteps(
+                        eq("team"), eq("repo"), eq("{p-fail}"), eq(100), anyInt(), eq("Bearer tok")))
+                .thenReturn(
+                        ResponseEntity.ok(
+                                "{\"values\": [{\"uuid\": \"{step-2}\", \"state\": {\"name\": \"COMPLETED\", \"result\": {\"name\": \"FAILED\"}}}]}"));
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(403, -1);
+            try (var os = exchange.getResponseBody()) {
+                os.write(new byte[0]);
+            }
+        });
+        upstream.start();
+        try {
+            BitbucketApiService streaming = new BitbucketApiService(
+                    bitbucketApiClient,
+                    HttpClient.newBuilder()
+                            .followRedirects(HttpClient.Redirect.NORMAL)
+                            .build(),
+                    "http://127.0.0.1:" + upstream.getAddress().getPort());
+
+            assertThatThrownBy(() -> streaming.openPipelineLogStream("team", "repo", "check:pipeline:{p-fail}", "tok"))
+                    .isInstanceOf(ProviderUnavailableException.class)
+                    .hasMessageContaining("Pipelines read scope")
+                    .satisfies(e -> assertThat(((ProviderUnavailableException) e).mappedStatus())
+                            .isEqualTo(403));
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    @Test
+    void getPullRequestActivityItem_unknownItem_throws() {
+        stubFeedWithFailedPipeline();
+
+        assertThatThrownBy(() -> service.getPullRequestActivityItem(
+                        "team", "repo", 7L, "head-sha", "tok", "check:pipeline:{missing}"))
+                .isInstanceOf(ProviderUnavailableException.class)
+                .hasMessageContaining("check:pipeline:{missing}");
+    }
+
+    private void stubFeedWithFailedPipeline() {
+        when(bitbucketApiClient.getPullRequestComments(
+                        anyString(), anyString(), anyLong(), anyInt(), anyInt(), anyString()))
+                .thenReturn(ResponseEntity.ok("{\"values\": []}"));
+        when(bitbucketApiClient.getPullRequestStatuses(
+                        anyString(), anyString(), anyLong(), anyInt(), anyInt(), anyString()))
+                .thenReturn(ResponseEntity.ok("{\"values\": []}"));
+        when(bitbucketApiClient.listPipelines(anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString()))
+                .thenReturn(
+                        ResponseEntity.ok(
+                                "{\"values\": [{\"uuid\": \"{p-fail}\", \"build_number\": 13, \"state\": {\"name\": \"COMPLETED\", \"result\": {\"name\": \"FAILED\"}},"
+                                        + " \"created_on\": \"2026-12-08T11:00:00Z\", \"target\": {\"ref_name\": \"feature/bb\"}}]}"));
+    }
+
+    private static String pipelinesJson() {
+        return "{\"values\": ["
+                + "{\"uuid\": \"{p-ok}\", \"build_number\": 12, \"state\": {\"name\": \"COMPLETED\", \"result\": {\"name\": \"SUCCESSFUL\"}},"
+                + " \"created_on\": \"2026-12-08T10:00:00Z\", \"completed_on\": \"2026-12-08T10:12:00Z\","
+                + " \"creator\": {\"display_name\": \"ci-bot\"},"
+                + " \"target\": {\"ref_name\": \"feature/bb\", \"selector\": {\"pattern\": \"branch\"}},"
+                + " \"links\": {\"html\": {\"href\": \"https://bitbucket.org/team/repo/pipelines/results/12\"}}},"
+                + "{\"uuid\": \"{p-fail}\", \"build_number\": 13, \"state\": {\"name\": \"COMPLETED\", \"result\": {\"name\": \"FAILED\"}},"
+                + " \"created_on\": \"2026-12-08T11:00:00Z\","
+                + " \"target\": {\"selector\": {\"pattern\": \"branch\"}},"
+                + " \"links\": {\"html\": {\"href\": \"https://bitbucket.org/team/repo/pipelines/results/13\"}}},"
+                + "{\"uuid\": \"{p-err}\", \"build_number\": 14, \"state\": {\"name\": \"COMPLETED\", \"result\": {\"name\": \"ERROR\"}},"
+                + " \"created_on\": \"2026-12-08T12:00:00Z\", \"target\": {}},"
+                + "{\"uuid\": \"{p-run}\", \"build_number\": 15, \"state\": {\"name\": \"IN_PROGRESS\"},"
+                + " \"created_on\": \"2026-12-08T13:00:00Z\", \"target\": {}},"
+                + "{\"uuid\": \"{p-stop}\", \"build_number\": 16, \"state\": {\"name\": \"COMPLETED\", \"result\": {\"name\": \"STOPPED\"}},"
+                + " \"created_on\": \"2026-12-08T14:00:00Z\", \"target\": {}}]}";
+    }
+
+    private static PullRequestActivityItem itemById(List<PullRequestActivityItem> items, String id) {
+        return items.stream().filter(item -> item.id().equals(id)).findFirst().orElseThrow();
     }
 }

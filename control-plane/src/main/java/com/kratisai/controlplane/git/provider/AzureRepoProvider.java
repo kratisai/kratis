@@ -6,6 +6,7 @@ import com.kratisai.controlplane.git.credential.GitAuthMaterial;
 import com.kratisai.controlplane.model.RepoCredential;
 import com.kratisai.controlplane.model.Repository;
 import com.kratisai.controlplane.model.RepositoryType;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.stereotype.Component;
@@ -91,6 +92,29 @@ public class AzureRepoProvider implements RepoProvider {
                 prNumber,
                 requireToken(auth, "Azure DevOps pull request activity"),
                 checksOnly);
+    }
+
+    @Override
+    public PullRequestActivityItem getPullRequestActivityItem(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId) {
+        return azureDevOpsApiService.getPullRequestActivityItem(
+                AzureDevOpsApiService.parse(repo.getUrl()),
+                prNumber,
+                itemId,
+                requireToken(auth, "Azure DevOps pull request activity"));
+    }
+
+    @Override
+    public InputStream openPullRequestLogStream(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId) {
+        try {
+            return azureDevOpsApiService.openBuildLogStream(
+                    AzureDevOpsApiService.parse(repo.getUrl()),
+                    itemId,
+                    requireToken(auth, "Azure DevOps pull request logs"));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     @Override

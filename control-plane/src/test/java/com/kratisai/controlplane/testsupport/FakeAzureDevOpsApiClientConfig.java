@@ -226,6 +226,38 @@ public class FakeAzureDevOpsApiClientConfig {
                             + "\", \"status\": \"active\"}");
         }
 
+        @Override
+        public ResponseEntity<String> listBuilds(
+                UriBuilderFactory baseUri,
+                String project,
+                String repositoryId,
+                String sourceBranch,
+                String apiVersion,
+                String authorization) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok("{\"count\": 0, \"value\": []}");
+        }
+
+        @Override
+        public ResponseEntity<String> getBuildTimeline(
+                UriBuilderFactory baseUri, String project, long buildId, String apiVersion, String authorization) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok("{\"records\": []}");
+        }
+
+        @Override
+        public ResponseEntity<String> listBuildLogs(
+                UriBuilderFactory baseUri, String project, long buildId, String apiVersion, String authorization) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok("{\"count\": 0, \"value\": []}");
+        }
+
         private static String repositoryJson(String name) {
             return "{\"name\": \"" + name + "\", \"remoteUrl\": \"https://dev.azure.com/kratisai/project/_git/" + name
                     + "\", \"defaultBranch\": \"refs/heads/main\", \"project\": {\"name\": \"project\"}}";

@@ -186,18 +186,30 @@ class AzureRepoProviderTest {
     }
 
     @Test
-    void getPullRequestActivityItem_findsItemInActivityList() {
-        PullRequestActivityItem item = sampleActivityItem();
-        when(azureDevOpsApiService.listPullRequestActivity(
-                        org.mockito.ArgumentMatchers.any(),
-                        org.mockito.ArgumentMatchers.eq(7L),
-                        org.mockito.ArgumentMatchers.eq("tok"),
-                        org.mockito.ArgumentMatchers.eq(false)))
-                .thenReturn(List.of(item));
+    void getPullRequestActivityItem_delegatesToService() {
+        PullRequestActivityItem expected = sampleActivityItem();
+        when(azureDevOpsApiService.getPullRequestActivityItem(any(), eq(7L), eq("comment:1"), eq("tok")))
+                .thenReturn(expected);
 
-        assertThat(provider.getPullRequestActivityItem(
-                        testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", "comment:1", true))
-                .isEqualTo(item);
+        PullRequestActivityItem result =
+                provider.getPullRequestActivityItem(testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", "comment:1");
+
+        assertThat(result).isEqualTo(expected);
+        verify(azureDevOpsApiService)
+                .getPullRequestActivityItem(
+                        new AzureDevOpsApiService.Coordinates(
+                                "https://dev.azure.com/myorg", "myorg", "myproject", "azure-repo"),
+                        7L,
+                        "comment:1",
+                        "tok");
+    }
+
+    @Test
+    void getPullRequestActivityItem_withoutToken_throws() {
+        assertThatThrownBy(() ->
+                        provider.getPullRequestActivityItem(testRepo, GitAuthMaterial.none(), 7L, "sha", "comment:1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("token");
     }
 
     private static PullRequestActivityItem sampleActivityItem() {
@@ -218,7 +230,6 @@ class AzureRepoProviderTest {
                 "body",
                 "body",
                 List.of(),
-                null,
                 List.of());
     }
 }

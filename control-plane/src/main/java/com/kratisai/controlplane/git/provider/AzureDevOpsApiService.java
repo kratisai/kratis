@@ -5,7 +5,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kratisai.controlplane.api.restdto.PullRequestResultDto;
 import com.kratisai.controlplane.api.restdto.RemoteRepositoryDto;
 import com.kratisai.controlplane.client.AzureDevOpsApiClient;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -17,6 +24,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -26,6 +34,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.util.DefaultUriBuilderFactory;
 import org.springframework.web.util.UriBuilderFactory;
+import org.springframework.web.util.UriUtils;
 
 @Service
 public class AzureDevOpsApiService {
@@ -33,6 +42,11 @@ public class AzureDevOpsApiService {
     private static final Logger logger = LoggerFactory.getLogger(AzureDevOpsApiService.class);
     private static final int MAX_FILE_SIZE_BYTES = 1_000_000;
     private static final String API_VERSION = "7.1";
+
+    private final HttpClient azureHttp = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .connectTimeout(Duration.ofSeconds(10))
+            .build();
 
     private static final Pattern DEV_AZURE_COM_PATTERN =
             Pattern.compile("https://dev\\.azure\\.com/([^/]+)/([^/]+)/_git/([^/.]+)");
@@ -428,7 +442,6 @@ public class AzureDevOpsApiService {
                         replies.size(),
                         first.path("content").asText(""),
                         replies,
-                        null,
                         List.of()));
             }
             List<JsonNode> statusValues = fetchAllPages(continuation -> azureDevOpsApiClient.getPullRequestStatuses(
@@ -475,15 +488,221 @@ public class AzureDevOpsApiService {
                         0,
                         node.path("description").asText(""),
                         List.of(),
-                        null,
                         List.of()));
             }
+            items.addAll(discoverBuildItems(coords, pullRequestId, token));
             return items;
         } catch (Exception e) {
             if (ProviderUnavailableException.isForbidden(e)) {
                 throw ProviderUnavailableException.permissionDenied("Azure DevOps", "the Code (Read) permission", e);
             }
             throw new ProviderUnavailableException("Azure DevOps listPullRequestActivity failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static final String BUILD_ITEM_PREFIX = "check:build:";
+
+    /** Best-effort: a missing Build (Read) scope only omits the check items, never the feed. */
+    private List<PullRequestActivityItem> discoverBuildItems(Coordinates coords, long pullRequestId, String token) {
+        try {
+            PullRequestSnapshot pullRequest = getPullRequest(coords, pullRequestId, token);
+            if (pullRequest == null || pullRequest.headBranch().isBlank()) {
+                return List.of();
+            }
+            ResponseEntity<String> response = azureDevOpsApiClient.listBuilds(
+                    baseUriFactory(coords.apiBaseUrl()),
+                    coords.project(),
+                    coords.repository(),
+                    "refs/heads/" + pullRequest.headBranch(),
+                    API_VERSION,
+                    basic(token));
+            List<PullRequestActivityItem> items = new ArrayList<>();
+            JsonNode builds = parseBody(response).path("value");
+            for (JsonNode build : builds) {
+                items.add(toBuildItem(build));
+            }
+            return items;
+        } catch (Exception e) {
+            logger.debug("Azure Pipelines build discovery failed for pull request {}", pullRequestId, e);
+            return List.of();
+        }
+    }
+
+    private static PullRequestActivityItem toBuildItem(JsonNode build) {
+        String status = build.path("status").asText("");
+        String result = build.path("result").asText("");
+        PullRequestActivityItem.State state;
+        if (!"completed".equalsIgnoreCase(status)) {
+            state = PullRequestActivityItem.State.PENDING;
+        } else {
+            state = "succeeded".equalsIgnoreCase(result)
+                    ? PullRequestActivityItem.State.SUCCESS
+                    : PullRequestActivityItem.State.FAILURE;
+        }
+        Instant created = instantOr(build, "queueTime", null);
+        Instant updated = instantOr(build, "finishTime", created);
+        return PullRequestActivity.item(
+                BUILD_ITEM_PREFIX + build.path("id").asLong(),
+                build.path("requestedBy").path("displayName").asText(null),
+                created,
+                updated,
+                state,
+                build.path("definition").path("name").asText("build") + " #"
+                        + build.path("buildNumber").asText(""),
+                build.path("_links").path("web").path("href").asText(null),
+                null,
+                null,
+                false,
+                null,
+                0,
+                "",
+                List.of(),
+                List.of());
+    }
+
+    private static Instant instantOr(JsonNode node, String field, Instant fallback) {
+        try {
+            Instant parsed = PullRequestActivity.parseInstant(node, field);
+            return parsed != null ? parsed : fallback;
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    public PullRequestActivityItem getPullRequestActivityItem(
+            Coordinates coords, long pullRequestId, String itemId, String token) {
+        return listPullRequestActivity(coords, pullRequestId, token, false).stream()
+                .filter(candidate -> candidate.id().equals(itemId))
+                .findFirst()
+                .orElseThrow(() -> new ProviderUnavailableException("Pull request activity item not found: " + itemId));
+    }
+
+    /** Resolves the failed-task (or last) build log and opens its byte stream. */
+    public InputStream openBuildLogStream(Coordinates coords, String itemId, String token) {
+        long buildId = Long.parseLong(itemId.substring(BUILD_ITEM_PREFIX.length()));
+        UriBuilderFactory uriFactory = baseUriFactory(coords.apiBaseUrl());
+        Long logId = failedTimelineLogId(uriFactory, coords, buildId, token);
+        if (logId == null) {
+            logId = lastBuildLogId(uriFactory, coords, buildId, token);
+        }
+        if (logId == null) {
+            return null;
+        }
+        return azureLogStream(
+                coords.apiBaseUrl() + "/"
+                        + UriUtils.encodePathSegment(coords.project(), StandardCharsets.UTF_8)
+                        + "/_apis/build/builds/" + buildId + "/logs/" + logId + "?api-version=" + API_VERSION,
+                token);
+    }
+
+    /** Streams an Azure DevOps REST endpoint directly; a missing auth header fails closed. */
+    private InputStream azureLogStream(String url, String token) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Authorization", basic(token))
+                    .timeout(Duration.ofSeconds(30))
+                    .GET()
+                    .build();
+            HttpResponse<InputStream> response = azureHttp.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            int status = response.statusCode();
+            if (status == 429) {
+                response.body().close();
+                throw ProviderUnavailableException.rateLimited("Azure DevOps", null);
+            }
+            if (status == 401 || status == 403) {
+                response.body().close();
+                throw ProviderUnavailableException.permissionDenied(
+                        "Azure DevOps", "the Build (Read) permission", null);
+            }
+            if (status != 200) {
+                response.body().close();
+                return null;
+            }
+            return response.body();
+        } catch (IOException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw new ProviderUnavailableException("Azure Pipelines log stream failed: " + e.getMessage(), e);
+        }
+    }
+
+    private Long failedTimelineLogId(UriBuilderFactory uriFactory, Coordinates coords, long buildId, String token) {
+        ResponseEntity<String> response = requireOk(() -> azureDevOpsApiClient.getBuildTimeline(
+                uriFactory, coords.project(), buildId, API_VERSION, basic(token)));
+        if (response == null || response.getBody() == null) {
+            return null;
+        }
+        JsonNode records = parseBody(response).path("records");
+        for (JsonNode record : records) {
+            if (!"failed".equalsIgnoreCase(record.path("result").asText(""))) {
+                continue;
+            }
+            Long logId = logReferenceId(record.path("log"));
+            if (logId != null) {
+                return logId;
+            }
+        }
+        return null;
+    }
+
+    private Long lastBuildLogId(UriBuilderFactory uriFactory, Coordinates coords, long buildId, String token) {
+        ResponseEntity<String> response = requireOk(() ->
+                azureDevOpsApiClient.listBuildLogs(uriFactory, coords.project(), buildId, API_VERSION, basic(token)));
+        if (response == null || response.getBody() == null) {
+            return null;
+        }
+        JsonNode logs = parseBody(response).path("value");
+        if (!logs.isArray() || logs.isEmpty()) {
+            return null;
+        }
+        return logReferenceId(logs.get(logs.size() - 1));
+    }
+
+    /** Runs a client call whose 4xx/5xx surface as exceptions: 404 -> null, 403/429 -> mapped, else 502. */
+    private ResponseEntity<String> requireOk(Supplier<ResponseEntity<String>> call) {
+        try {
+            ResponseEntity<String> response = call.get();
+            return response.getStatusCode().is2xxSuccessful() ? response : null;
+        } catch (HttpClientErrorException e) {
+            int status = e.getStatusCode().value();
+            if (status == 404) {
+                return null;
+            }
+            if (status == 403 || status == 429) {
+                throw status == 403
+                        ? ProviderUnavailableException.permissionDenied(
+                                "Azure DevOps", "the Build (Read) permission", e)
+                        : ProviderUnavailableException.rateLimited("Azure DevOps", e);
+            }
+            throw new ProviderUnavailableException("Azure DevOps log lookup failed: " + e.getMessage(), e);
+        } catch (Exception e) {
+            throw new ProviderUnavailableException("Azure DevOps log lookup failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static Long logReferenceId(JsonNode log) {
+        if (log.isMissingNode() || log.isNull()) {
+            return null;
+        }
+        JsonNode id = log.path("id");
+        if (id.isNumber() && id.asInt() > 0) {
+            return (long) id.asInt();
+        }
+        String url = log.path("url").asText("");
+        int question = url.indexOf('?');
+        if (question >= 0) {
+            url = url.substring(0, question);
+        }
+        int lastSlash = url.lastIndexOf('/');
+        if (lastSlash < 0 || lastSlash == url.length() - 1) {
+            return null;
+        }
+        try {
+            return Long.parseLong(url.substring(lastSlash + 1));
+        } catch (NumberFormatException e) {
+            return null;
         }
     }
 

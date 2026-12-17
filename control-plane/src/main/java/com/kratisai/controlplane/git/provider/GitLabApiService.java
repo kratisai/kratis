@@ -6,7 +6,15 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.kratisai.controlplane.api.restdto.PullRequestResultDto;
 import com.kratisai.controlplane.api.restdto.RemoteRepositoryDto;
 import com.kratisai.controlplane.client.GitLabApiClient;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -39,6 +47,10 @@ public class GitLabApiService {
 
     private final GitLabApiClient gitLabApiClient;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final HttpClient gitLabHttp = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .connectTimeout(Duration.ofSeconds(10))
+            .build();
 
     public GitLabApiService(GitLabApiClient gitLabApiClient) {
         this.gitLabApiClient = gitLabApiClient;
@@ -351,7 +363,6 @@ public class GitLabApiService {
                         replies.size(),
                         first.path("body").asText(""),
                         replies,
-                        null,
                         List.of()));
             }
             JsonNode pipelines = fetchAllGitLabPages(page ->
@@ -394,7 +405,6 @@ public class GitLabApiService {
                             0,
                             failureReason,
                             List.of(),
-                            null,
                             List.of()));
                 }
             }
@@ -408,55 +418,58 @@ public class GitLabApiService {
     }
 
     public PullRequestActivityItem getPullRequestActivityItem(
-            String projectPath,
-            long iid,
-            String headSha,
-            String token,
-            String baseUrl,
-            String itemId,
-            boolean includeLogs) {
-        PullRequestActivityItem item =
-                listPullRequestActivity(projectPath, iid, headSha, token, baseUrl, false).stream()
-                        .filter(candidate -> candidate.id().equals(itemId))
-                        .findFirst()
-                        .orElseThrow(() -> new ProviderUnavailableException("Activity item not found: " + itemId));
-        if (!includeLogs
-                || item.state() != PullRequestActivityItem.State.FAILURE
-                || !item.id().startsWith("check:")) {
-            return item;
-        }
+            String projectPath, long iid, String headSha, String token, String baseUrl, String itemId) {
+        return listPullRequestActivity(projectPath, iid, headSha, token, baseUrl, false).stream()
+                .filter(candidate -> candidate.id().equals(itemId))
+                .findFirst()
+                .orElseThrow(() -> new ProviderUnavailableException("Activity item not found: " + itemId));
+    }
+
+    public InputStream openJobLogStream(String projectPath, String itemId, String token, String baseUrl) {
+        long jobId = Long.parseLong(itemId.substring("check:".length()));
         try {
-            long jobId = Long.parseLong(item.id().substring("check:".length()));
-            ResponseEntity<String> trace =
-                    gitLabApiClient.getJobTrace(new DefaultUriBuilderFactory(baseUrl), projectPath, jobId, token);
-            if (trace.getStatusCode().is2xxSuccessful() && trace.getBody() != null) {
-                String tail = GitHubApiService.boundedTail(trace.getBody(), 120);
-                if (tail != null && !tail.isBlank()) {
-                    return new PullRequestActivityItem(
-                            item.id(),
-                            item.author(),
-                            item.updatedAt(),
-                            item.createdAt(),
-                            item.state(),
-                            item.title(),
-                            item.url(),
-                            item.path(),
-                            item.line(),
-                            item.outdated(),
-                            item.replyTarget(),
-                            item.replyCount(),
-                            item.bodyLength(),
-                            item.preview(),
-                            item.body(),
-                            item.replies(),
-                            tail,
-                            item.annotations());
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/v4/projects/"
+                            + URLEncoder.encode(projectPath, StandardCharsets.UTF_8) + "/jobs/" + jobId + "/trace"))
+                    .header("PRIVATE-TOKEN", token)
+                    .timeout(Duration.ofSeconds(30))
+                    .GET()
+                    .build();
+            // NEVER: PRIVATE-TOKEN must not be replayed to a redirect target; follow only the
+            // same instance's own redirects with the header intact.
+            HttpResponse<InputStream> response = gitLabHttp.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            if (response.statusCode() == 302 || response.statusCode() == 301) {
+                String location = response.headers().firstValue("Location").orElse("");
+                response.body().close();
+                URI redirect = parseSameOriginRedirect(request.uri(), location);
+                if (redirect == null) {
+                    return null;
                 }
+                response = gitLabHttp.send(
+                        HttpRequest.newBuilder()
+                                .uri(redirect)
+                                .header("PRIVATE-TOKEN", token)
+                                .timeout(Duration.ofSeconds(30))
+                                .GET()
+                                .build(),
+                        HttpResponse.BodyHandlers.ofInputStream());
             }
-        } catch (Exception ignored) {
-            // Logs are best-effort; the item itself is still returned.
+            int status = response.statusCode();
+            if (status == 403 || status == 429) {
+                response.body().close();
+                throw ProviderUnavailableException.permissionDenied("GitLab", "the api scope", null);
+            }
+            if (status != 200) {
+                response.body().close();
+                return null;
+            }
+            return response.body();
+        } catch (IOException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw new ProviderUnavailableException("GitLab job log stream failed: " + e.getMessage(), e);
         }
-        return item;
     }
 
     public PullRequestReplyResult replyToPullRequestComment(
@@ -539,6 +552,25 @@ public class GitLabApiService {
         }
         throw new ProviderUnavailableException("GitLab found no discussion containing comment id " + noteId
                 + " on the first page of discussions; it may be on a later page or deleted");
+    }
+
+    /** Parses a same-origin Location header; null for empty, cross-origin, or malformed values. */
+    private static URI parseSameOriginRedirect(URI requestUri, String location) {
+        if (location == null || location.isBlank()) {
+            return null;
+        }
+        try {
+            URI redirect = URI.create(location);
+            return sameOrigin(requestUri, redirect) ? redirect : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static boolean sameOrigin(URI a, URI b) {
+        return a.getScheme().equalsIgnoreCase(b.getScheme())
+                && a.getHost().equals(b.getHost())
+                && a.getPort() == b.getPort();
     }
 
     private static PullRequestActivityItem.State gitlabJobState(String status) {

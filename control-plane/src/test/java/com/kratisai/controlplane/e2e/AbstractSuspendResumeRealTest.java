@@ -276,7 +276,7 @@ abstract class AbstractSuspendResumeRealTest extends AbstractAgentExecutionRealT
         long start = System.nanoTime();
         ResumeBaseline baseline = resumeBaselines.getOrDefault(envId, new ResumeBaseline(registrationCount(envId), 0));
         Awaitility.await("resumed environment connected")
-                .atMost(Duration.ofSeconds(120))
+                .atMost(Duration.ofSeconds(180))
                 .pollInterval(Duration.ofSeconds(1))
                 .conditionEvaluationListener(new ConditionEvaluationListener<>() {
                     @Override

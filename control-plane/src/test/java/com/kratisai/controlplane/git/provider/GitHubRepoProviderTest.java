@@ -302,12 +302,11 @@ class GitHubRepoProviderTest {
     @Test
     void getPullRequestActivityItem_delegatesToService() {
         PullRequestActivityItem item = sampleActivityItem();
-        when(gitHubApiService.getPullRequestActivityItem(
-                        "test-owner", "test-repo", 7L, "sha", "comment:1", true, "tok"))
+        when(gitHubApiService.getPullRequestActivityItem("test-owner", "test-repo", 7L, "sha", "comment:1", "tok"))
                 .thenReturn(item);
 
         assertThat(provider.getPullRequestActivityItem(
-                        testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", "comment:1", true))
+                        testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", "comment:1"))
                 .isSameAs(item);
     }
 
@@ -336,7 +335,6 @@ class GitHubRepoProviderTest {
                 "body",
                 "body",
                 List.of(),
-                null,
                 List.of());
     }
 }

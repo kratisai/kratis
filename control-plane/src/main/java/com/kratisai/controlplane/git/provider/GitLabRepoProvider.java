@@ -6,6 +6,7 @@ import com.kratisai.controlplane.git.credential.GitAuthMaterial;
 import com.kratisai.controlplane.model.RepoCredential;
 import com.kratisai.controlplane.model.Repository;
 import com.kratisai.controlplane.model.RepositoryType;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.stereotype.Component;
@@ -100,16 +101,28 @@ public class GitLabRepoProvider implements RepoProvider {
 
     @Override
     public PullRequestActivityItem getPullRequestActivityItem(
-            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId, boolean includeLogs) {
-        String token = requireToken(auth, "GitLab merge request activity");
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId) {
         return gitLabApiService.getPullRequestActivityItem(
                 GitLabApiService.extractProjectPath(repo.getUrl()),
                 prNumber,
                 headSha,
-                token,
+                requireToken(auth, "GitLab merge request activity"),
                 resolveBaseUrl(repo),
-                itemId,
-                includeLogs);
+                itemId);
+    }
+
+    @Override
+    public InputStream openPullRequestLogStream(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId) {
+        try {
+            return gitLabApiService.openJobLogStream(
+                    GitLabApiService.extractProjectPath(repo.getUrl()),
+                    itemId,
+                    requireToken(auth, "GitLab merge request logs"),
+                    resolveBaseUrl(repo));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     @Override

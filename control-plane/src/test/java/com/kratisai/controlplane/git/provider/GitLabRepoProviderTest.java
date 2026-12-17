@@ -1,7 +1,9 @@
 package com.kratisai.controlplane.git.provider;
 
+import static java.time.Instant.parse;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
@@ -212,12 +214,7 @@ class GitLabRepoProviderTest {
     void listPullRequestActivity_delegatesToService() {
         PullRequestActivityItem item = sampleActivityItem();
         when(gitLabApiService.listPullRequestActivity(
-                        org.mockito.ArgumentMatchers.anyString(),
-                        org.mockito.ArgumentMatchers.eq(7L),
-                        org.mockito.ArgumentMatchers.eq("sha"),
-                        org.mockito.ArgumentMatchers.eq("tok"),
-                        org.mockito.ArgumentMatchers.anyString(),
-                        org.mockito.ArgumentMatchers.eq(false)))
+                        anyString(), eq(7L), eq("sha"), eq("tok"), anyString(), eq(false)))
                 .thenReturn(List.of(item));
 
         assertThat(provider.listPullRequestActivity(testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", false))
@@ -228,17 +225,10 @@ class GitLabRepoProviderTest {
     void getPullRequestActivityItem_delegatesToService() {
         PullRequestActivityItem item = sampleActivityItem();
         when(gitLabApiService.getPullRequestActivityItem(
-                        org.mockito.ArgumentMatchers.anyString(),
-                        org.mockito.ArgumentMatchers.eq(7L),
-                        org.mockito.ArgumentMatchers.eq("sha"),
-                        org.mockito.ArgumentMatchers.eq("tok"),
-                        org.mockito.ArgumentMatchers.anyString(),
-                        org.mockito.ArgumentMatchers.eq("check:1"),
-                        org.mockito.ArgumentMatchers.eq(true)))
+                        anyString(), eq(7L), eq("sha"), eq("tok"), anyString(), eq("check:1")))
                 .thenReturn(item);
 
-        assertThat(provider.getPullRequestActivityItem(
-                        testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", "check:1", true))
+        assertThat(provider.getPullRequestActivityItem(testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", "check:1"))
                 .isSameAs(item);
     }
 
@@ -246,8 +236,8 @@ class GitLabRepoProviderTest {
         return new PullRequestActivityItem(
                 "comment:1",
                 "author",
-                java.time.Instant.parse("2026-12-08T10:00:00Z"),
-                java.time.Instant.parse("2026-12-08T09:00:00Z"),
+                parse("2026-12-08T10:00:00Z"),
+                parse("2026-12-08T09:00:00Z"),
                 null,
                 null,
                 "https://example.invalid/pr/1#discussion",
@@ -260,7 +250,6 @@ class GitLabRepoProviderTest {
                 "body",
                 "body",
                 List.of(),
-                null,
                 List.of());
     }
 }

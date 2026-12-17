@@ -6,6 +6,7 @@ import com.kratisai.controlplane.git.credential.GitAuthMaterial;
 import com.kratisai.controlplane.model.RepoCredential;
 import com.kratisai.controlplane.model.Repository;
 import com.kratisai.controlplane.model.RepositoryType;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -109,15 +110,24 @@ public class GitHubRepoProvider implements RepoProvider {
 
     @Override
     public PullRequestActivityItem getPullRequestActivityItem(
-            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId, boolean includeLogs) {
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId) {
         return gitHubApiService.getPullRequestActivityItem(
                 extractOwner(repo.getUrl()),
                 extractRepoName(repo.getUrl()),
                 prNumber,
                 headSha,
                 itemId,
-                includeLogs,
                 requireToken(auth, "GitHub pull request activity"));
+    }
+
+    @Override
+    public InputStream openPullRequestLogStream(
+            Repository repo, GitAuthMaterial auth, long prNumber, String headSha, String itemId) {
+        return gitHubApiService.openLogStream(
+                extractOwner(repo.getUrl()),
+                extractRepoName(repo.getUrl()),
+                itemId,
+                requireToken(auth, "GitHub pull request logs"));
     }
 
     @Override

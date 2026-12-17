@@ -136,4 +136,29 @@ public interface AzureDevOpsApiClient {
             @RequestParam("api-version") String apiVersion,
             @RequestBody Map<String, Object> body,
             @RequestHeader("Authorization") String authorization);
+
+    @GetExchange("/{project}/_apis/build/builds")
+    ResponseEntity<String> listBuilds(
+            UriBuilderFactory baseUri,
+            @PathVariable("project") String project,
+            @RequestParam("repositoryId") String repositoryId,
+            @RequestParam("sourceBranch") String sourceBranch,
+            @RequestParam("api-version") String apiVersion,
+            @RequestHeader("Authorization") String authorization);
+
+    @GetExchange("/{project}/_apis/build/builds/{buildId}/timeline")
+    ResponseEntity<String> getBuildTimeline(
+            UriBuilderFactory baseUri,
+            @PathVariable("project") String project,
+            @PathVariable("buildId") long buildId,
+            @RequestParam("api-version") String apiVersion,
+            @RequestHeader("Authorization") String authorization);
+
+    @GetExchange("/{project}/_apis/build/builds/{buildId}/logs")
+    ResponseEntity<String> listBuildLogs(
+            UriBuilderFactory baseUri,
+            @PathVariable("project") String project,
+            @PathVariable("buildId") long buildId,
+            @RequestParam("api-version") String apiVersion,
+            @RequestHeader("Authorization") String authorization);
 }

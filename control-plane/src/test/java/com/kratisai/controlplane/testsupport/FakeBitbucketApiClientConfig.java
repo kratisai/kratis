@@ -134,6 +134,29 @@ public class FakeBitbucketApiClientConfig {
         }
 
         @Override
+        public ResponseEntity<String> listPipelines(
+                String workspace,
+                String repo,
+                String targetCommitHash,
+                int pageLength,
+                int page,
+                String authorization) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok("{\"values\": []}");
+        }
+
+        @Override
+        public ResponseEntity<String> listPipelineSteps(
+                String workspace, String repo, String pipelineUuid, int pageLength, int page, String authorization) {
+            if (shouldThrow) {
+                return ResponseEntity.internalServerError().build();
+            }
+            return ResponseEntity.ok("{\"values\": []}");
+        }
+
+        @Override
         public ResponseEntity<String> createPullRequestComment(
                 String workspace, String repo, long id, java.util.Map<String, Object> body, String authorization) {
             if (shouldThrow) {

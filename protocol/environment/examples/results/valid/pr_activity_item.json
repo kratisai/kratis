@@ -15,7 +15,6 @@
     "bodyLength": 96,
     "preview": "Compilation failed: missing symbol FooBar",
     "body": "Compilation failed: missing symbol FooBar at line 42 in src/App.java. See annotations for details.",
-    "logExcerpt": "error: cannot find symbol\n  symbol: class FooBar\n  location: class src/App.java\n",
     "replies": [],
     "annotations": [
       {

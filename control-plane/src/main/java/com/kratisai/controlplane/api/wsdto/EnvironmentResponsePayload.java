@@ -190,7 +190,6 @@ public sealed interface EnvironmentResponsePayload
             @JsonProperty("preview") String preview,
             @JsonProperty("body") String body,
             @JsonProperty("replies") List<PrActivityReply> replies,
-            @JsonProperty("logExcerpt") String logExcerpt,
             @JsonProperty("annotations") List<PrActivityAnnotation> annotations) {
         public PrActivityItem {
             Objects.requireNonNull(id, "id is required");
@@ -198,6 +197,10 @@ public sealed interface EnvironmentResponsePayload
             annotations = annotations == null ? List.of() : List.copyOf(annotations);
         }
     }
+
+    record LogDownload(
+            @JsonProperty("path") String path,
+            @JsonProperty("token") String token) {}
 
     record PrActivityReply(
             @JsonProperty("author") String author,
@@ -244,7 +247,8 @@ public sealed interface EnvironmentResponsePayload
     record PrActivityItemResult(
             @JsonProperty("type") EnvironmentResultType type,
             @JsonProperty("prNumber") long prNumber,
-            @JsonProperty("item") PrActivityItem item)
+            @JsonProperty("item") PrActivityItem item,
+            @JsonProperty("logDownload") LogDownload logDownload)
             implements EnvironmentResponsePayload {
         public PrActivityItemResult {
             Objects.requireNonNull(type, "type is required");

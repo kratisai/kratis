@@ -2,10 +2,13 @@ package rpc
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -16,7 +19,11 @@ const (
 	prRpcTimeout                 = 25 * time.Second
 	prBodyMaxKB                  = 64
 	maxConsultFileBytes    int64 = 256 * 1024
+	ciLogsRelPath                = ".kratis/ci-logs"
 )
+
+// Streams grants straight from any control-plane replica to the sandbox; nothing is buffered.
+var checkLogHTTP = &http.Client{Timeout: 10 * time.Minute}
 
 type PrRequest struct {
 	Type            string       `json:"type"`
@@ -27,6 +34,7 @@ type PrRequest struct {
 	IncludeOutdated bool         `json:"includeOutdated,omitempty"`
 	UnresolvedOnly  bool         `json:"unresolvedOnly,omitempty"`
 	IncludeLogs     bool         `json:"includeLogs,omitempty"`
+	SavePath        string       `json:"savePath,omitempty"`
 	FailedOnly      bool         `json:"failedOnly,omitempty"`
 	ThreadID        string       `json:"threadId,omitempty"`
 	CommentID       string       `json:"commentId,omitempty"`
@@ -57,9 +65,10 @@ type PrOption struct {
 }
 
 type PrResponse struct {
-	OK    bool            `json:"ok"`
-	Data  json.RawMessage `json:"data,omitempty"`
-	Error string          `json:"error,omitempty"`
+	OK      bool            `json:"ok"`
+	Data    json.RawMessage `json:"data,omitempty"`
+	Error   string          `json:"error,omitempty"`
+	Warning string          `json:"warning,omitempty"`
 }
 
 func (c *Client) handlePrRequest(req PrRequest) PrResponse {
@@ -83,9 +92,14 @@ func (c *Client) handlePrRequest(req PrRequest) PrResponse {
 			return PrResponse{OK: false, Error: "show requires an item id (see `kratis-pr activity`)"}
 		}
 		rpcResp, err := c.sendRequestWithTimeout("env.pr_activity_item", PrActivityItemParams{
-			ExecutionID: execID, PrNumber: req.PrNumber, ItemID: req.ItemID, IncludeLogs: &req.IncludeLogs,
+			ExecutionID: execID, PrNumber: req.PrNumber, ItemID: req.ItemID,
+			IncludeLogs: &req.IncludeLogs,
 		}, prRpcTimeout)
-		return prRawResult(rpcResp, err, "pr_activity_item")
+		resp := prRawResult(rpcResp, err, "pr_activity_item")
+		if !resp.OK || !req.IncludeLogs {
+			return resp
+		}
+		return c.saveCheckLogTail(req.ItemID, req.SavePath, resp.Data)
 	case "consult":
 		return c.handlePrConsult(execID, req)
 	default:
@@ -198,7 +212,7 @@ func printPrUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "Usage: kratis-pr <status|activity|show|consult> [flags]")
 	_, _ = fmt.Fprintln(w, "  status    Show pull request state and CI summary")
 	_, _ = fmt.Fprintln(w, "  activity  List the pull request activity feed (threads, comments, reviews, CI), most recent first")
-	_, _ = fmt.Fprintln(w, "  show      Show one activity item with its full body (kratis-pr show <id> [--logs])")
+	_, _ = fmt.Fprintln(w, "  show      Show one activity item; --save-logs streams its failure log to .kratis/ci-logs/")
 	_, _ = fmt.Fprintln(w, "  consult   Ask the user how to act on PR feedback")
 }
 
@@ -210,6 +224,8 @@ type prFlags struct {
 	unresolved *bool
 	outdated   *bool
 	logs       *bool
+	saveLogs   *bool
+	save       *string
 	failed     *bool
 	thread     *string
 	comment    *string
@@ -232,7 +248,9 @@ func newPrFlags(name string, stderr io.Writer) *prFlags {
 		json:       fs.Bool("json", false, "Emit JSON"),
 		unresolved: fs.Bool("unresolved", false, "Only unresolved review threads"),
 		outdated:   fs.Bool("include-outdated", false, "Include outdated review threads"),
-		logs:       fs.Bool("logs", false, "Include bounded failure log tails"),
+		logs:       fs.Bool("logs", false, "Saved failure log tail (alias of --save-logs)"),
+		saveLogs:   fs.Bool("save-logs", false, "Save the failing check's log to .kratis/ci-logs/ and return the file path"),
+		save:       fs.String("save", "", "Explicit path for the saved log tail (requires --logs or --save-logs)"),
 		failed:     fs.Bool("failed-only", false, "Only failed checks"),
 		thread:     fs.String("thread-id", "", "Default review thread id"),
 		comment:    fs.String("comment-id", "", "Default review comment id"),
@@ -324,8 +342,13 @@ func runPrShowCLI(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "kratis-pr show: exactly one item id argument is required (from `kratis-pr activity`)")
 		return 2
 	}
+	wantLogs := *f.logs || *f.saveLogs
+	if *f.save != "" && !wantLogs {
+		_, _ = fmt.Fprintln(stderr, "kratis-pr show: --save requires --save-logs (or --logs)")
+		return 2
+	}
 	return runPrSocketCommand(f, PrRequest{
-		Type: "show", PrNumber: f.prNumber(), ItemID: positional[0], IncludeLogs: *f.logs,
+		Type: "show", PrNumber: f.prNumber(), ItemID: positional[0], IncludeLogs: wantLogs, SavePath: *f.save,
 	}, stdout, stderr)
 }
 
@@ -425,12 +448,133 @@ func runPrSocketCommand(f *prFlags, req PrRequest, stdout, stderr io.Writer) int
 		_, _ = fmt.Fprintf(stderr, "kratis-pr: %s\n", resp.Error)
 		return 1
 	}
+	if resp.Warning != "" {
+		_, _ = fmt.Fprintf(stderr, "kratis-pr: %s\n", resp.Warning)
+	}
 	if *f.json {
 		_, _ = fmt.Fprintln(stdout, string(resp.Data))
-		return 0
+	} else {
+		_, _ = fmt.Fprintln(stdout, formatPrData(resp.Data))
 	}
-	_, _ = fmt.Fprintln(stdout, formatPrData(resp.Data))
 	return 0
+}
+
+// saveCheckLogTail streams the granted log into the workspace and returns the result with the
+// grant stripped, so the log never enters the agent context. Bytes write straight to a temp file
+// that renames into place only after the upstream finished cleanly.
+func (c *Client) saveCheckLogTail(itemID, savePath string, data []byte) PrResponse {
+	var result PrActivityItemResult
+	if err := json.Unmarshal(data, &result); err != nil {
+		return PrResponse{OK: false, Error: "unexpected show response: " + err.Error()}
+	}
+	if result.LogDownload == nil || result.LogDownload.Path == "" || result.LogDownload.Token == "" {
+		// Non-failed (or non-CI) items still deserve their full item back; logs just do not exist.
+		return PrResponse{OK: true, Data: data, Warning: "no log is available for this item"}
+	}
+	path := strings.TrimSpace(savePath)
+	if path == "" {
+		path = filepath.Join(c.workspace, ciLogsRelPath, sanitizeLogFileName(itemID))
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // sandbox workspace log dir
+			return PrResponse{OK: false, Error: "cannot create " + dir + ": " + err.Error()}
+		}
+	}
+	if err := c.streamCheckLogTo(result.LogDownload, path); err != nil {
+		return PrResponse{OK: false, Error: err.Error()}
+	}
+	out, err := json.Marshal(prShowOutput{
+		Type: result.Type, PrNumber: result.PrNumber, Item: result.Item, LogPath: path,
+	})
+	if err != nil {
+		return PrResponse{OK: false, Error: err.Error()}
+	}
+	return PrResponse{OK: true, Data: out}
+}
+
+// streamCheckLogTo writes the granted log to dest atomically: byte-for-byte to dest.part, renamed
+// after a clean finish, so neither RAM buffering nor interrupted downloads leave a plausible file.
+func (c *Client) streamCheckLogTo(grant *PrLogDownload, dest string) error {
+	req, err := http.NewRequest(http.MethodGet, c.httpBase()+grant.Path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+grant.Token)
+	resp, err := checkLogHTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("log download failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return errors.New(logDownloadError(resp.StatusCode))
+	}
+	partPath := dest + ".part"
+	part, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) //nolint:gosec // path built from the workspace log dir
+	if err != nil {                                                               //nolint:gosec // workspace log path
+		return fmt.Errorf("cannot write %s: %w", partPath, err)
+	}
+	if _, err := io.Copy(part, resp.Body); err != nil {
+		_ = part.Close()
+		_ = os.Remove(partPath)
+		return fmt.Errorf("log download interrupted: %w", err)
+	}
+	if err := part.Close(); err != nil {
+		_ = os.Remove(partPath)
+		return fmt.Errorf("cannot finish %s: %w", partPath, err)
+	}
+	if err := os.Rename(partPath, dest); err != nil {
+		_ = os.Remove(partPath)
+		return fmt.Errorf("cannot finalize %s: %w", dest, err)
+	}
+	return nil
+}
+
+func (c *Client) httpBase() string {
+	base := strings.TrimSuffix(c.serverURL, "/ws/env")
+	switch {
+	case strings.HasPrefix(base, "wss://"):
+		return "https://" + strings.TrimPrefix(base, "wss://")
+	case strings.HasPrefix(base, "ws://"):
+		return "http://" + strings.TrimPrefix(base, "ws://")
+	default:
+		return base
+	}
+}
+
+func logDownloadError(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return "download token expired; rerun kratis-pr show"
+	case http.StatusForbidden:
+		return "the token lacks permission to read this log"
+	case http.StatusNotFound:
+		return "no log is available for this check"
+	default:
+		return fmt.Sprintf("control plane returned %d", status)
+	}
+}
+
+func sanitizeLogFileName(itemID string) string {
+	var b strings.Builder
+	for _, r := range itemID {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return strings.Trim(b.String(), "-") + "-logs.txt"
+}
+
+// prShowOutput is the CLI-facing envelope of a saved log show; logPath is sidecar-local and never
+// travels the control-plane protocol.
+type prShowOutput struct {
+	Type     PrActivityItemResultType `json:"type"`
+	PrNumber int                      `json:"prNumber,omitempty"`
+	Item     PrActivityItem           `json:"item"`
+	LogPath  string                   `json:"logPath,omitempty"`
 }
 
 func formatPrData(data json.RawMessage) string {

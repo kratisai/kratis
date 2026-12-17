@@ -60,10 +60,12 @@ export function TransientActivityStatus({
       <span data-testid="transient-activity-status-label">{name} is sleeping</span>
       <span
         aria-hidden
-        className="transient-sleep-indicator text-muted-foreground/80 tracking-widest"
+        className="transient-sleep-indicator text-muted-foreground/80"
         data-testid="transient-activity-status-sleep-indicator"
       >
-        zzzZZZzzzzZZZ
+        <span className="transient-sleep-z">z</span>
+        <span className="transient-sleep-z">z</span>
+        <span className="transient-sleep-z">z</span>
       </span>
     </StatusBar>
   )

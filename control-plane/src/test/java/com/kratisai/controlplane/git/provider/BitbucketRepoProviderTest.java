@@ -2,6 +2,7 @@ package com.kratisai.controlplane.git.provider;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
@@ -175,11 +176,7 @@ class BitbucketRepoProviderTest {
     void listPullRequestActivity_delegatesToService() {
         PullRequestActivityItem item = sampleActivityItem();
         when(bitbucketApiService.listPullRequestActivity(
-                        org.mockito.ArgumentMatchers.anyString(),
-                        org.mockito.ArgumentMatchers.anyString(),
-                        org.mockito.ArgumentMatchers.eq(7L),
-                        org.mockito.ArgumentMatchers.eq("tok"),
-                        org.mockito.ArgumentMatchers.eq(false)))
+                        anyString(), anyString(), eq(7L), eq("sha"), eq("tok"), eq(false)))
                 .thenReturn(List.of(item));
 
         assertThat(provider.listPullRequestActivity(testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", false))
@@ -187,19 +184,23 @@ class BitbucketRepoProviderTest {
     }
 
     @Test
-    void getPullRequestActivityItem_findsItemInActivityList() {
+    void getPullRequestActivityItem_delegatesToService() {
         PullRequestActivityItem item = sampleActivityItem();
-        when(bitbucketApiService.listPullRequestActivity(
-                        org.mockito.ArgumentMatchers.anyString(),
-                        org.mockito.ArgumentMatchers.anyString(),
-                        org.mockito.ArgumentMatchers.eq(7L),
-                        org.mockito.ArgumentMatchers.eq("tok"),
-                        org.mockito.ArgumentMatchers.eq(false)))
-                .thenReturn(List.of(item));
+        when(bitbucketApiService.getPullRequestActivityItem(
+                        eq("myteam"), eq("bitbucket-repo"), eq(7L), eq("sha"), eq("tok"), eq("comment:1")))
+                .thenReturn(item);
 
         assertThat(provider.getPullRequestActivityItem(
-                        testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", "comment:1", true))
+                        testRepo, GitAuthMaterial.ofToken("tok"), 7L, "sha", "comment:1"))
                 .isEqualTo(item);
+    }
+
+    @Test
+    void getPullRequestActivityItem_withoutToken_throws() {
+        assertThatThrownBy(() -> provider.getPullRequestActivityItem(
+                        testRepo, GitAuthMaterial.none(), 7L, "sha", "check:pipeline:{uuid}"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("token");
     }
 
     private static PullRequestActivityItem sampleActivityItem() {
@@ -220,7 +221,6 @@ class BitbucketRepoProviderTest {
                 "body",
                 "body",
                 List.of(),
-                null,
                 List.of());
     }
 }

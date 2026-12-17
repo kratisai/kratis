@@ -20,7 +20,7 @@ function transitionActivity(transition: 'RESUME' | 'SLEEP'): Activity {
 }
 
 describe('TransientActivityStatus', () => {
-  it('shows the sleeping state with the drifting indicator', () => {
+  it('shows the sleeping state with the sleep indicator', () => {
     render(
       <TransientActivityStatus activity={transitionActivity('SLEEP')} agentName="OpenCode" />,
     )
@@ -29,9 +29,7 @@ describe('TransientActivityStatus', () => {
     expect(screen.getByTestId('transient-activity-status-label')).toHaveTextContent(
       'OpenCode is sleeping',
     )
-    expect(screen.getByTestId('transient-activity-status-sleep-indicator')).toHaveTextContent(
-      'zzzZZZzzzzZZZ',
-    )
+    expect(screen.getByTestId('transient-activity-status-sleep-indicator')).toHaveTextContent('zzz')
   })
 
   it('falls back to "Agent" when the harness is unknown', () => {

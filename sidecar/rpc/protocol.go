@@ -862,8 +862,14 @@ type PrActivityItem struct {
 	Preview        string                 `json:"preview,omitempty"`
 	Body           string                 `json:"body,omitempty"`
 	Replies        []PrActivityReply      `json:"replies,omitempty"`
-	LogExcerpt     string                 `json:"logExcerpt,omitempty"`
 	Annotations    []PrActivityAnnotation `json:"annotations,omitempty"`
+}
+
+// PrLogDownload is a short-lived grant: GET the control-plane path with the bearer token to
+// stream the failed check's log; the token is a single-purpose JWT valid for about a minute.
+type PrLogDownload struct {
+	Path  string `json:"path"`
+	Token string `json:"token"`
 }
 
 // PrActivityResult is the success response payload for env.pr_activity.
@@ -896,7 +902,8 @@ const PrActivityItemResultTypeEnvPrActivityItem PrActivityItemResultType = "env_
 
 // PrActivityItemResult is the success response payload for env.pr_activity_item.
 type PrActivityItemResult struct {
-	Type     PrActivityItemResultType `json:"type"`
-	PrNumber int                      `json:"prNumber,omitempty"`
-	Item     PrActivityItem           `json:"item"`
+	Type        PrActivityItemResultType `json:"type"`
+	PrNumber    int                      `json:"prNumber,omitempty"`
+	Item        PrActivityItem           `json:"item"`
+	LogDownload *PrLogDownload           `json:"logDownload,omitempty"`
 }

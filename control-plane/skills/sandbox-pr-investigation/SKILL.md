@@ -12,14 +12,15 @@ description: Inspect pull or merge request review comments and CI failures throu
 ```
 kratis-pr status [--pr N] [--json]
 kratis-pr activity [--pr N] [--unresolved] [--include-outdated] [--failed-only] [--limit N] [--cursor CURSOR] [--json]
-kratis-pr show <id> [--logs] [--json]
+kratis-pr show <id> --save-logs [--save PATH] [--json]
 kratis-pr consult --summary TEXT --assessment TEXT --form-file FORM.json [--body TEXT] [--pr N] [--json]
 ```
 
 - `status` shows the head SHA, `checksState` and `totalItems`. `checksState` aggregates CI check/status execution outcomes only; it is not a review verdict and does not reflect review findings.
 - `activity` prints the pull request feed, most recently updated first: review threads (file, line, outdated flag, replies), top-level discussion comments, review bodies, and CI checks/statuses, all as one homogeneous list. Entries carry `id`, `author`, `updatedAt`, `state`, `preview`, `bodyLength`, `url`, and reply metadata when replyable. List entries omit the full body; bodies, replies, annotations, and log tails come from `show`. Results are paginated: pass `--limit` (default 25, max 100) and follow `nextCursor`. Use `--unresolved` to drop resolved threads where the provider exposes resolution state (GitHub REST does not, so it is a no-op there), `--include-outdated` to keep outdated threads, and `--failed-only` to show only failing checks.
 - A check/status item's `state` is its **execution outcome**: `SUCCESS` means the job ran successfully, not that its subject was approved. Review bots (for example "Kilo Code Review") commonly conclude `SUCCESS` when a review completes even though it reports findings. The review verdict is the bot's own comment/thread items — open them with `show <id>` and quote their content. Never summarize a review bot's check as "review passed"; report the review item instead.
-- `show <id>` prints one entry with its full `body` (e.g. a review bot's summary posted as a comment), its `replies`, check `annotations` (up to 100 findings with `level`, `path`, `line`, `title` and `message`), and, with `--logs`, a bounded failure log tail for failed checks.
+- `show <id>` prints one entry with its full `body` (e.g. a review bot's summary posted as a comment), its `replies`, and check `annotations` (up to 100 findings with `level`, `path`, `line`, `title` and `message`).
+- Failure logs never print into your context: add `--save-logs` and the **full** log file streams to `.kratis/ci-logs/<id>-logs.txt` in the workspace (`--save PATH` overrides the location). The reply contains the file path in `logPath`; no log bytes appear in the reply itself. For items without logs (non-failed checks, reviews, comments) the item is still returned with a warning on stderr and exit code 0. Errors surface on stderr as `no log is available for this check` (nothing hosted), `the token lacks permission to read this log` (reduce scope expectation), or `download token expired; rerun kratis-pr show` (grant TTL ~1 minute). Grep the file locally; use `grep -nE "ERROR|FAIL|Assert" <path>` style searches. `--logs` is an alias with the same behavior.
 - `consult` asks the user how to act across one or more feedback points. It waits for the human decision and prints one consolidated JSON response containing all answers, reply outcomes, and any guidance.
 
 ## Consultation form

@@ -870,28 +870,43 @@ html:not(.dark) .diff-tailwindcss-wrapper .diff-style-root,
   padding-bottom: 2px !important;
 }
 
-/* Slow drifting "zzz" indicator for the transient sleeping status. */
-@keyframes transient-sleep-drift {
-  0% {
-    opacity: 0.45;
-    transform: translateY(0);
-  }
-  50% {
-    opacity: 1;
-    transform: translateY(-2px);
-  }
+/* Staggered floating "z" letters for the transient sleeping status.
+   Each z steps up in size and baseline offset from left to right. */
+@keyframes transient-sleep-float {
+  0%,
   100% {
-    opacity: 0.45;
-    transform: translateY(0);
+    opacity: 0.25;
+  }
+  40% {
+    opacity: 1;
   }
 }
 
-.transient-sleep-indicator {
-  animation: transient-sleep-drift 3.2s ease-in-out infinite;
+.transient-sleep-z {
+  animation: transient-sleep-float 2.4s ease-in-out infinite;
+  display: inline-block;
+}
+
+.transient-sleep-z:nth-child(1) {
+  font-size: 0.625rem;
+  transform: translateY(0px);
+}
+
+.transient-sleep-z:nth-child(2) {
+  font-size: 0.75rem;
+  transform: translateY(-1.5px);
+  animation-delay: 0.3s;
+}
+
+.transient-sleep-z:nth-child(3) {
+  font-size: 0.875rem;
+  transform: translateY(-3px);
+  animation-delay: 0.6s;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .transient-sleep-indicator {
+  .transient-sleep-z {
     animation: none;
+    opacity: 0.6;
   }
 }

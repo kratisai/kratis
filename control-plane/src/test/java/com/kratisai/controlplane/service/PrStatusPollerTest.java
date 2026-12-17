@@ -131,7 +131,6 @@ class PrStatusPollerTest {
                 "",
                 "",
                 List.of(),
-                null,
                 List.of());
         when(provider.listPullRequestActivity(repository, auth, 42L, "sha", true))
                 .thenReturn(List.of(passedCheck));
@@ -198,7 +197,6 @@ class PrStatusPollerTest {
                 "boom",
                 "boom",
                 List.of(),
-                null,
                 List.of());
     }
 

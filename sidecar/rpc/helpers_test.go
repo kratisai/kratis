@@ -66,11 +66,20 @@ func ackDiffSync(conn *websocket.Conn, req JsonRpcRequest) {
 	_ = conn.WriteMessage(websocket.TextMessage, data)
 }
 
-// newTestServer spins up an httptest server that upgrades every connection to
-// WebSocket and hands the gorilla.Conn to the provided handler goroutine.
+// newTestServer spins up an httptest server that upgrades /ws connections to WebSocket and hands
+// the gorilla.Conn to the provided handler goroutine; it also serves /ci-logs for download tests.
 func newTestServer(t *testing.T, handler func(conn *websocket.Conn)) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ci-logs" {
+			if r.Header.Get("Authorization") != "Bearer jwt-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("boom"))
+			return
+		}
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade error: %v", err)

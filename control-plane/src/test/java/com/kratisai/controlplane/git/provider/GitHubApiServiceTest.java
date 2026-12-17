@@ -43,7 +43,7 @@ class GitHubApiServiceTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        gitHubApiService = new GitHubApiService(gitHubApiClient, gitHubAppConfig);
+        gitHubApiService = new GitHubApiService(gitHubApiClient, gitHubAppConfig, new GitHubActionsLogFetcher());
 
         // Generate a valid RSA private key dynamically for the test
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");

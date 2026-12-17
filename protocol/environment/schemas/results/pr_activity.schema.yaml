@@ -94,8 +94,6 @@ properties:
               body:
                 type: string
             additionalProperties: false
-        logExcerpt:
-          type: string
         annotations:
           type: array
           items:

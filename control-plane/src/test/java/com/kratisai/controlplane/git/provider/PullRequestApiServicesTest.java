@@ -22,6 +22,7 @@ import com.kratisai.controlplane.client.GitHubApiClient;
 import com.kratisai.controlplane.client.GitLabApiClient;
 import com.kratisai.controlplane.config.GitHubAppConfig;
 import com.sun.net.httpserver.HttpServer;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -29,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -93,7 +95,8 @@ class PullRequestApiServicesTest {
                 .thenReturn(ResponseEntity.status(201)
                         .body("{\"id\":41,\"html_url\":\"url2\",\"created_at\":\"2024-01-02T00:00:00Z\"}"));
 
-        GitHubApiService service = new GitHubApiService(client, mock(GitHubAppConfig.class));
+        GitHubApiService service =
+                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
 
         List<PullRequestActivityItem> items = service.listPullRequestActivity("o", "r", 1L, "sha", "tok", false);
         assertThat(items).hasSize(5);
@@ -107,16 +110,11 @@ class PullRequestApiServicesTest {
         assertThat(PullRequestActivity.checksState(items))
                 .isEqualTo(com.kratisai.controlplane.model.PrChecksState.FAILED);
 
-        PullRequestActivityItem buildItem =
-                service.getPullRequestActivityItem("o", "r", 1L, "sha", "check:30", true, "tok");
+        PullRequestActivityItem buildItem = service.getPullRequestActivityItem("o", "r", 1L, "sha", "check:30", "tok");
         assertThat(buildItem.body()).isEqualTo("bad\n\nline1\nline2");
         assertThat(buildItem.annotations()).hasSize(1);
         assertThat(buildItem.annotations().getFirst().title()).isEqualTo("Possible bug");
         assertThat(buildItem.annotations().getFirst().line()).isEqualTo(4);
-
-        PullRequestActivityItem unitTests =
-                service.getPullRequestActivityItem("o", "r", 1L, "sha", "check:32", true, "tok");
-        assertThat(unitTests.logExcerpt()).contains("FAILED: TestFoo#bar");
 
         assertThat(service.replyToPullRequestComment(
                                 "o", "r", new PostPullRequestReplyCommand(1L, null, "10", false, "ok"), "tok")
@@ -145,7 +143,8 @@ class PullRequestApiServicesTest {
         when(client.getCombinedStatus(anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString()))
                 .thenReturn(ResponseEntity.ok("{\"statuses\":[]}"));
 
-        GitHubApiService service = new GitHubApiService(client, mock(GitHubAppConfig.class));
+        GitHubApiService service =
+                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
         List<PullRequestActivityItem> items = service.listPullRequestActivity("o", "r", 1L, "sha", "tok", false);
 
         assertThat(items).hasSize(1);
@@ -184,7 +183,8 @@ class PullRequestApiServicesTest {
         when(client.getCombinedStatus(anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString()))
                 .thenReturn(ResponseEntity.ok("{\"statuses\":[]}"));
 
-        GitHubApiService service = new GitHubApiService(client, mock(GitHubAppConfig.class));
+        GitHubApiService service =
+                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
         List<PullRequestActivityItem> items = service.listPullRequestActivity("o", "r", 1L, "sha", "tok", false);
 
         assertThat(items).hasSize(101);
@@ -264,7 +264,8 @@ class PullRequestApiServicesTest {
                 .thenReturn(ResponseEntity.ok("{\"values\":[]}"));
 
         BitbucketApiService service = new BitbucketApiService(client);
-        List<PullRequestActivityItem> items = service.listPullRequestActivity("ws", "repo", 1L, "tok", false);
+        List<PullRequestActivityItem> items =
+                service.listPullRequestActivity("ws", "repo", 1L, "headsha", "tok", false);
 
         assertThat(items).hasSize(2);
         verify(client).getPullRequestComments(anyString(), anyString(), anyLong(), eq(100), eq(2), anyString());
@@ -345,8 +346,8 @@ class PullRequestApiServicesTest {
                 .isEqualTo(com.kratisai.controlplane.model.PrChecksState.FAILED);
 
         PullRequestActivityItem check =
-                service.getPullRequestActivityItem("g/r", 1L, "sha", "tok", "https://gitlab.com", "check:6", true);
-        assertThat(check.logExcerpt()).contains("line2");
+                service.getPullRequestActivityItem("g/r", 1L, "sha", "tok", "https://gitlab.com", "check:6");
+        assertThat(check.isFailedCheck()).isTrue();
 
         assertThat(service.replyToPullRequestComment(
                                 "g/r",
@@ -377,7 +378,7 @@ class PullRequestApiServicesTest {
                 .thenReturn(ResponseEntity.status(201).body("{\"id\":2,\"created_on\":\"2024-01-02T00:00:00Z\"}"));
 
         BitbucketApiService service = new BitbucketApiService(client);
-        List<PullRequestActivityItem> items = service.listPullRequestActivity("w", "r", 1L, "tok", false);
+        List<PullRequestActivityItem> items = service.listPullRequestActivity("w", "r", 1L, "headsha", "tok", false);
         assertThat(items).hasSize(2);
         assertThat(PullRequestActivity.checksState(items))
                 .isEqualTo(com.kratisai.controlplane.model.PrChecksState.FAILED);
@@ -510,7 +511,6 @@ class PullRequestApiServicesTest {
                 "",
                 "",
                 List.of(),
-                null,
                 List.of()));
         assertThat(PullRequestActivity.checksState(unresolvedOnly))
                 .isEqualTo(com.kratisai.controlplane.model.PrChecksState.NONE);
@@ -534,7 +534,6 @@ class PullRequestApiServicesTest {
                 "",
                 "",
                 List.of(),
-                null,
                 List.of());
     }
 
@@ -548,7 +547,8 @@ class PullRequestApiServicesTest {
         when(client.getCombinedStatus(anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString()))
                 .thenReturn(ResponseEntity.ok("{\"statuses\":[]}"));
 
-        GitHubApiService service = new GitHubApiService(client, mock(GitHubAppConfig.class));
+        GitHubApiService service =
+                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
         List<PullRequestActivityItem> items = service.listPullRequestActivity("o", "r", 1L, "sha", "tok", true);
 
         assertThat(items).extracting(PullRequestActivityItem::id).containsExactly("check:30");
@@ -582,7 +582,8 @@ class PullRequestApiServicesTest {
         when(client.getCombinedStatus(anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString()))
                 .thenReturn(ResponseEntity.ok("{\"statuses\":[]}"));
 
-        GitHubApiService service = new GitHubApiService(client, mock(GitHubAppConfig.class));
+        GitHubApiService service =
+                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
         List<PullRequestActivityItem> items = service.listPullRequestActivity("o", "r", 1L, "sha", "tok", false);
 
         PullRequestActivityItem reviewCheck = items.stream()
@@ -803,19 +804,102 @@ class PullRequestApiServicesTest {
                     .build()
                     .createClient(GitHubApiClient.class);
 
-            GitHubApiService service = new GitHubApiService(client, mock(GitHubAppConfig.class));
+            GitHubActionsLogFetcher fetcher = new GitHubActionsLogFetcher(
+                    HttpClient.newBuilder()
+                            .followRedirects(HttpClient.Redirect.NEVER)
+                            .build(),
+                    "http://127.0.0.1:" + apiServer.getAddress().getPort());
+            GitHubApiService service = new GitHubApiService(client, mock(GitHubAppConfig.class), fetcher);
             List<PullRequestActivityItem> items = service.listPullRequestActivity("o", "r", 1L, "sha1", "tok", false);
             assertThat(items).hasSize(2);
             assertThat(items).anyMatch(item -> "Please add tests".equals(item.body()));
 
-            PullRequestActivityItem check =
-                    service.getPullRequestActivityItem("o", "r", 1L, "sha1", "check:99", true, "tok");
-            assertThat(check.logExcerpt()).contains("FAILED: AssertionError");
+            PullRequestActivityItem check = service.getPullRequestActivityItem("o", "r", 1L, "sha1", "check:99", "tok");
+            assertThat(check.isFailedCheck()).isTrue();
+
+            try (InputStream log = service.openLogStream("o", "r", "check:99", "tok")) {
+                assertThat(new String(log.readAllBytes(), StandardCharsets.UTF_8))
+                        .contains("FAILED: AssertionError");
+            }
             assertThat(redirectedAuthHeader.get()).isNull();
         } finally {
             apiServer.stop(0);
             blobServer.stop(0);
         }
+    }
+
+    @Test
+    void gitHubStreamsTheFullJobLogThroughTheRedirectTarget() throws Exception {
+        AtomicReference<String> blobAuth = new AtomicReference<>();
+        AtomicInteger apiJobLogHits = new AtomicInteger();
+        HttpServer apiServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer blobServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String blobUrl = "http://localhost:" + blobServer.getAddress().getPort() + "/logs/job-99";
+        apiServer.createContext("/repos/o/r/actions/jobs/99/logs", exchange -> {
+            apiJobLogHits.incrementAndGet();
+            exchange.getResponseHeaders().add("Location", blobUrl);
+            exchange.sendResponseHeaders(302, -1);
+        });
+        apiServer.createContext("/repos/o/r/check-runs/99", exchange -> {
+            byte[] body =
+                    "{\"id\":99,\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"failure\",\"details_url\":\"https://github.com/o/r/actions/runs/12/job/99\",\"output\":{\"summary\":\"boom\"}}"
+                            .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        blobServer.createContext("/logs/job-99", exchange -> {
+            blobAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            byte[] payload = buildJobLog(500).getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+        apiServer.start();
+        blobServer.start();
+        try {
+            HttpClient neverRedirect = HttpClient.newBuilder()
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .build();
+            GitHubActionsLogFetcher fetcher = new GitHubActionsLogFetcher(
+                    neverRedirect, "http://127.0.0.1:" + apiServer.getAddress().getPort());
+            GitHubApiClient client = gitHubClientPointingAt(apiServer, neverRedirect);
+
+            GitHubApiService service = new GitHubApiService(client, mock(GitHubAppConfig.class), fetcher);
+
+            try (InputStream log = service.openLogStream("o", "r", "check:99", "tok")) {
+                String text = new String(log.readAllBytes(), StandardCharsets.UTF_8);
+                assertThat(text).contains("line-000001: build step output");
+                assertThat(text).endsWith("FAILED: AssertionError");
+            }
+            assertThat(apiJobLogHits.get()).isEqualTo(1);
+            assertThat(blobAuth.get()).isNull();
+        } finally {
+            apiServer.stop(0);
+            blobServer.stop(0);
+        }
+    }
+
+    private static String buildJobLog(int lines) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 1; i <= lines; i++) {
+            sb.append(String.format("line-%06d: build step output%n", i));
+        }
+        sb.append("FAILED: AssertionError");
+        return sb.toString();
+    }
+
+    private static GitHubApiClient gitHubClientPointingAt(HttpServer server, HttpClient httpClient) {
+        RestClient restClient = RestClient.builder()
+                .baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+                .requestFactory(new JdkClientHttpRequestFactory(httpClient))
+                .build();
+        return HttpServiceProxyFactory.builderFor(RestClientAdapter.create(restClient))
+                .build()
+                .createClient(GitHubApiClient.class);
     }
 
     @Test
@@ -835,7 +919,8 @@ class PullRequestApiServicesTest {
                         "{\"message\":\"Resource not accessible by integration\"}".getBytes(StandardCharsets.UTF_8),
                         StandardCharsets.UTF_8));
 
-        GitHubApiService service = new GitHubApiService(client, mock(GitHubAppConfig.class));
+        GitHubApiService service =
+                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
 
         assertThatThrownBy(() -> service.listPullRequestActivity("o", "r", 1L, "sha", "tok", false))
                 .isInstanceOf(ProviderUnavailableException.class)
@@ -854,7 +939,8 @@ class PullRequestApiServicesTest {
                         "{\"message\":\"Resource not accessible by integration\"}".getBytes(StandardCharsets.UTF_8),
                         StandardCharsets.UTF_8));
 
-        GitHubApiService service = new GitHubApiService(client, mock(GitHubAppConfig.class));
+        GitHubApiService service =
+                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
 
         assertThatThrownBy(() -> service.replyToPullRequestComment(
                         "o", "r", new PostPullRequestReplyCommand(1L, null, "10", false, "ok"), "tok"))
@@ -943,7 +1029,7 @@ class PullRequestApiServicesTest {
         BitbucketApiService bbService = new BitbucketApiService(bbClient);
         when(bbClient.getPullRequestStatuses(anyString(), anyString(), anyLong(), anyInt(), anyInt(), anyString()))
                 .thenReturn(ResponseEntity.ok("{\"values\":[]}"));
-        List<PullRequestActivityItem> items = bbService.listPullRequestActivity("w", "r", 1L, "tok", false);
+        List<PullRequestActivityItem> items = bbService.listPullRequestActivity("w", "r", 1L, "headsha", "tok", false);
         assertThat(items).hasSize(1);
         assertThat(items.getFirst().replies()).hasSize(2);
     }
