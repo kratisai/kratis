@@ -591,9 +591,24 @@ func (h *Handler) handleThoughtChunk(u ToolCallUpdateMsg, rawUpdate map[string]a
 const (
 	chunkEmitInterval = 250 * time.Millisecond
 	chunkEmitBytes    = 512
+	// maxOpenChunkRuns bounds concurrent streams: harnesses that multiplex
+	// many interleaved delta streams must not grow the map without bound. It
+	// is a backstop — the segment window below is the normal segmentation.
+	maxOpenChunkRuns = 8
 )
 
-// chunkRun is one contiguous run of same-kind message/thought chunks.
+// chunkRunSegmentAge bounds how long one activity row may keep being
+// rewritten. A run open longer than this is flushed (emitted with status
+// completed) before the next delta of any stream, and the next delta of its
+// stream opens run n+1 — a new row appended at the current sequence position.
+// Without it, a long-lived multiplexed stream rewrites one historical row
+// while later activities are recorded between its revisions, and the activity
+// log stops reading as a linear audit. Tuned generously against normal
+// single-message streaming (a paragraph or two).
+var chunkRunSegmentAge = 40 * time.Second
+
+// chunkRun is one contiguous run of same-kind message/thought chunks sharing a
+// messageId.
 type chunkRun struct {
 	actionID     string
 	activityType ActivityType
@@ -605,6 +620,16 @@ type chunkRun struct {
 	text         string
 	lastEmit     time.Time
 	emittedBytes int
+	// openedAt anchors the segment window (revise-horizon bound); updatedAt
+	// feeds the LRU eviction cap. Both use h.chunkClock().
+	openedAt  time.Time
+	updatedAt time.Time
+}
+
+// chunkRunKey indexes open runs by (streamKind, messageId); kind and id are
+// separate id spaces, and the NUL separator cannot occur in either.
+func chunkRunKey(streamKind, messageID string) string {
+	return streamKind + "\x00" + messageID
 }
 
 func (h *Handler) appendChunkRun(
@@ -619,28 +644,49 @@ func (h *Handler) appendChunkRun(
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	run := h.openChunkRun
-	if run != nil && (run.streamKind != streamKind || run.messageID != messageID) {
-		h.closeChunkRunLocked(fmt.Sprintf("%s chunk (messageId=%q) starts a new run", streamKind, messageID))
-		run = nil
-	}
+	now := h.chunkClock()
+	// Every arriving chunk is a chance to flush expired windows, including
+	// this stream's own run: appending to a stale run would extend the rewrite
+	// horizon of a row whose neighbors already moved past it.
+	h.sweepChunkRunWindowsLocked(now)
+
+	run := h.openChunkRuns[chunkRunKey(streamKind, messageID)]
 	if run == nil {
-		run = h.openChunkRunLocked(streamKind, activityType, role, messageID)
+		if len(h.openChunkRuns) >= maxOpenChunkRuns {
+			h.evictStaleChunkRunLocked("max open chunk runs reached")
+		}
+		run = h.openChunkRunLocked(streamKind, activityType, role, messageID, now)
 	}
 	run.activityType = activityType
 	run.role = role
 	run.meta = meta
 	run.rawUpdate = rawUpdate
 	run.text += text
+	run.updatedAt = now
 
 	if time.Since(run.lastEmit) >= chunkEmitInterval || len(run.text)-run.emittedBytes >= chunkEmitBytes {
 		h.emitChunkRunLocked(run, ActivityInProgress)
 	}
 }
 
+// sweepChunkRunWindowsLocked flushes every run whose segment window elapsed.
+// A stream keeps streaming under a fresh continuation key afterwards
+// (<messageId>#<n>, or a fresh inferred-<n> for id-less streams), so
+// each row represents a bounded slice of its stream; slices are contiguous and
+// read continuously in sequence.
+func (h *Handler) sweepChunkRunWindowsLocked(now time.Time) {
+	for _, run := range h.openChunkRuns {
+		if now.Sub(run.openedAt) >= chunkRunSegmentAge {
+			h.closeChunkRunLocked(run, "segment window elapsed")
+		}
+	}
+}
+
 // Run 1 of a messageId uses it as its key; run n >= 2 uses <messageId>#<n>;
-// a missing messageId mints inferred-<n>.
-func (h *Handler) openChunkRunLocked(streamKind string, activityType ActivityType, role string, messageID string) *chunkRun {
+// a missing messageId mints inferred-<n>. The counter only advances when a
+// run for that messageId is opened fresh, so interleaved streams sharing the
+// wire keep appending to their existing runs instead of renumbering.
+func (h *Handler) openChunkRunLocked(streamKind string, activityType ActivityType, role string, messageID string, now time.Time) *chunkRun {
 	var actionID string
 	if messageID != "" {
 		h.chunkRunCounts[messageID]++
@@ -650,10 +696,7 @@ func (h *Handler) openChunkRunLocked(streamKind string, activityType ActivityTyp
 		}
 		h.debugf("[ACP][MSGID] %s: opened run messageId=%q actionId=%q", streamKind, messageID, actionID)
 	} else {
-		if streamKind != h.inferredStreamType {
-			h.inferredSeq++
-			h.inferredStreamType = streamKind
-		}
+		h.inferredSeq++
 		actionID = fmt.Sprintf("inferred-%d", h.inferredSeq)
 		h.debugf("[ACP][MSGID] %s: no messageId, opened run with inferred actionId=%q", streamKind, actionID)
 	}
@@ -663,29 +706,53 @@ func (h *Handler) openChunkRunLocked(streamKind string, activityType ActivityTyp
 		streamKind:   streamKind,
 		role:         role,
 		messageID:    messageID,
+		openedAt:     now,
+		updatedAt:    now,
 	}
-	h.openChunkRun = run
+	h.openChunkRuns[chunkRunKey(streamKind, messageID)] = run
 	return run
 }
 
-func (h *Handler) closeChunkRunLocked(reason string) {
-	run := h.openChunkRun
-	if run == nil {
-		return
-	}
-	h.openChunkRun = nil
-	h.inferredStreamType = ""
+func (h *Handler) closeChunkRunLocked(run *chunkRun, reason string) {
+	delete(h.openChunkRuns, chunkRunKey(run.streamKind, run.messageID))
 	h.debugf("[ACP][MSGID] closing run actionId=%q messageId=%q kind=%s: %s",
 		run.actionID, run.messageID, run.streamKind, reason)
-	if run.text == "" {
-		return
-	}
 	h.emitChunkRunLocked(run, ActivityCompleted)
+}
+
+// closeAllChunkRunsLocked closes every open chunk run when a real boundary
+// arrives: a non-chunk sessionUpdate or the prompt turn end. The segment
+// window (sweepChunkRunWindowsLocked) and the eviction cap close individual
+// runs instead.
+func (h *Handler) closeAllChunkRunsLocked(reason string) {
+	for _, run := range h.openChunkRuns {
+		h.closeChunkRunLocked(run, reason)
+	}
+}
+
+// evictStaleChunkRunLocked flushes the least-recently-updated open run so the
+// open-run map never exceeds the cap; the segment-window sweep is the normal
+// segmentation, this only guards pathological multiplexing.
+func (h *Handler) evictStaleChunkRunLocked(reason string) {
+	var oldest *chunkRun
+	for _, run := range h.openChunkRuns {
+		if oldest == nil || run.updatedAt.Before(oldest.updatedAt) {
+			oldest = run
+		}
+	}
+	if oldest != nil {
+		h.closeChunkRunLocked(oldest, reason)
+	}
 }
 
 func (h *Handler) emitChunkRunLocked(run *chunkRun, status ActivityStatus) {
 	run.lastEmit = time.Now()
 	run.emittedBytes = len(run.text)
+	// Whitespace-only accumulations never become activity rows: they render as
+	// empty records in the UI and carry no relayable text.
+	if strings.TrimSpace(run.text) == "" {
+		return
+	}
 	h.sink.SendActivity(Activity{
 		ActivityType: run.activityType,
 		Description:  run.text,
@@ -698,12 +765,15 @@ func (h *Handler) emitChunkRunLocked(run *chunkRun, status ActivityStatus) {
 	})
 }
 
-// resetChunkStream closes the open chunk run at a non-chunk boundary (tool
-// call, plan, mode change, unknown update); metadata-only updates don't reset.
+// resetChunkStream closes all open chunk runs at a non-chunk boundary (tool
+// call, plan, mode change, unknown update). Chunk streams of a different kind
+// or messageId no longer close each other: harnesses multiplex interleaved
+// delta streams on one wire, and closing on every switch minted a fragment
+// row per delta. Metadata-only updates don't reset.
 func (h *Handler) resetChunkStream(reason string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.closeChunkRunLocked(reason)
+	h.closeAllChunkRunsLocked(reason)
 }
 
 // chunkMeta merges the chunk-level _meta bag with the content-block _meta bag
@@ -748,7 +818,6 @@ func (h *Handler) nextPlanActionID() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.inferredSeq++
-	h.inferredStreamType = "plan"
 	return fmt.Sprintf("plan-%d", h.inferredSeq)
 }
 

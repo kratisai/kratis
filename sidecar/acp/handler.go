@@ -199,15 +199,22 @@ type Handler struct {
 	// available commands, config options); captured, never displayed.
 	sessionMetadata map[string][]map[string]any
 
-	// inferredStreamType: update type of the current sidecar-generated key
-	// ("" = none active). inferredSeq: single monotonic counter for all such
-	// keys (inferred-<n>, plan-<n>), never reset so keys stay unique. Both
-	// guarded by mu.
-	inferredStreamType string
-	inferredSeq        int
-	toolCallSeq        uint64
-	openChunkRun       *chunkRun
-	chunkRunCounts     map[string]int
+	// inferredSeq: single monotonic counter for sidecar-generated keys
+	// (inferred-<n>, plan-<n>), never reset so keys stay unique.
+	// chunkRunCounts tracks how many separate runs each messageId has produced.
+	// openChunkRuns indexes the chunk runs that may still receive chunks, keyed
+	// by (streamKind, messageId): Kilo multiplexes interleaved thought and
+	// message deltas with distinct messageIds over one wire, so a
+	// single-open-run model would mint one fragment row per delta. Guarded by
+	// mu.
+	inferredSeq    int
+	toolCallSeq    uint64
+	chunkRunCounts map[string]int
+	openChunkRuns  map[string]*chunkRun
+
+	// chunkClock drives chunk-run windowing (segment age, LRU eviction);
+	// injected by tests, time.Now in production. Read-only after construction.
+	chunkClock func() time.Time
 }
 
 func NewHandler(sink EventSink, terminals *TerminalManager, workspace string) *Handler {
@@ -223,6 +230,8 @@ func NewHandler(sink EventSink, terminals *TerminalManager, workspace string) *H
 		terminalOutputs:         make(map[string]*TerminalOutputState),
 		sessionMetadata:         make(map[string][]map[string]any),
 		chunkRunCounts:          make(map[string]int),
+		openChunkRuns:           make(map[string]*chunkRun),
+		chunkClock:              time.Now,
 	}
 }
 
@@ -259,7 +268,7 @@ func (h *Handler) warnf(format string, args ...interface{}) {
 func (h *Handler) CloseChunkRun(reason string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.closeChunkRunLocked(reason)
+	h.closeAllChunkRunsLocked(reason)
 }
 
 // SetSuppressSessionUpdates toggles dropping of session/update notifications.

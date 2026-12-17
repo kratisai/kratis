@@ -3,7 +3,9 @@ package acp
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -830,6 +832,268 @@ func TestChunkRun_CumulativeTextAndSingleCompleted(t *testing.T) {
 	if last := sink.activities[len(sink.activities)-1]; last.status != "completed" ||
 		last.description != "head"+strings.Repeat("x", 600)+strings.Repeat("y", 600) {
 		t.Errorf("expected the boundary emission to carry the full run text as completed, got status=%q len=%d", last.status, len(last.description))
+	}
+}
+
+// Regression for the Kilo interleaved-delta incident: the harness multiplexes
+// thought deltas under two rotating messageIds plus an agent-message stream on
+// one wire. Every alternation used to close and renumber a run, persisting one
+// fragment row per delta (thousands of split/empty activity rows). Runs keyed
+// by (stream kind, messageId) must each accumulate the full text, carry no
+// run suffix within the turn, and close exactly once at the boundary.
+func TestChunkRun_InterleavedMessageIdsKeepOneRunEach(t *testing.T) {
+	sink := &mockEventSink{}
+	h := NewHandler(sink, nil, "")
+
+	const idA = "msg_aaaa"
+	const idB = "msg_bbbb"
+	const idC = "msg_cccc"
+	update := func(kind, messageID, text string) map[string]interface{} {
+		return map[string]interface{}{
+			"update": map[string]interface{}{
+				"sessionUpdate": kind,
+				"messageId":     messageID,
+				"content":       map[string]interface{}{"type": "text", "text": text},
+			},
+		}
+	}
+
+	for round := 0; round < 5; round++ {
+		h.handleSessionUpdate(update("agent_thought_chunk", idA, "alpha-"+strconv.Itoa(round)+" "))
+		h.handleSessionUpdate(update("agent_thought_chunk", idB, "beta-"+strconv.Itoa(round)+" "))
+		h.handleSessionUpdate(update("agent_message_chunk", idC, "gamma-"+strconv.Itoa(round)+" "))
+	}
+	h.CloseChunkRun("prompt turn ended")
+
+	runs := map[string][]capturedActivity{}
+	for _, a := range sink.activities {
+		runs[a.actionID] = append(runs[a.actionID], a)
+	}
+	if want := map[string]string{
+		idA: "alpha-0 alpha-1 alpha-2 alpha-3 alpha-4 ",
+		idB: "beta-0 beta-1 beta-2 beta-3 beta-4 ",
+		idC: "gamma-0 gamma-1 gamma-2 gamma-3 gamma-4 ",
+	}; len(runs) != len(want) {
+		t.Fatalf("expected runs %v, got keys %v", want, runs)
+	} else {
+		for id, wantText := range want {
+			ems := runs[id]
+			if len(ems) == 0 {
+				t.Fatalf("expected emissions for run %q", id)
+			}
+			completed := 0
+			for _, em := range ems {
+				if em.status == "completed" {
+					completed++
+					if em.description != wantText {
+						t.Errorf("run %q: expected cumulative text %q, got %q", id, wantText, em.description)
+					}
+					continue
+				}
+				// In-progress emissions must be prefixes of the final text: the
+				// delta-cadence alternation must never mint new runs or
+				// re-segment text.
+				if !strings.HasPrefix(wantText, em.description) {
+					t.Errorf("run %q: emission %q is not a prefix of the cumulative run text", id, em.description)
+				}
+			}
+			if completed != 1 {
+				t.Fatalf("run %q: expected exactly one completed emission, got %d: %+v", id, completed, ems)
+			}
+		}
+	}
+	var sawThinking, sawMessage bool
+	for _, a := range sink.activities {
+		switch a.activityType {
+		case ActivityTypeThinking:
+			sawThinking = true
+		case ActivityTypeMessage:
+			sawMessage = true
+			if a.detail.Role != "agent" {
+				t.Errorf("expected agent role on message run, got %q", a.detail.Role)
+			}
+		}
+	}
+	if !sawThinking || !sawMessage {
+		t.Errorf("expected both stream kinds to be relayed, got %+v", sink.activities)
+	}
+}
+
+// Whitespace-only chunk runs never become activity rows: they rendered as
+// empty records in the UI.
+func TestChunkRun_WhitespaceOnlyRunIsNeverEmitted(t *testing.T) {
+	sink := &mockEventSink{}
+	h := NewHandler(sink, nil, "")
+
+	h.handleSessionUpdate(sessionUpdateParams("agent_message_chunk", "m-ws", "\n\n  "))
+	h.handleSessionUpdate(sessionUpdateParams("agent_message_chunk", "m-ws", "\t"))
+	h.CloseChunkRun("prompt turn ended")
+
+	if len(sink.activities) != 0 {
+		t.Fatalf("expected no activity for a whitespace-only run, got %+v", sink.activities)
+	}
+}
+
+// manualClock drives chunk-run windowing deterministically.
+type manualClock struct {
+	now time.Time
+}
+
+func (c *manualClock) Now() time.Time { return c.now }
+
+func (c *manualClock) advance(d time.Duration) {
+	c.now = c.now.Add(d)
+}
+
+// A stream living longer than one segment window is flushed, and its next
+// delta opens <messageId>#2 with only the post-window deltas: a long-lived
+// multiplexed stream must not keep rewriting one historical row while later
+// activities are recorded between its revisions.
+func TestChunkRun_LongLivedStreamSegmentsByAge(t *testing.T) {
+	sink := &mockEventSink{}
+	h := NewHandler(sink, nil, "")
+	clock := &manualClock{now: time.Unix(1700000000, 0)}
+	h.chunkClock = clock.Now
+	origAge := chunkRunSegmentAge
+	chunkRunSegmentAge = 5 * time.Second
+	defer func() { chunkRunSegmentAge = origAge }()
+
+	thought := func(text string) map[string]interface{} {
+		return sessionUpdateParams("agent_thought_chunk", "A", text)
+	}
+	message := func(text string) map[string]interface{} {
+		return sessionUpdateParams("agent_message_chunk", "B", text)
+	}
+
+	h.handleSessionUpdate(thought("alpha one "))
+	clock.advance(3 * time.Second)
+	h.handleSessionUpdate(thought("still open"))
+	// Past the segment window: the interleaved message chunk flushes run A
+	// and the next A delta must open A#2.
+	clock.advance(3 * time.Second)
+	h.handleSessionUpdate(message("beta"))
+	clock.advance(1 * time.Second)
+	h.handleSessionUpdate(thought("alpha two"))
+	h.CloseChunkRun("prompt turn ended")
+
+	runs := map[string][]capturedActivity{}
+	for _, a := range sink.activities {
+		if a.activityType == ActivityTypeThinking {
+			runs[a.actionID] = append(runs[a.actionID], a)
+		}
+	}
+	if _, ok := runs["A"]; !ok {
+		t.Fatalf("expected run A, got %v", runs)
+	}
+	if _, ok := runs["A#2"]; !ok {
+		t.Fatalf("expected segmented run A#2 after the window elapsed, got %v", runs)
+	}
+	if len(runs) != 2 {
+		t.Fatalf("expected exactly two segment runs for A, got keys %v", runs)
+	}
+	if last := runs["A"][len(runs["A"])-1]; last.status != "completed" || last.description != "alpha one still open" {
+		t.Errorf("expected run A to close with its window text, got %+v", last)
+	}
+	for _, em := range runs["A"] {
+		if strings.Contains(em.description, "alpha two") {
+			t.Errorf("post-window deltas must not leak into the flushed run: %q", em.description)
+		}
+	}
+	if last := runs["A#2"][len(runs["A#2"])-1]; last.status != "completed" || last.description != "alpha two" {
+		t.Errorf("expected run A#2 to hold only post-window deltas, got %+v", last)
+	}
+}
+
+// A stalled stream is flushed by the segment sweep when unrelated streams
+// keep the wire busy — after the stalled run outlives its window, not at the
+// first stream switch — and the busy stream keeps exactly one run throughout.
+func TestChunkRun_StalledStreamFlushedBySweep(t *testing.T) {
+	sink := &mockEventSink{}
+	h := NewHandler(sink, nil, "")
+	clock := &manualClock{now: time.Unix(1700000000, 0)}
+	h.chunkClock = clock.Now
+	origAge := chunkRunSegmentAge
+	chunkRunSegmentAge = 5 * time.Second
+	defer func() { chunkRunSegmentAge = origAge }()
+
+	stalled := func(text string) map[string]interface{} {
+		return sessionUpdateParams("agent_thought_chunk", "stall", text)
+	}
+	busy := func(text string) map[string]interface{} {
+		return sessionUpdateParams("agent_message_chunk", "busy", text)
+	}
+	stallFlushes := func() int {
+		n := 0
+		for _, a := range sink.activities {
+			if a.actionID == "stall" && a.status == "completed" {
+				n++
+			}
+		}
+		return n
+	}
+
+	h.handleSessionUpdate(stalled("dangling"))
+	// Within the segment window a stream switch must never flush the stalled
+	// run: only the sweep may, once the window has elapsed.
+	for i := 0; i < 2; i++ {
+		clock.advance(2 * time.Second)
+		h.handleSessionUpdate(busy("tick" + strconv.Itoa(i) + " "))
+		if got := stallFlushes(); got != 0 {
+			t.Fatalf("stalled run flushed before its window elapsed (switch-driven?): %d completed emissions: %+v", got, sink.activities)
+		}
+	}
+	clock.advance(2 * time.Second)
+	h.handleSessionUpdate(busy("tick2 "))
+	if got := stallFlushes(); got != 1 {
+		t.Fatalf("expected the sweep to flush the stalled run once its window elapsed, got %d: %+v", got, sink.activities)
+	}
+
+	busyRuns := map[string]bool{}
+	for _, a := range sink.activities {
+		if a.activityType == ActivityTypeMessage && strings.HasPrefix(a.description, "tick") {
+			busyRuns[a.actionID] = true
+		}
+	}
+	if len(busyRuns) != 1 {
+		t.Fatalf("expected the busy stream to keep exactly one run across the sweeps, got %d: %+v", len(busyRuns), sink.activities)
+	}
+}
+
+// The open-run cap flushes the least-recently-updated run instead of growing
+// the map without bound on pathological multiplexing.
+func TestChunkRun_OpenRunCapEvictsOldest(t *testing.T) {
+	sink := &mockEventSink{}
+	h := NewHandler(sink, nil, "")
+
+	const total = maxOpenChunkRuns + 1
+	for i := 0; i < total; i++ {
+		h.handleSessionUpdate(sessionUpdateParams("agent_message_chunk", fmt.Sprintf("m-%d", i), "chunk "))
+	}
+
+	evicted := 0
+	open := 0
+	h.mu.Lock()
+	open = len(h.openChunkRuns)
+	h.mu.Unlock()
+	if open > maxOpenChunkRuns {
+		t.Fatalf("expected at most %d open runs, got %d", maxOpenChunkRuns, open)
+	}
+	for _, a := range sink.activities {
+		if a.actionID == "m-0" && a.status == "completed" {
+			evicted++
+		}
+	}
+	if evicted != 1 {
+		t.Fatalf("expected the oldest run to be flushed exactly once at eviction, got %d completed emissions: %+v", evicted, sink.activities)
+	}
+
+	// The eviction must not renumber a still-open run: feeding m-1 again
+	// appends instead of opening m-1#2.
+	h.handleSessionUpdate(sessionUpdateParams("agent_message_chunk", "m-1", "more"))
+	for _, a := range sink.activities {
+		if strings.HasPrefix(a.actionID, "m-1#") {
+			t.Fatalf("unexpected renumbered run for an open run: %+v", sink.activities)
+		}
 	}
 }
 
