@@ -373,8 +373,9 @@ func TestPrCLI_ConsultUsesExistingHitlQuestionFlow(t *testing.T) {
 	if params.Kind != HitlQuestion {
 		t.Errorf("kind = %q, want question", params.Kind)
 	}
-	if !strings.Contains(params.Message, "Reviewer requested a null check") {
-		t.Errorf("message = %q", params.Message)
+	wantMessage := "Reviewer requested a null check\n\nThe claim is valid for src/App.java"
+	if params.Message != wantMessage {
+		t.Errorf("message = %q, want %q", params.Message, wantMessage)
 	}
 	if len(params.Questions) != 1 {
 		t.Fatalf("expected 1 translated question, got %d", len(params.Questions))
@@ -391,6 +392,28 @@ func TestPrCLI_ConsultUsesExistingHitlQuestionFlow(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), `"decision":"opt-1"`) {
 		t.Errorf("stdout = %q", stdout.String())
+	}
+}
+
+func TestConsultMessage(t *testing.T) {
+	tests := []struct {
+		name       string
+		summary    string
+		assessment string
+		want       string
+	}{
+		{name: "both", summary: "Summary", assessment: "Assessment", want: "Summary\n\nAssessment"},
+		{name: "summary only", summary: "Summary", assessment: "  ", want: "Summary"},
+		{name: "assessment only", summary: "", assessment: "Assessment", want: "Assessment"},
+		{name: "trimmed", summary: " Summary ", assessment: " Assessment ", want: "Summary\n\nAssessment"},
+		{name: "neither", summary: " ", assessment: "", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := consultMessage(tt.summary, tt.assessment); got != tt.want {
+				t.Errorf("consultMessage = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -490,6 +513,58 @@ func TestPrCLI_ConsultRequiresFormAndBriefing(t *testing.T) {
 	}, &stdout, &stderr)
 	if code == 0 {
 		t.Fatal("expected non-zero exit without a form file")
+	}
+	if len(frames.snapshot()) != 0 {
+		t.Errorf("unexpected control-plane frames: %+v", frames.snapshot())
+	}
+}
+
+func TestPrCLI_ConsultAcceptsSingleBriefingField(t *testing.T) {
+	tests := []struct {
+		name string
+		flag string
+		text string
+	}{
+		{name: "summary only", flag: "--summary", text: "Only the summary"},
+		{name: "assessment only", flag: "--assessment", text: "Only the assessment"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, frames := startPrTestServer(t, "answered")
+			c := startPrClient(t, srv)
+			formPath := writePrForm(t)
+
+			var stdout, stderr bytes.Buffer
+			code := RunPrCLI([]string{
+				"consult", "--socket", c.cliSocket, tt.flag, tt.text, "--form-file", formPath, "--json",
+			}, &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+			}
+			snap := frames.snapshot()
+			if len(snap) != 1 || snap[0].Method != "env.hitl_activity" {
+				t.Fatalf("expected one env.hitl_activity frame, got %+v", snap)
+			}
+			var params HitlActivityParams
+			if err := json.Unmarshal(snap[0].Params, &params); err != nil {
+				t.Fatalf("decode hitl params: %v", err)
+			}
+			if params.Message != tt.text {
+				t.Errorf("message = %q, want %q", params.Message, tt.text)
+			}
+		})
+	}
+}
+
+func TestPrCLI_ConsultRequiresBriefing(t *testing.T) {
+	srv, frames := startPrTestServer(t, "answered")
+	c := startPrClient(t, srv)
+	formPath := writePrForm(t)
+
+	var stdout, stderr bytes.Buffer
+	code := RunPrCLI([]string{"consult", "--socket", c.cliSocket, "--form-file", formPath}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("expected non-zero exit without summary or assessment")
 	}
 	if len(frames.snapshot()) != 0 {
 		t.Errorf("unexpected control-plane frames: %+v", frames.snapshot())

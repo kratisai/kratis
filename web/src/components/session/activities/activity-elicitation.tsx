@@ -10,6 +10,7 @@ import type {
 } from '@/types/execution-activity-types'
 
 import { HitlFeedbackField } from '@/components/session/activities/hitl-feedback-field'
+import { AutoExpandingTextarea } from '@/components/ui/auto-expanding-textarea'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -23,13 +24,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Textarea } from '@/components/ui/textarea'
 import { queryClient } from '@/lib/query-client'
+import { cn } from '@/lib/utils'
 import { useActivityStore } from '@/store/activity-store'
 
 interface ActivityElicitationProps {
   activity: ElicitationActivity
   executionId: string
+}
+
+interface ConsultationMessage {
+  assessment?: string
+  headline: string
 }
 
 interface QuestionAnswerState {
@@ -116,6 +122,7 @@ export function ActivityElicitation({ activity, executionId }: ActivityElicitati
       })
 
   const totalLabel = totalItems > 1 ? `Question ${step + 1} of ${totalItems}` : null
+  const consultation = parseConsultationMessage(activity.message)
 
   const submit = async (response: 'answered' | 'cancelled' | 'declined') => {
     setIsSubmitting(true)
@@ -140,18 +147,27 @@ export function ActivityElicitation({ activity, executionId }: ActivityElicitati
   }
 
   return (
-    <Card className="min-w-0 border-blue-500/50 bg-blue-50 dark:bg-blue-950/20">
-      <CardHeader className="pb-2">
-        <CardTitle className="text-sm font-medium text-blue-800 dark:text-blue-200">
+    <Card className="min-w-0 gap-0 rounded-lg border-blue-500/40 bg-blue-50/60 p-3 shadow-none sm:p-3.5 dark:bg-blue-950/20">
+      <CardHeader className="p-0">
+        <CardTitle className="text-xs font-semibold tracking-wide text-blue-800 uppercase dark:text-blue-200">
           Agent Question
         </CardTitle>
       </CardHeader>
-      <CardContent className="min-w-0 space-y-3">
+      <CardContent className="min-w-0 space-y-2 p-0 pt-1.5">
         <div className="flex min-w-0 items-start gap-2 text-sm">
           <HelpCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <p className="min-w-0 flex-1 font-medium break-words whitespace-pre-wrap">
-            {activity.message}
-          </p>
+          <div className="min-w-0 flex-1 space-y-0.5">
+            {consultation.headline && (
+              <p className="min-w-0 font-medium break-words whitespace-pre-wrap">
+                {consultation.headline}
+              </p>
+            )}
+            {consultation.assessment && (
+              <p className="text-muted-foreground text-xs break-words whitespace-pre-wrap">
+                {consultation.assessment}
+              </p>
+            )}
+          </div>
         </div>
 
         {totalLabel && (
@@ -257,6 +273,9 @@ function formatReplyTargetLabel(reply?: HitlReplyTarget): string {
   return `${pr} reply`
 }
 
+const feedbackPrefix = /^PR feedback:\s*/i
+const agentAssessmentMarker = /(?:^|\n\s*\n)\s*Agent assessment:\s*/i
+
 /** Every structured question carries a custom free-text option, so the standalone
  * 'Message to agent' field duplicates it and stays hidden unless a question lacks one. */
 function hasCustomEscapeHatch(questions: HitlQuestion[]): boolean {
@@ -282,6 +301,11 @@ function initialAnswersFor(questions: HitlQuestion[]): Record<string, QuestionAn
   return initial
 }
 
+function isBoilerplateOptionDescription(description: string | undefined): boolean {
+  if (!description) return false
+  return description.trim().toLowerCase().startsWith('posts the drafted reply')
+}
+
 function isValidNumericInput(raw: string, propType: string): boolean {
   const num = Number(raw)
   if (!Number.isFinite(num)) return false
@@ -298,6 +322,30 @@ function numericInputError(raw: string, propType: string | undefined): null | st
 
 function optionLabel(option: SchemaOption): string {
   return option.title ?? option.const ?? ''
+}
+
+function parseConsultationMessage(message: string): ConsultationMessage {
+  let text = message.trim()
+  if (!text) return { headline: '' }
+  const hadFeedbackPrefix = feedbackPrefix.test(text)
+  if (hadFeedbackPrefix) text = text.replace(feedbackPrefix, '')
+
+  if (hadFeedbackPrefix || agentAssessmentMarker.test(text)) {
+    const marker = agentAssessmentMarker.exec(text)
+    if (marker) {
+      const headline = text.slice(0, marker.index).trim()
+      const assessment = text.slice(marker.index + marker[0].length).trim()
+      return { assessment: assessment || undefined, headline }
+    }
+    return { headline: text }
+  }
+
+  const paragraphBreak = text.indexOf('\n\n')
+  if (paragraphBreak === -1) return { headline: text }
+  return {
+    assessment: text.slice(paragraphBreak + 2).trim() || undefined,
+    headline: text.slice(0, paragraphBreak).trim(),
+  }
 }
 
 function propertyOptions(property: SchemaProperty): SchemaOption[] {
@@ -435,7 +483,7 @@ function StructuredQuestionField({
         {question.description && (
           <p className="text-muted-foreground text-xs break-words">{question.description}</p>
         )}
-        <Input
+        <AutoExpandingTextarea
           aria-invalid={numericError !== null || undefined}
           disabled={disabled}
           id={inputId}
@@ -466,23 +514,24 @@ function StructuredQuestionField({
         )}
       </div>
 
-      <div aria-label={question.title} className="space-y-2" role="radiogroup">
+      <div aria-label={question.title} className="space-y-1.5" role="radiogroup">
         {question.options.map((option) => {
           const checked = answer?.optionId === option.id
           const radioId = `${groupName}-${option.id}`
           return (
             <div
-              className={`rounded-md border px-3 py-2 transition-colors ${
+              className={cn(
+                'rounded-md border px-2 py-1.5 transition-colors',
                 checked
-                  ? 'border-blue-500 bg-white/80 dark:bg-blue-950/40'
-                  : 'border-border/70 dark:bg-background/20 bg-white/40'
-              }`}
+                  ? 'border-blue-500/60 bg-blue-50/70 dark:bg-blue-950/30'
+                  : 'border-border/50 bg-background/40',
+              )}
               key={option.id}
             >
-              <label className="flex cursor-pointer items-start gap-2.5 text-sm" htmlFor={radioId}>
+              <label className="flex cursor-pointer items-start gap-2 text-sm" htmlFor={radioId}>
                 <input
                   checked={checked}
-                  className="mt-1 h-3.5 w-3.5 shrink-0 accent-blue-600"
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-blue-600"
                   disabled={disabled}
                   id={radioId}
                   name={groupName}
@@ -501,7 +550,7 @@ function StructuredQuestionField({
                   }
                   type="radio"
                 />
-                <span className="min-w-0 flex-1 space-y-1">
+                <span className="min-w-0 flex-1 space-y-0.5">
                   <span className="flex flex-wrap items-center gap-1.5 font-medium">
                     <span>{option.label}</span>
                     {option.kind === 'reply' && (
@@ -511,13 +560,13 @@ function StructuredQuestionField({
                       </Badge>
                     )}
                   </span>
-                  {option.description && (
+                  {option.description && !isBoilerplateOptionDescription(option.description) && (
                     <span className="text-muted-foreground block text-xs break-words">
                       {option.description}
                     </span>
                   )}
                   {option.kind === 'reply' && option.reply?.body && !checked && (
-                    <span className="text-muted-foreground bg-muted/60 block rounded px-2 py-1 text-xs break-words whitespace-pre-wrap">
+                    <span className="text-muted-foreground border-border/50 block border-l pl-2 text-xs break-words whitespace-pre-wrap">
                       {option.reply.body}
                     </span>
                   )}
@@ -525,10 +574,11 @@ function StructuredQuestionField({
               </label>
 
               {checked && option.kind === 'custom' && (
-                <div className="mt-2 pl-6">
-                  <Input
+                <div className="border-border/50 mt-1.5 border-t pt-1.5">
+                  <AutoExpandingTextarea
                     aria-invalid={numericError !== null || undefined}
                     aria-label={`${question.title} custom answer`}
+                    className="border-0 bg-transparent px-0 py-1 shadow-none focus-visible:ring-0"
                     disabled={disabled}
                     onChange={(event) => {
                       const text = event.target.value
@@ -548,15 +598,13 @@ function StructuredQuestionField({
               )}
 
               {checked && option.kind === 'reply' && (
-                <div className="mt-2 space-y-1 pl-6">
-                  <Label
-                    className="text-muted-foreground text-xs"
-                    htmlFor={`${radioId}-reply-body`}
-                  >
-                    PR reply text ({formatReplyTargetLabel(option.reply)})
+                <div className="border-border/50 mt-1.5 space-y-1 border-t pt-1.5">
+                  <Label className="sr-only" htmlFor={`${radioId}-reply-body`}>
+                    PR reply text
                   </Label>
-                  <Textarea
-                    className="min-h-16 text-xs"
+                  <AutoExpandingTextarea
+                    aria-label="PR reply text"
+                    className="border-0 bg-transparent px-0 py-1 text-xs shadow-none focus-visible:ring-0 md:text-xs"
                     disabled={disabled}
                     id={`${radioId}-reply-body`}
                     onChange={(event) => {

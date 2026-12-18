@@ -34,7 +34,7 @@ const activity: ElicitationActivity = {
     type: 'object',
   },
   id: 'activity-visual',
-  message: 'PR feedback: The reviewer asked for a null check.',
+  message: 'The reviewer asked for a null check.\n\nThe claim is valid for src/App.tsx.',
   questions: [
     {
       id: 'decision',
@@ -49,8 +49,20 @@ const activity: ElicitationActivity = {
     {
       id: 'evidence',
       options: [
+        {
+          description: 'Posts the drafted reply to the review thread.',
+          id: 'reply',
+          kind: 'reply',
+          label: 'Post reply',
+          reply: {
+            body: 'Validated at controller boundary.',
+            prNumber: 42,
+            threadId: '4943654586',
+          },
+        },
         { id: 'tests', kind: 'decision', label: 'Tests confirm it' },
         { id: 'stale', kind: 'decision', label: 'The feedback is stale' },
+        { id: 'custom', kind: 'custom', label: 'Other (type your own answer)' },
       ],
       required: true,
       title: 'Evidence reviewed',

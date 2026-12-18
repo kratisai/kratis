@@ -135,8 +135,9 @@ func (c *Client) handlePrStatus(execID string, req PrRequest) PrResponse {
 }
 
 func (c *Client) handlePrConsult(execID string, req PrRequest) PrResponse {
-	if strings.TrimSpace(req.Summary) == "" || strings.TrimSpace(req.Assessment) == "" || len(req.Questions) == 0 {
-		return PrResponse{OK: false, Error: "consult requires --summary, --assessment, and --form-file"}
+	message := consultMessage(req.Summary, req.Assessment)
+	if message == "" || len(req.Questions) == 0 {
+		return PrResponse{OK: false, Error: "consult requires --summary or --assessment, and --form-file"}
 	}
 	if len(req.Body) > prBodyMaxKB*1024 {
 		return PrResponse{OK: false, Error: fmt.Sprintf("reply body exceeds %d KiB", prBodyMaxKB)}
@@ -145,7 +146,6 @@ func (c *Client) handlePrConsult(execID string, req PrRequest) PrResponse {
 	if err != nil {
 		return PrResponse{OK: false, Error: err.Error()}
 	}
-	message := "PR feedback: " + req.Summary + "\n\nAgent assessment: " + req.Assessment
 	result, err := c.requestHitlWithTimeout(HitlActivityParams{
 		ActionID:    newHitlID(),
 		Message:     message,
@@ -165,6 +165,19 @@ func (c *Client) handlePrConsult(execID string, req PrRequest) PrResponse {
 		return PrResponse{OK: false, Error: err.Error()}
 	}
 	return PrResponse{OK: true, Data: data}
+}
+
+func consultMessage(summary, assessment string) string {
+	summary = strings.TrimSpace(summary)
+	assessment = strings.TrimSpace(assessment)
+	switch {
+	case summary == "":
+		return assessment
+	case assessment == "":
+		return summary
+	default:
+		return summary + "\n\n" + assessment
+	}
 }
 
 func prRawResult(rpcResp *JsonRpcResponse, err error, label string) PrResponse {
@@ -357,8 +370,8 @@ func runPrConsultCLI(args []string, stdout, stderr io.Writer) int {
 	if err := f.set.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*f.summary) == "" || strings.TrimSpace(*f.assessment) == "" {
-		_, _ = fmt.Fprintln(stderr, "kratis-pr consult: --summary and --assessment are required")
+	if strings.TrimSpace(*f.summary) == "" && strings.TrimSpace(*f.assessment) == "" {
+		_, _ = fmt.Fprintln(stderr, "kratis-pr consult: --summary or --assessment is required")
 		return 2
 	}
 	body, err := resolvePrBody(*f.body, *f.bodyFile)
