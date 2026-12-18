@@ -12,7 +12,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 @SpringIntegrationTest
-@SlowTest(slotGroup = "END_TO_END", maxConcurrency = 4, lane = 3)
+@SlowTest(slotGroup = "END_TO_END", maxConcurrency = 4, lane = 2)
 class QwenExecutionRealTest extends AbstractAgentExecutionRealTest {
 
     @Test

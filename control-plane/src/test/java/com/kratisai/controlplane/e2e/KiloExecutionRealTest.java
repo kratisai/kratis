@@ -15,7 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 @SpringIntegrationTest
-@SlowTest(slotGroup = "END_TO_END", maxConcurrency = 4, lane = 1)
+@SlowTest(slotGroup = "END_TO_END", maxConcurrency = 4, lane = 0)
 class KiloExecutionRealTest extends AbstractAgentExecutionRealTest {
 
     private static final Logger logger = LoggerFactory.getLogger(KiloExecutionRealTest.class);

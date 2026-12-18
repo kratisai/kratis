@@ -138,9 +138,11 @@ jobs:
 
       - name: Run Tests with Coverage (JaCoCo)
         # Skip spotless, checkstyle, and PMD since they are validated in parallel validate job.
-        # GitHub Actions ubuntu-latest has 4 vCPUs / 16 GiB RAM: cap E2E DinD lanes at 2 to prevent CPU/RAM contention.
+        # GitHub Actions ubuntu-latest has 4 vCPUs / 16 GiB RAM: cap E2E lanes at 3 so no more than
+        # 3 sandboxes overlap the 4 fast-slot Spring contexts, while keeping the E2E span balanced
+        # (lane hints are balanced for both 3-lane and 4-lane mappings).
         env:
-          KRATIS_TEST_SLOT_GROUP_END_TO_END_MAX_CONCURRENCY: "2"
+          KRATIS_TEST_SLOT_GROUP_END_TO_END_MAX_CONCURRENCY: "3"
         run: ./mvnw clean test -Dspotless.skip=true -Dcheckstyle.skip=true -Dpmd.skip=true
 
       - name: Publish Test Timing Summary

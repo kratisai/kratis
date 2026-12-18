@@ -561,13 +561,22 @@ public abstract class AbstractAgentExecutionRealTest {
             // Verify content if specified. An agent can create the file first and apply its edit
             // a moment later (e.g. Aider SEARCH/REPLACE), so poll instead of a single read.
             if (expectedFile.expectedContent() != null) {
-                Awaitility.await("file '%s' content in container for harness '%s'"
-                                .formatted(expectedFile.path(), getHarness().getName()))
-                        .atMost(30, TimeUnit.SECONDS)
-                        .pollDelay(Duration.ZERO)
-                        .pollInterval(Duration.ofMillis(500))
-                        .untilAsserted(
-                                () -> verifier.verifyFileContains(expectedFile.path(), expectedFile.expectedContent()));
+                try {
+                    Awaitility.await("file '%s' content in container for harness '%s'"
+                                    .formatted(expectedFile.path(), getHarness().getName()))
+                            .atMost(30, TimeUnit.SECONDS)
+                            .pollDelay(Duration.ZERO)
+                            .pollInterval(Duration.ofMillis(500))
+                            .untilAsserted(() ->
+                                    verifier.verifyFileContains(expectedFile.path(), expectedFile.expectedContent()));
+                } catch (Exception e) {
+                    // Preserve the agent-side conversation for diagnosing why the turn
+                    // completed without producing the expected file content.
+                    if (spawnedEnvId != null) {
+                        extractAndLogContainerLogs("kratis-sandbox-" + spawnedEnvId);
+                    }
+                    throw e;
+                }
             }
 
             // Verify permissions if specified

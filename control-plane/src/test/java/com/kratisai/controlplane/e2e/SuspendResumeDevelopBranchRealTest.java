@@ -5,7 +5,7 @@ import com.kratisai.controlplane.testsupport.SpringIntegrationTest;
 
 /** A non-default target: origin/HEAD is {@code main}, so only the persisted branch yields the right base. */
 @SpringIntegrationTest
-@SlowTest(slotGroup = "END_TO_END", maxConcurrency = 4, lane = 2)
+@SlowTest(slotGroup = "END_TO_END", maxConcurrency = 4, lane = 1)
 class SuspendResumeDevelopBranchRealTest extends AbstractSuspendResumeRealTest {
 
     @Override
