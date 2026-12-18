@@ -385,6 +385,28 @@ class PlanningAgentLoopTest {
     }
 
     @Test
+    void systemPrompt_requiresUiScreenshotsAndVisualVerificationInSpecs() {
+        AtomicReference<String> firstPrompt = new AtomicReference<>();
+        fakeChatModel.addMatcher(PromptMatcher.builder()
+                .response(prompt -> {
+                    firstPrompt.set(prompt.getContents());
+                    return new ChatResponse(List.of(new Generation(new AssistantMessage("done"))));
+                })
+                .maxMatches(1)
+                .build());
+
+        loop(noTools()).run(chatClient, context, sink);
+
+        assertThat(firstPrompt.get())
+                .contains("UI Screenshot and Visual Verification Rules for SPEC Canvases")
+                .contains("sandbox-playwright-e2e")
+                .contains("headless Chromium")
+                .contains("kratis-share attachment")
+                .contains("sandbox-share-with-user")
+                .contains("visual verification checkpoints in the Definition of Done");
+    }
+
+    @Test
     void scratchpadFeedback_refreshesSavedFactsOnLaterTurns() {
         ScratchpadService scratchpad = mock(ScratchpadService.class);
         ToolCallback saveTool = tool();

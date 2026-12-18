@@ -98,6 +98,25 @@ class ActiveTaskPromptTest {
     }
 
     @Test
+    void uiScreenshotGuidance_isIncludedInPromptAndActiveTaskDocument() {
+        String prompt = ActiveTaskPrompt.buildTaskPrompt("# Plan", activeTaskPath());
+        String document = ActiveTaskPrompt.buildActiveTaskDocument("# Plan");
+
+        assertThat(prompt)
+                .contains("For UI work, capture screenshots of what you built")
+                .contains("headless browser automation such as the Playwright skill into .kratis/")
+                .contains("kratis-share attachment command")
+                .contains("do this during execution, not after concluding")
+                .contains("Do not write conclusions about UI work without first sharing visual evidence.")
+                .contains("sandbox-playwright-e2e");
+        assertThat(document)
+                .contains("capture screenshots with Playwright in headless mode into `.kratis/`")
+                .contains("share them with `kratis-share attachment`")
+                .contains(
+                        "- [ ] UI visual verification (if UI changed): screenshots captured and shared via kratis-share attachment — evidence:");
+    }
+
+    @Test
     void withTaskPointer_prefixesCanonicalFileAndGateResume() {
         String wrapped = ActiveTaskPrompt.withTaskPointer("please continue", activeTaskPath());
 

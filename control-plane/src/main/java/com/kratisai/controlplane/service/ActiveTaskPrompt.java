@@ -107,8 +107,11 @@ public final class ActiveTaskPrompt {
                 remaining risk.
                  - Share the evidence the user cannot see from the diff. Use the
                 `sandbox-share-with-user` skill; do not invent flags.
-                   - UI or visual change: share the screenshots you captured during
-                validation as image attachments.
+                   - For UI work, capture screenshots of what you built (using headless browser \
+                automation such as the Playwright skill into .kratis/) and share them using the \
+                kratis-share attachment command — do this during execution, not after concluding. \
+                Do not write conclusions about UI work without first sharing visual evidence. Use \
+                the sandbox-playwright-e2e skill in headless mode.
                    - Running application: share the preview URL with `kratis-share preview`.
                    - Long log or written summary: write a markdown file under `.kratis/` and
                 share it as an attachment.
@@ -174,7 +177,8 @@ public final class ActiveTaskPrompt {
 
                 - Write a short final message: changes, verification, remaining risk.
                 - Share evidence with the `sandbox-share-with-user` skill.
-                - UI or visual change: image attachments from your validation run.
+                - UI or visual change: capture screenshots with Playwright in headless mode into `.kratis/`, \
+                then share them with `kratis-share attachment`.
                 - Running application: `kratis-share preview`.
                 - Long log or written summary: markdown attachment from `.kratis/`.
                 - Claim a share only after `kratis-share` exits 0 and prints a URL.
@@ -191,6 +195,7 @@ public final class ActiveTaskPrompt {
                 ### DoD (from canvas + repo docs)
 
                 - [ ] <check> — evidence:
+                - [ ] UI visual verification (if UI changed): screenshots captured and shared via kratis-share attachment — evidence:
 
                 ### Evidence log
 
