@@ -65,6 +65,37 @@ describe('TransientActivityStatus', () => {
     )
   })
 
+  it('shows the waiting for CI state when Kratis will automate the CI result', () => {
+    render(
+      <TransientActivityStatus activity={null} agentName="Kilo" isWaitingForCi />,
+    )
+
+    expect(screen.getByTestId('transient-activity-status-label')).toHaveTextContent(
+      'Kilo is waiting for CI completion',
+    )
+  })
+
+  it('prefers the waking state over waiting for CI while the sandbox connects', () => {
+    render(
+      <TransientActivityStatus
+        activity={transitionActivity('RESUME')}
+        agentName="Kilo"
+        environmentStatus="PENDING_CONNECT"
+        isWaitingForCi
+      />,
+    )
+
+    expect(screen.getByTestId('transient-activity-status-label')).toHaveTextContent('Kilo is waking')
+  })
+
+  it('falls back to "Agent" while waiting for CI when the harness is unknown', () => {
+    render(<TransientActivityStatus activity={null} isWaitingForCi />)
+
+    expect(screen.getByTestId('transient-activity-status-label')).toHaveTextContent(
+      'Agent is waiting for CI completion',
+    )
+  })
+
   it('renders nothing when no transient activity is active', () => {
     const { container } = render(<TransientActivityStatus activity={null} agentName="OpenCode" />)
 

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SandboxExecutionDto } from '@/lib/execution-api'
 
-import { executionDisplayStatus, haltExecution } from '@/lib/execution-api'
+import { executionDisplayStatus, haltExecution, isExecutionWaitingForCi } from '@/lib/execution-api'
 import { useAuthStore } from '@/store/auth-store'
 
 type HasEnvironmentFields = 'environmentId' extends keyof SandboxExecutionDto
@@ -53,6 +53,79 @@ describe('haltExecution', () => {
     await expect(haltExecution('chat-1', 'exec-1')).rejects.toMatchObject({
       message: 'nope',
     })
+  })
+})
+
+describe('isExecutionWaitingForCi', () => {
+  function execution(overrides: Partial<SandboxExecutionDto>): SandboxExecutionDto {
+    return {
+      chatId: 'chat-1',
+      environmentStatus: 'CONNECTED',
+      id: 'exec-1',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      status: 'IDLE',
+      ...overrides,
+    }
+  }
+
+  const pendingOpenPr = {
+    prChecksState: 'PENDING',
+    prNumber: 7,
+    prStatus: 'OPEN',
+  } as const
+
+  it('returns true only when auto CI sees pending checks on an open PR outside a turn', () => {
+    expect(isExecutionWaitingForCi(execution({ latestPullRequest: pendingOpenPr }), true)).toBe(true)
+  })
+
+  it('returns false when auto CI is off', () => {
+    expect(isExecutionWaitingForCi(execution({ latestPullRequest: pendingOpenPr }), false)).toBe(false)
+  })
+
+  it('returns false when the sandbox is not connected for auto-steering', () => {
+    for (const environmentStatus of [
+      undefined,
+      'PENDING_CONNECT',
+      'SLEEPING',
+      'TERMINATED',
+    ] as const) {
+      expect(
+        isExecutionWaitingForCi(
+          execution({ environmentStatus, latestPullRequest: pendingOpenPr }),
+          true,
+        ),
+      ).toBe(false)
+    }
+  })
+
+  it('returns false without pending checks, without an open PR, or while a turn is running', () => {
+    expect(
+      isExecutionWaitingForCi(
+        execution({ latestPullRequest: { ...pendingOpenPr, prChecksState: 'PASSED' } }),
+        true,
+      ),
+    ).toBe(false)
+    expect(
+      isExecutionWaitingForCi(
+        execution({ latestPullRequest: { ...pendingOpenPr, prStatus: 'MERGED' } }),
+        true,
+      ),
+    ).toBe(false)
+    expect(
+      isExecutionWaitingForCi(
+        execution({ latestPullRequest: { ...pendingOpenPr, prStatus: 'CLOSED' } }),
+        true,
+      ),
+    ).toBe(false)
+    expect(
+      isExecutionWaitingForCi(execution({ latestPullRequest: pendingOpenPr, status: 'RUNNING' }), true),
+    ).toBe(false)
+    expect(
+      isExecutionWaitingForCi(
+        execution({ latestPullRequest: pendingOpenPr, status: 'COMPLETED' }),
+        true,
+      ),
+    ).toBe(false)
   })
 })
 

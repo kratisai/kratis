@@ -22,11 +22,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { useChatCiSteering } from '@/hooks/use-chats'
 import { useResumeEnvironment } from '@/hooks/use-environments'
 import { useChatExecutions, useHaltExecution } from '@/hooks/use-executions'
 import { useIsBelowXl, useIsMobile } from '@/hooks/use-is-mobile'
 import { downloadActivityLog } from '@/lib/activity-log-export'
+import { isExecutionWaitingForCi } from '@/lib/execution-api'
 import { downloadPatchFile } from '@/lib/publish-api'
+import { cn } from '@/lib/utils'
 import { useActivityStore } from '@/store/activity-store'
 import { useDiffReviewStore } from '@/store/diff-review-store'
 import { useExecutionStore } from '@/store/execution-store'
@@ -45,13 +48,14 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
   const search: { tab?: string } = useSearch({ strict: false })
   const activeSubTab: ExecutionSubTab = tab ?? (search.tab === 'changes' ? 'changes' : 'activity')
 
-  const [isAutoHidden, setIsAutoHidden] = useState(false)
+  const [isDrawerAutoHidden, setIsDrawerAutoHidden] = useState(false)
   const [wakeRequested, setWakeRequested] = useState(false)
   const lastScrollTopRef = useRef(0)
   const isMobile = useIsMobile()
   const isBelowXl = useIsBelowXl()
 
   const diffViewMode = useDiffReviewStore((state) => state.diffViewMode)
+  const activeCommentBox = useDiffReviewStore((state) => state.activeCommentBox)
   const { data: executions = [] } = useChatExecutions(chatId)
   const execution = executions.find((e) => e.id === executionId)
   const resumeEnvironment = useResumeEnvironment()
@@ -60,6 +64,8 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
   const environmentStatus = execution?.environmentStatus
   const isEnvironmentSleeping = environmentStatus === 'SLEEPING'
   const isEnvironmentAwake = environmentStatus === undefined || environmentStatus === 'CONNECTED'
+  const autoSteerCiFailures = useChatCiSteering(chatId)
+  const isWaitingForCi = isExecutionWaitingForCi(execution, autoSteerCiFailures)
 
   const terminalOpen = useExecutionStore((state) => state.terminalOpen)
   const setTerminalOpen = useExecutionStore((state) => state.setTerminalOpen)
@@ -92,6 +98,14 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
     setTerminalOpen(!terminalOpen)
   }
 
+  const isDrawerInteractionActive = () => {
+    const activeElement = document.activeElement
+    return (
+      activeElement instanceof HTMLElement &&
+      activeElement.closest('[data-testid="bottom-drawer"]') !== null
+    )
+  }
+
   const effectiveEnvironmentStatus =
     wakeRequested && isEnvironmentSleeping ? ('PENDING_CONNECT' as const) : environmentStatus
 
@@ -119,12 +133,12 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
       const isAtBottom = currentScrollY + window.innerHeight >= scrollable.scrollHeight - 20
       const isAtTop = currentScrollY < 20
 
-      if (isAtTop || isAtBottom) {
-        setIsAutoHidden(false)
+      if (isDrawerInteractionActive() || isAtTop || isAtBottom) {
+        setIsDrawerAutoHidden(false)
       } else if (isScrollingDown) {
-        setIsAutoHidden(true)
+        setIsDrawerAutoHidden(true)
       } else {
-        setIsAutoHidden(false)
+        setIsDrawerAutoHidden(false)
       }
 
       lastScrollTopRef.current = currentScrollY
@@ -142,12 +156,12 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
     const isAtBottom = currentScrollTop + el.clientHeight >= el.scrollHeight - 20
     const isAtTop = currentScrollTop < 20
 
-    if (isAtTop || isAtBottom) {
-      setIsAutoHidden(false)
+    if (isDrawerInteractionActive() || isAtTop || isAtBottom) {
+      setIsDrawerAutoHidden(false)
     } else if (isScrollingDown) {
-      setIsAutoHidden(true)
+      setIsDrawerAutoHidden(true)
     } else {
-      setIsAutoHidden(false)
+      setIsDrawerAutoHidden(false)
     }
 
     lastScrollTopRef.current = currentScrollTop
@@ -167,10 +181,17 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
   const hasActiveExecution = execution?.status === 'RUNNING' || execution?.status === 'IDLE'
   const canHalt = Boolean(execution) && (isEnvironmentSleeping || isEnvironmentAwake)
   const canViewTerminal = hasActiveExecution && (isEnvironmentAwake || isEnvironmentSleeping)
+  const hasTransientStatus =
+    effectiveEnvironmentStatus === 'PENDING_CONNECT' ||
+    isWaitingForCi ||
+    latestTransientActivity?.type === 'sleep' ||
+    latestTransientActivity?.type === 'resume'
+  const showBottomDrawer =
+    hasTransientStatus || (activeCommentBox === null && effectiveEnvironmentStatus !== 'TERMINATED')
 
   return (
     <div
-      className="flex h-full w-full min-w-0 flex-col md:overflow-hidden"
+      className="flex w-full min-w-0 flex-col md:h-full md:min-h-0 md:overflow-hidden"
       data-testid="execution-stage-view"
     >
       <div className="border-border/60 bg-muted/20 hidden min-h-9.5 items-center justify-between gap-2 border-b px-3 py-1.5 backdrop-blur-xs select-none md:flex">
@@ -263,10 +284,7 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
       {/* Main Tab Content */}
       <div className="relative flex min-h-0 flex-1 overflow-visible md:overflow-hidden">
         {activeSubTab === 'activity' ? (
-          <div
-            className="min-w-0 flex-1 [scroll-padding-bottom:5rem] overflow-visible pb-20 md:overflow-auto"
-            onScroll={handleScroll}
-          >
+          <div className="min-w-0 flex-1 overflow-visible md:overflow-auto" onScroll={handleScroll}>
             <div className="mx-auto w-full max-w-4xl min-w-0 px-2 sm:px-4">
               <ExecutionActivityLog executionId={executionId} />
             </div>
@@ -277,7 +295,7 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
             {/* If Unified diff mode on widescreen, show 50% Activity Log on the left */}
             {diffViewMode === 'unified' && !isBelowXl && (
               <div
-                className="border-border/60 hidden min-w-0 flex-1 [scroll-padding-bottom:5rem] flex-col overflow-auto border-r pb-20 xl:flex xl:max-w-[50%]"
+                className="border-border/60 hidden min-w-0 flex-1 flex-col overflow-auto border-r xl:flex xl:max-w-[50%]"
                 onScroll={handleScroll}
               >
                 <div className="w-full px-2 sm:px-4">
@@ -300,36 +318,45 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
             </div>
           </div>
         )}
+      </div>
 
-        {/*
-          Transient agent status: directly below the activity log, above the steering bar. The
-          container is a row-direction flex box, so the bar is positioned out of flow: it spans the
-          log width (max-w-4xl, like the log column) and clears the steering bar's height.
-        */}
+      {/* Docked Bottom Drawer */}
+      {showBottomDrawer && (
         <div
-          className="pointer-events-none fixed inset-x-0 bottom-[max(5rem,calc(env(safe-area-inset-bottom)+4.5rem))] z-20 px-3 md:absolute md:bottom-20"
-          data-testid="transient-activity-status-slot"
+          aria-hidden={isDrawerAutoHidden}
+          className={cn(
+            'bg-background/95 grid shrink-0 backdrop-blur-xs transition-all duration-300 ease-out',
+            isDrawerAutoHidden
+              ? 'grid-rows-[0fr] border-t-0 opacity-0'
+              : 'border-border/60 grid-rows-[1fr] border-t',
+          )}
+          data-testid="bottom-drawer"
         >
-          <div className="mx-auto w-full max-w-4xl">
-            <TransientActivityStatus
-              activity={latestTransientActivity}
-              agentName={agentName}
-              environmentStatus={effectiveEnvironmentStatus}
-            />
+          <div
+            className={cn(
+              'min-h-0 overflow-hidden',
+              isDrawerAutoHidden && 'pointer-events-none invisible',
+            )}
+          >
+            <div className="mx-auto w-full max-w-4xl space-y-2 px-3 py-2">
+              <TransientActivityStatus
+                activity={latestTransientActivity}
+                agentName={agentName}
+                environmentStatus={effectiveEnvironmentStatus}
+                isWaitingForCi={isWaitingForCi}
+              />
+              <SteeringBar
+                chatId={chatId}
+                environmentId={environmentId}
+                environmentStatus={effectiveEnvironmentStatus}
+                executionId={executionId}
+                executionStatus={execution?.status}
+                onWake={handleResume}
+              />
+            </div>
           </div>
         </div>
-
-        {/* Continuous Steering & Publish Bar */}
-        <SteeringBar
-          chatId={chatId}
-          environmentId={environmentId}
-          environmentStatus={effectiveEnvironmentStatus}
-          executionId={executionId}
-          executionStatus={execution?.status}
-          isAutoHidden={isAutoHidden}
-          onWake={handleResume}
-        />
-      </div>
+      )}
     </div>
   )
 }
