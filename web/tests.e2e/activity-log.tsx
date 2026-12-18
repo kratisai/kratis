@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 
 import type {
   Activity,
+  AttachmentActivity,
   CommandExecutionActivity,
   ThinkingActivity,
 } from '@/types/execution-activity-types'
@@ -17,6 +18,38 @@ import '@/index.css'
 
 const EXECUTION_ID = 'exec-e2e-activity-log'
 const USER = { email: 'e2e@kratis.ai', id: 'user-e2e', name: 'E2E User' }
+
+function svgDataUrl(svg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+}
+
+const E2E_IMAGE_ONE = svgDataUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="960" height="600" viewBox="0 0 960 600">
+  <defs>
+    <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="600" fill="url(#g1)"/>
+  <circle cx="170" cy="150" r="92" fill="#f59e0b" opacity="0.9"/>
+  <rect x="320" y="110" width="520" height="360" rx="28" fill="#ffffff" opacity="0.12"/>
+  <text x="480" y="315" text-anchor="middle" font-family="sans-serif" font-size="64" font-weight="700" fill="#ffffff">Sandbox shot 1</text>
+  <text x="480" y="380" text-anchor="middle" font-family="sans-serif" font-size="28" fill="#e2e8f0">960 x 600 - zoom to inspect</text>
+</svg>`)
+
+const E2E_IMAGE_TWO = svgDataUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="960" height="600" viewBox="0 0 960 600">
+  <defs>
+    <linearGradient id="g2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#052e16"/>
+      <stop offset="1" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="600" fill="url(#g2)"/>
+  <rect x="110" y="120" width="180" height="360" rx="24" fill="#fde68a" opacity="0.85"/>
+  <circle cx="720" cy="180" r="110" fill="#ffffff" opacity="0.15"/>
+  <text x="480" y="315" text-anchor="middle" font-family="sans-serif" font-size="64" font-weight="700" fill="#ffffff">Sandbox shot 2</text>
+  <text x="480" y="380" text-anchor="middle" font-family="sans-serif" font-size="28" fill="#d1fae5">Second image in the group</text>
+</svg>`)
 
 type SentMessage = { id?: number; method?: string; params?: unknown }
 
@@ -143,6 +176,20 @@ async function flushReact() {
   })
 }
 
+function imageActivity(id: string, title: string, viewUrl: string): AttachmentActivity {
+  return {
+    actionId: `attachment:${id}`,
+    attachment: { contentType: 'image/svg+xml', id, kind: 'image', title, viewUrl },
+    collapsed: false,
+    description: `Published ${title}`,
+    executionId: EXECUTION_ID,
+    id,
+    startedAt: new Date(Date.UTC(2026, 9, 20, 17, 32, 12)).toISOString(),
+    state: 'completed',
+    type: 'attachment',
+  }
+}
+
 function latestMockWebSocket(): MockWebSocket {
   const ws = MockWebSocket.instances.at(-1)
   if (!ws) {
@@ -156,6 +203,17 @@ function seedActivities(count: number): Activity[] {
   activities.push(commandActivity(count, 'SECRET_OUTPUT'))
   useActivityStore.setState({ activitiesByExecution: { [EXECUTION_ID]: activities } })
   return activities
+}
+
+function seedImages() {
+  useActivityStore.setState({
+    activitiesByExecution: {
+      [EXECUTION_ID]: [
+        imageActivity('e2e-shot-1', 'E2E screenshot 1', E2E_IMAGE_ONE),
+        imageActivity('e2e-shot-2', 'E2E screenshot 2', E2E_IMAGE_TWO),
+      ],
+    },
+  })
 }
 
 async function simulateInPlaceTokenRefresh() {
@@ -206,6 +264,7 @@ declare global {
       appendHitlPrompt: () => Promise<void>;
       flush: () => Promise<void>;
       seed: (count: number) => Promise<void>;
+      seedImages: () => Promise<void>;
       simulateInPlaceTokenRefresh: () => Promise<{ activities: number; methods: string[] }>;
     };
   }
@@ -223,6 +282,10 @@ window.__activityLogE2E = {
   flush: flushReact,
   seed: async (count) => {
     seedActivities(count)
+    await flushReact()
+  },
+  seedImages: async () => {
+    seedImages()
     await flushReact()
   },
   simulateInPlaceTokenRefresh,

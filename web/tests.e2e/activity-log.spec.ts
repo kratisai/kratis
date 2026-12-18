@@ -4,6 +4,7 @@ interface ActivityLogE2E {
   appendActivities: (count: number, prefix: string) => Promise<void>
   appendHitlPrompt: () => Promise<void>
   seed: (count: number) => Promise<void>
+  seedImages: () => Promise<void>
   simulateInPlaceTokenRefresh: () => Promise<{ activities: number; methods: string[] }>
 }
 
@@ -54,6 +55,14 @@ async function seed(page: Page, count: number) {
   await page.evaluate(async (seedCount) => {
     await (window as unknown as { __activityLogE2E: ActivityLogE2E }).__activityLogE2E.seed(seedCount)
   }, count)
+}
+
+async function seedImages(page: Page) {
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __activityLogE2E: ActivityLogE2E }
+    ).__activityLogE2E.seedImages()
+  })
 }
 
 test.beforeEach(async ({ page }) => {
@@ -128,4 +137,43 @@ test('keeps activities when the socket re-authenticates in place', async ({ page
 
   expect(result.methods).toEqual(['auth'])
   expect(result.activities).toBe(1)
+})
+
+test('zooms, resets, and pages image attachments in the dialog', async ({ page }) => {
+  await seedImages(page)
+
+  await page.getByRole('button', { name: 'Open image 1: E2E screenshot 1' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('100%')).toBeVisible()
+  const zoomIn = dialog.getByRole('button', { name: 'Zoom in' })
+  const zoomOut = dialog.getByRole('button', { name: 'Zoom out' })
+  await expect(zoomOut).toBeDisabled()
+
+  await zoomIn.click()
+  await expect(dialog.getByText('150%')).toBeVisible()
+  await zoomIn.click()
+  await expect(dialog.getByText('200%')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Reset zoom' })).toBeEnabled()
+
+  await dialog.getByRole('button', { name: 'Reset zoom' }).click()
+  await expect(dialog.getByText('100%')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Reset zoom' })).toBeDisabled()
+
+  await zoomIn.click()
+  await zoomIn.click()
+  await dialog.getByRole('button', { name: 'Next image' }).click()
+  await expect(dialog.getByText('E2E screenshot 2')).toBeVisible()
+  await expect(dialog.getByText('100%')).toBeVisible()
+
+  const viewport = dialog.getByTestId('attachment-viewport')
+  await viewport.dblclick()
+  await expect(dialog.getByText('200%')).toBeVisible()
+  await viewport.dblclick()
+  await expect(dialog.getByText('100%')).toBeVisible()
+
+  await zoomIn.focus()
+  await page.keyboard.press('+')
+  await expect(dialog.getByText('150%')).toBeVisible()
+  await page.keyboard.press('0')
+  await expect(dialog.getByText('100%')).toBeVisible()
 })
