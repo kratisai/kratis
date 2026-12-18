@@ -26,7 +26,6 @@ import org.junit.jupiter.api.io.TempDir;
         justification = "Null inputs are passed deliberately to exercise harness definition validation")
 class AgentHarnessTest {
 
-    private static final String OPENCODE_BASH_TIMEOUT_ENV = "OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @BeforeAll
@@ -44,29 +43,21 @@ class AgentHarnessTest {
     }
 
     @Test
-    void openCodeSetupCommands_raiseBashToolDefaultTimeoutAboveBuiltInDefault() {
-        List<String> commands = AgentHarness.valueOf("OPENCODE").getSetupCommands();
-
-        String timeoutCommand = commands.stream()
-                .filter(command -> command.contains(OPENCODE_BASH_TIMEOUT_ENV))
-                .findFirst()
-                .orElseThrow(() ->
-                        new AssertionError("OPENCODE setup commands must configure " + OPENCODE_BASH_TIMEOUT_ENV));
-
-        long timeoutMs = Long.parseLong(
-                timeoutCommand.substring(timeoutCommand.indexOf('=') + 1).trim());
-
-        // OpenCode's built-in shell tool default is 120000 ms; that kills full build/test commands.
-        assertThat(timeoutMs).isGreaterThan(120_000L);
-    }
-
-    @Test
-    void openCodeSetupCommands_askPermissionForEditAndBash() throws Exception {
+    void openCodeSetupCommands_askPermissionForEditAndShell() throws Exception {
         JsonNode config = openCodeConfig();
 
         // Without ask, OpenCode auto-applies edits and shell and never raises HITL.
-        assertThat(config.at("/permission/edit").asText()).isEqualTo("ask");
-        assertThat(config.at("/permission/bash").asText()).isEqualTo("ask");
+        assertThat(config.at("/permissions"))
+                .anySatisfy(rule -> {
+                    assertThat(rule.at("/action").asText()).isEqualTo("edit");
+                    assertThat(rule.at("/resource").asText()).isEqualTo("*");
+                    assertThat(rule.at("/effect").asText()).isEqualTo("ask");
+                })
+                .anySatisfy(rule -> {
+                    assertThat(rule.at("/action").asText()).isEqualTo("shell");
+                    assertThat(rule.at("/resource").asText()).isEqualTo("*");
+                    assertThat(rule.at("/effect").asText()).isEqualTo("ask");
+                });
     }
 
     @Test

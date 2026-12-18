@@ -80,9 +80,9 @@ class OpenCodeExecutionRealTest extends AbstractAgentExecutionRealTest {
     protected void configureWireMockScenario() {
         LlmMockScenarios.openAiCompat(wireMockLlmServer);
 
-        // Title generation: contains "Generate a brief title" instruction
+        // Title generation: OpenCode v2 sends "You name conversations so the user can find them later..."
         wireMockLlmServer.addMatcher(HttpRequestMatcher.builder()
-                .contains("Generate a brief title")
+                .contains("You name conversations")
                 .sseResponse(LlmResponseBuilders.openAiSseText("Write shell script"))
                 .build());
 
@@ -92,16 +92,16 @@ class OpenCodeExecutionRealTest extends AbstractAgentExecutionRealTest {
                 .sseResponse(
                         LlmResponseBuilders.openAiSseToolCall(
                                 "write",
-                                "{\"filePath\":\"/kratis/workspace/kratis_task.sh\",\"content\":\"#!/bin/bash\\necho \\\"Hello Kratis - what a lovely day\\\"\\n\"}"))
+                                "{\"path\":\"/kratis/workspace/kratis_task.sh\",\"content\":\"#!/bin/bash\\necho \\\"Hello Kratis - what a lovely day\\\"\\n\"}"))
                 .maxMatches(1)
                 .build());
 
-        // After write: bash command
+        // After write: shell command
         wireMockLlmServer.addMatcher(HttpRequestMatcher.builder()
                 .contains("\"tool\"")
                 .sseResponse(
                         LlmResponseBuilders.openAiSseToolCall(
-                                "bash",
+                                "shell",
                                 "{\"command\":\"chmod +x /kratis/workspace/kratis_task.sh && bash /kratis/workspace/kratis_task.sh\"}"))
                 .maxMatches(1)
                 .build());
@@ -121,12 +121,6 @@ class OpenCodeExecutionRealTest extends AbstractAgentExecutionRealTest {
     @Override
     protected int getExpectedHitlRequestCount() {
         return 2;
-    }
-
-    @Override
-    protected boolean permissionRequestsCarryToolCallId() {
-        // Omits the toolCallId on some session/request_permission calls.
-        return false;
     }
 
     @Override

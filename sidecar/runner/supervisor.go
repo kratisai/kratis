@@ -34,7 +34,7 @@ const (
 	DefaultSigkillWait         = 3 * time.Second
 	DefaultDrainWait           = 3 * time.Second
 	DefaultRequestTimeout      = 15 * time.Second
-	DefaultInitializeTimeout   = 30 * time.Second
+	DefaultInitializeTimeout   = 60 * time.Second
 	DefaultSessionLoadIdleWait = 30 * time.Second
 )
 

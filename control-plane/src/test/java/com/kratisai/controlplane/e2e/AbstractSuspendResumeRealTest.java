@@ -486,7 +486,7 @@ abstract class AbstractSuspendResumeRealTest extends AbstractAgentExecutionRealT
     protected void configureWireMockScenario() {
         LlmMockScenarios.openAiCompat(wireMockLlmServer);
         wireMockLlmServer.addMatcher(HttpRequestMatcher.builder()
-                .contains("Generate a brief title")
+                .contains("You name conversations")
                 .sseResponse(LlmResponseBuilders.openAiSseText("Write shell script"))
                 .build());
         wireMockLlmServer.addMatcher(HttpRequestMatcher.builder()
@@ -494,14 +494,14 @@ abstract class AbstractSuspendResumeRealTest extends AbstractAgentExecutionRealT
                 .sseResponse(
                         LlmResponseBuilders.openAiSseToolCall(
                                 "write",
-                                "{\"filePath\":\"/kratis/workspace/kratis_task.sh\",\"content\":\"#!/bin/bash\\necho \\\"Hello Kratis - what a lovely day\\\"\\n\"}"))
+                                "{\"path\":\"/kratis/workspace/kratis_task.sh\",\"content\":\"#!/bin/bash\\necho \\\"Hello Kratis - what a lovely day\\\"\\n\"}"))
                 .maxMatches(1)
                 .build());
         wireMockLlmServer.addMatcher(HttpRequestMatcher.builder()
                 .contains("\"tool\"")
                 .sseResponse(
                         LlmResponseBuilders.openAiSseToolCall(
-                                "bash",
+                                "shell",
                                 "{\"command\":\"chmod +x /kratis/workspace/kratis_task.sh && bash /kratis/workspace/kratis_task.sh\"}"))
                 .maxMatches(1)
                 .build());
@@ -518,11 +518,6 @@ abstract class AbstractSuspendResumeRealTest extends AbstractAgentExecutionRealT
     @Override
     int getExpectedHitlRequestCount() {
         return 2;
-    }
-
-    @Override
-    protected boolean permissionRequestsCarryToolCallId() {
-        return false;
     }
 
     @Override

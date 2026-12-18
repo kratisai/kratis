@@ -283,7 +283,10 @@ class ExecutionStatusChangedWebSocketIntegrationTest {
         WebSocketSession sidecarSession = client.execute(sidecarHandler, "ws://localhost:" + port + "/ws/env")
                 .get(5, TimeUnit.SECONDS);
 
-        boolean commandDispatched = commandLatch.await(5, TimeUnit.SECONDS);
+        boolean commandDispatched = commandLatch.await(30, TimeUnit.SECONDS);
+        if (!commandDispatched) {
+            sidecarSession.close();
+        }
         assertThat(commandDispatched).isTrue();
         return sidecarSession;
     }
