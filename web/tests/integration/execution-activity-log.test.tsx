@@ -821,7 +821,7 @@ describe('Execution Activity Log', () => {
     expect(screen.queryByText('Permission request required')).not.toBeInTheDocument()
   })
 
-  it('renders an attachment thumbnail that expands to the full image', async () => {
+  it('renders an attachment thumbnail that expands to the full image in a zoomable dialog', async () => {
     useActivityStore.getState().handleActivityEvent({
       actionId: 'attachment:shot-1',
       activityType: 'ATTACHMENT',
@@ -854,14 +854,13 @@ describe('Execution Activity Log', () => {
     const dialog = await screen.findByRole('dialog')
     const expanded = within(dialog).getByAltText('Checkout screenshot')
     expect(expanded).toHaveAttribute('src', '/attachments/env-1/shot-1')
+    expect(within(dialog).getByText('100%')).toBeInTheDocument()
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Maximize image' }))
-    expect(within(dialog).getByRole('button', { name: 'Fit image to screen' })).toBeInTheDocument()
-    expect(expanded).toHaveAttribute('data-maximized', 'true')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Zoom in' }))
+    expect(within(dialog).getByText('150%')).toBeInTheDocument()
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Fit image to screen' }))
-    expect(within(dialog).getByRole('button', { name: 'Maximize image' })).toBeInTheDocument()
-    expect(expanded).toHaveAttribute('data-maximized', 'false')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset zoom' }))
+    expect(within(dialog).getByText('100%')).toBeInTheDocument()
   })
 
   it('renders a PREVIEW activity as a violet preview card, never as a publish', async () => {
