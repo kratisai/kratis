@@ -152,7 +152,7 @@ func VerifyProcessChain(pid int) (bool, error) {
 	hasAllowedSubcmd := false
 	for _, arg := range args {
 		if arg == "credential" || arg == "config" {
-			return false, fmt.Errorf("forbidden git subcommand/parameter '%s'", arg)
+			return false, fmt.Errorf("forbidden git subcommand/parameter '%s'; credentials are only served to git remote operations (e.g., clone, fetch, push, pull, ls-remote, remote-*) — tokens are never available for API calls, use `kratis-pr consult` to reply to PR comments", arg)
 		}
 		if allowedSubcmds[arg] {
 			hasAllowedSubcmd = true

@@ -249,7 +249,10 @@ func TestVerifyProcessChain_MockProc(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(ppidDir, "cmdline"), []byte(cmdlineForbidden), 0644)
 	ok, err = VerifyProcessChain(pid)
 	if err == nil || ok {
-		t.Error("expected verification to fail for forbidden subcommand")
+		t.Fatal("expected verification to fail for forbidden subcommand")
+	}
+	if !strings.Contains(err.Error(), "kratis-pr consult") {
+		t.Errorf("expected denial to point agents at `kratis-pr consult`, got: %v", err)
 	}
 
 	cmdlineNoAllowed := "git\x00status\x00"

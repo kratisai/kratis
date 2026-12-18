@@ -66,9 +66,9 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         filter.doFilter(requestWithToken(token), response, filterChain);
 
-        assertNotNull(SecurityContextHolder.getContext().getAuthentication());
-        assertEquals(
-                userId, SecurityContextHolder.getContext().getAuthentication().getPrincipal());
+        var authentication = SecurityContextHolder.getContext().getAuthentication();
+        assertNotNull(authentication);
+        assertEquals(userId, authentication.getPrincipal());
         assertChainRan();
     }
 

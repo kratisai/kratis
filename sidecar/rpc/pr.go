@@ -40,8 +40,7 @@ type PrRequest struct {
 	CommentID       string       `json:"commentId,omitempty"`
 	General         bool         `json:"general,omitempty"`
 	Body            string       `json:"body,omitempty"`
-	Summary         string       `json:"summary,omitempty"`
-	Assessment      string       `json:"assessment,omitempty"`
+	Message         string       `json:"message,omitempty"`
 	Questions       []PrQuestion `json:"questions,omitempty"`
 }
 
@@ -135,9 +134,9 @@ func (c *Client) handlePrStatus(execID string, req PrRequest) PrResponse {
 }
 
 func (c *Client) handlePrConsult(execID string, req PrRequest) PrResponse {
-	message := consultMessage(req.Summary, req.Assessment)
-	if message == "" || len(req.Questions) == 0 {
-		return PrResponse{OK: false, Error: "consult requires --summary or --assessment, and --form-file"}
+	message := strings.TrimSpace(req.Message)
+	if message == "" {
+		return PrResponse{OK: false, Error: "consult requires --message"}
 	}
 	if len(req.Body) > prBodyMaxKB*1024 {
 		return PrResponse{OK: false, Error: fmt.Sprintf("reply body exceeds %d KiB", prBodyMaxKB)}
@@ -165,19 +164,6 @@ func (c *Client) handlePrConsult(execID string, req PrRequest) PrResponse {
 		return PrResponse{OK: false, Error: err.Error()}
 	}
 	return PrResponse{OK: true, Data: data}
-}
-
-func consultMessage(summary, assessment string) string {
-	summary = strings.TrimSpace(summary)
-	assessment = strings.TrimSpace(assessment)
-	switch {
-	case summary == "":
-		return assessment
-	case assessment == "":
-		return summary
-	default:
-		return summary + "\n\n" + assessment
-	}
 }
 
 func prRawResult(rpcResp *JsonRpcResponse, err error, label string) PrResponse {
@@ -216,9 +202,26 @@ func RunPrCLI(args []string, stdout, stderr io.Writer) int {
 		return runPrConsultCLI(rest, stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "kratis-pr: unknown subcommand %q\n", subcmd)
+		if hint, ok := prIntentHint(subcmd); ok {
+			_, _ = fmt.Fprintf(stderr, "kratis-pr: %s\n", hint)
+		}
 		printPrUsage(stderr)
 		return 2
 	}
+}
+
+// prIntentHint names the supported consult flow for subcommands agents try
+// when they want to interact with the PR but no direct command exists.
+func prIntentHint(subcmd string) (string, bool) {
+	hints := map[string]string{
+		"reply":   "posting replies is done through consult: build a form with one `kind: \"reply\"` option per thread and run `kratis-pr consult --message TEXT --form-file FORM.json`; the user approves and the control plane posts the replies",
+		"comment": "posting comments is done through consult: build a form with `kind: \"reply\"` options whose `reply` object carries `generalComment: true` for top-level comments and run `kratis-pr consult --message TEXT --form-file FORM.json`",
+		"respond": "responding to PR feedback is done through consult: run `kratis-pr consult --message TEXT --form-file FORM.json` with one question per thread",
+	}
+	if hint, ok := hints[subcmd]; ok {
+		return hint, true
+	}
+	return "", false
 }
 
 func printPrUsage(w io.Writer) {
@@ -226,7 +229,7 @@ func printPrUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  status    Show pull request state and CI summary")
 	_, _ = fmt.Fprintln(w, "  activity  List the pull request activity feed (threads, comments, reviews, CI), most recent first")
 	_, _ = fmt.Fprintln(w, "  show      Show one activity item; --save-logs streams its failure log to .kratis/ci-logs/")
-	_, _ = fmt.Fprintln(w, "  consult   Ask the user how to act on PR feedback")
+	_, _ = fmt.Fprintln(w, "  consult   Respond to PR feedback: propose and confirm how to reply (one form covering all threads with --message and --form-file; approved replies are posted by the control plane)")
 }
 
 type prFlags struct {
@@ -245,8 +248,7 @@ type prFlags struct {
 	general    *bool
 	body       *string
 	bodyFile   *string
-	summary    *string
-	assessment *string
+	message    *string
 	formFile   *string
 	cursor     *string
 	limit      *int
@@ -270,8 +272,7 @@ func newPrFlags(name string, stderr io.Writer) *prFlags {
 		general:    fs.Bool("general", false, "Target top-level pull request discussion by default"),
 		body:       fs.String("body", "", "Default reply body"),
 		bodyFile:   fs.String("body-file", "", "Read default reply body from file (- for stdin)"),
-		summary:    fs.String("summary", "", "Summary of PR feedback"),
-		assessment: fs.String("assessment", "", "Agent assessment and evidence"),
+		message:    fs.String("message", "", "What the PR feedback asks and your assessment/evidence"),
 		formFile:   fs.String("form-file", "", "JSON file containing questions and options"),
 		cursor:     fs.String("cursor", "", "Pagination cursor from a previous activity call"),
 		limit:      fs.Int("limit", 0, "Max activity items to return (server default 25, max 100)"),
@@ -370,8 +371,8 @@ func runPrConsultCLI(args []string, stdout, stderr io.Writer) int {
 	if err := f.set.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*f.summary) == "" && strings.TrimSpace(*f.assessment) == "" {
-		_, _ = fmt.Fprintln(stderr, "kratis-pr consult: --summary or --assessment is required")
+	if strings.TrimSpace(*f.message) == "" {
+		_, _ = fmt.Fprintln(stderr, "kratis-pr consult: --message is required")
 		return 2
 	}
 	body, err := resolvePrBody(*f.body, *f.bodyFile)
@@ -386,7 +387,7 @@ func runPrConsultCLI(args []string, stdout, stderr io.Writer) int {
 	}
 	return runPrSocketCommand(f, PrRequest{
 		Type: "consult", PrNumber: f.prNumber(), ThreadID: *f.thread, CommentID: *f.comment,
-		General: *f.general, Body: body, Summary: *f.summary, Assessment: *f.assessment, Questions: questions,
+		General: *f.general, Body: body, Message: strings.TrimSpace(*f.message), Questions: questions,
 	}, stdout, stderr)
 }
 
