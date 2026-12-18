@@ -57,13 +57,28 @@ public class DockerExecVerifier {
 
         String actualContent = new String(result.output());
         if (!actualContent.contains(expectedContent)) {
-            throw new AssertionError(String.format("""
+            String listing = containerDiag(filePath);
+            throw new AssertionError(
+                    String.format("""
                             File '%s' in container '%s' does not contain expected content.
                             Expected to contain: '%s'
-                            Actual content: '%s'""", filePath, containerId, expectedContent, actualContent));
+                            Actual content: '%s'
+                            Directory entry: %s""", filePath, containerId, expectedContent, actualContent, listing));
         }
 
         logger.info("[docker-verify] File content verified: {}", filePath);
+    }
+
+    private String containerDiag(String filePath) {
+        try {
+            ProcessExecutor.ProcessResult ls = executeInContainer("ls", "-la", filePath);
+            if (ls == null || ls.output() == null) {
+                return "(unavailable)";
+            }
+            return new String(ls.output()).trim();
+        } catch (RuntimeException e) {
+            return "(unavailable: " + e.getMessage() + ")";
+        }
     }
 
     public void verifyFileContentEquals(String filePath, String expectedContent) {

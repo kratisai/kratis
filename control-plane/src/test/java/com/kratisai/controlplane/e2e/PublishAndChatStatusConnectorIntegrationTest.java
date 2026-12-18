@@ -71,7 +71,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
  * agent push, rebase-merge, and post-merge edit lifecycle driving {@link ChatService} status.
  */
 @SpringIntegrationTest
-@SlowTest(slotGroup = "END_TO_END", maxConcurrency = 4, lane = 3)
+@SlowTest(slotGroup = "END_TO_END", maxConcurrency = 4, lane = 2)
 @UseRealNativeBinaries
 class PublishAndChatStatusConnectorIntegrationTest {
 

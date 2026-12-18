@@ -928,7 +928,10 @@ public class LocalDockerSandboxProvider implements SandboxProvider {
                 "kratis.role=runner",
                 "--cap-drop=ALL"));
         PACKAGE_MANAGEMENT_CAPABILITIES.forEach(capability -> command.add("--cap-add=" + capability));
-        command.addAll(List.of("--user=1000", "--entrypoint", "", image, "sleep", "infinity"));
+        // `sleep` as PID 1 has a default-disposition SIGTERM (the kernel refuses to deliver
+        // non-handled signals to PID 1), so every `docker stop` burned the full 10s grace
+        // before SIGKILL. tini handles SIGTERM and exits immediately.
+        command.addAll(List.of("--init", "--user=1000", "--entrypoint", "", image, "sleep", "infinity"));
 
         executeCommand("Spawning runner container", command);
     }

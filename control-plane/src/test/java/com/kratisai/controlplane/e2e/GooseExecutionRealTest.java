@@ -13,7 +13,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 @SpringIntegrationTest
-@SlowTest(slotGroup = "END_TO_END", maxConcurrency = 4, lane = 2)
+@SlowTest(slotGroup = "END_TO_END", maxConcurrency = 4, lane = 3)
 class GooseExecutionRealTest extends AbstractAgentExecutionRealTest {
 
     @Test

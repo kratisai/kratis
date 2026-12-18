@@ -12,7 +12,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 @SpringIntegrationTest
-@SlowTest(slotGroup = "END_TO_END", maxConcurrency = 4, lane = 3)
+@SlowTest(slotGroup = "END_TO_END", maxConcurrency = 4, lane = 2)
 class AiderExecutionRealTest extends AbstractAgentExecutionRealTest {
 
     @Test
@@ -67,7 +67,11 @@ class AiderExecutionRealTest extends AbstractAgentExecutionRealTest {
                         echo "Hello Kratis - what a lovely day"
                         >>>>>>> REPLACE
                         ```"""))
-                .maxMatches(1)
+                .maxMatches(3)
+                // Repeatable: an empty-SEARCH replace recreates identical content, so a retried
+                // request (e.g. after a transient SSE stream cut) must fall back into this
+                // matcher instead of the catch-all completion, which ends the turn with an
+                // empty created file and an IDLE status.
                 .build());
 
         wireMockLlmServer.addMatcher(HttpRequestMatcher.builder()

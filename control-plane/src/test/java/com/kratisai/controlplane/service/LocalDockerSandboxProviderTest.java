@@ -184,6 +184,7 @@ class LocalDockerSandboxProviderTest {
         verify(mockProcessExecutor, atLeastOnce())
                 .execute(
                         argThat(cmd -> cmd.contains("kratis-runner-base:latest")
+                                && cmd.contains("--init")
                                 && cmd.contains("sleep")
                                 && cmd.contains("infinity")
                                 && cmd.contains("kratis.instance.id=unit-test-instance")
