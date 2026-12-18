@@ -355,8 +355,9 @@ func TestPrCLI_ConsultUsesExistingHitlQuestionFlow(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := RunPrCLI([]string{
-		"consult", "--socket", c.cliSocket, "--summary", "Reviewer requested a null check",
-		"--assessment", "The claim is valid for src/App.java", "--form-file", formPath, "--json",
+		"consult", "--socket", c.cliSocket,
+		"--message", "Reviewer requested a null check; the claim is valid for src/App.java",
+		"--form-file", formPath, "--json",
 	}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
@@ -373,7 +374,7 @@ func TestPrCLI_ConsultUsesExistingHitlQuestionFlow(t *testing.T) {
 	if params.Kind != HitlQuestion {
 		t.Errorf("kind = %q, want question", params.Kind)
 	}
-	wantMessage := "Reviewer requested a null check\n\nThe claim is valid for src/App.java"
+	wantMessage := "Reviewer requested a null check; the claim is valid for src/App.java"
 	if params.Message != wantMessage {
 		t.Errorf("message = %q, want %q", params.Message, wantMessage)
 	}
@@ -395,28 +396,6 @@ func TestPrCLI_ConsultUsesExistingHitlQuestionFlow(t *testing.T) {
 	}
 }
 
-func TestConsultMessage(t *testing.T) {
-	tests := []struct {
-		name       string
-		summary    string
-		assessment string
-		want       string
-	}{
-		{name: "both", summary: "Summary", assessment: "Assessment", want: "Summary\n\nAssessment"},
-		{name: "summary only", summary: "Summary", assessment: "  ", want: "Summary"},
-		{name: "assessment only", summary: "", assessment: "Assessment", want: "Assessment"},
-		{name: "trimmed", summary: " Summary ", assessment: " Assessment ", want: "Summary\n\nAssessment"},
-		{name: "neither", summary: " ", assessment: "", want: ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := consultMessage(tt.summary, tt.assessment); got != tt.want {
-				t.Errorf("consultMessage = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestPrConsultReturnsCustomAnswer(t *testing.T) {
 	srv := newTestServer(t, func(conn *websocket.Conn) {
 		defer func() { _ = conn.Close() }()
@@ -435,11 +414,27 @@ func TestPrConsultReturnsCustomAnswer(t *testing.T) {
 	})
 	c := startPrClient(t, srv)
 	resp := c.handlePrConsult("exec-pr-test", PrRequest{
-		Summary: "Feedback", Assessment: "Assessment",
+		Message:   "Feedback: Assessment",
 		Questions: []PrQuestion{{ID: "q", Title: "Question", Options: []PrOption{{ID: "custom", Label: "Choice"}}}},
 	})
 	if !resp.OK || !strings.Contains(string(resp.Data), `"optionId":"custom-2"`) || !strings.Contains(string(resp.Data), `"text":"Use another approach"`) {
 		t.Fatalf("unexpected response: %+v", resp)
+	}
+}
+
+func TestPrConsultRejectsEmptyQuestionForm(t *testing.T) {
+	srv := newTestServer(t, func(conn *websocket.Conn) {
+		defer func() { _ = conn.Close() }()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	})
+	c := startPrClient(t, srv)
+	if resp := c.handlePrConsult("exec-pr-test", PrRequest{Message: "Feedback"}); resp.OK ||
+		!strings.Contains(resp.Error, "consult requires at least one question") {
+		t.Errorf("expected at-least-one-question error, got: %+v", resp)
 	}
 }
 
@@ -492,7 +487,7 @@ func TestPrCLI_ConsultDeclinedExitsNonZero(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := RunPrCLI([]string{
-		"consult", "--socket", c.cliSocket, "--summary", "Feedback", "--assessment", "Assessment",
+		"consult", "--socket", c.cliSocket, "--message", "Feedback",
 		"--form-file", formPath,
 	}, &stdout, &stderr)
 	if code == 0 {
@@ -509,7 +504,7 @@ func TestPrCLI_ConsultRequiresFormAndBriefing(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := RunPrCLI([]string{
-		"consult", "--socket", c.cliSocket, "--summary", "Feedback", "--assessment", "Assessment",
+		"consult", "--socket", c.cliSocket, "--message", "Feedback",
 	}, &stdout, &stderr)
 	if code == 0 {
 		t.Fatal("expected non-zero exit without a form file")
@@ -519,44 +514,7 @@ func TestPrCLI_ConsultRequiresFormAndBriefing(t *testing.T) {
 	}
 }
 
-func TestPrCLI_ConsultAcceptsSingleBriefingField(t *testing.T) {
-	tests := []struct {
-		name string
-		flag string
-		text string
-	}{
-		{name: "summary only", flag: "--summary", text: "Only the summary"},
-		{name: "assessment only", flag: "--assessment", text: "Only the assessment"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			srv, frames := startPrTestServer(t, "answered")
-			c := startPrClient(t, srv)
-			formPath := writePrForm(t)
-
-			var stdout, stderr bytes.Buffer
-			code := RunPrCLI([]string{
-				"consult", "--socket", c.cliSocket, tt.flag, tt.text, "--form-file", formPath, "--json",
-			}, &stdout, &stderr)
-			if code != 0 {
-				t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
-			}
-			snap := frames.snapshot()
-			if len(snap) != 1 || snap[0].Method != "env.hitl_activity" {
-				t.Fatalf("expected one env.hitl_activity frame, got %+v", snap)
-			}
-			var params HitlActivityParams
-			if err := json.Unmarshal(snap[0].Params, &params); err != nil {
-				t.Fatalf("decode hitl params: %v", err)
-			}
-			if params.Message != tt.text {
-				t.Errorf("message = %q, want %q", params.Message, tt.text)
-			}
-		})
-	}
-}
-
-func TestPrCLI_ConsultRequiresBriefing(t *testing.T) {
+func TestPrCLI_ConsultRequiresMessage(t *testing.T) {
 	srv, frames := startPrTestServer(t, "answered")
 	c := startPrClient(t, srv)
 	formPath := writePrForm(t)
@@ -564,7 +522,7 @@ func TestPrCLI_ConsultRequiresBriefing(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := RunPrCLI([]string{"consult", "--socket", c.cliSocket, "--form-file", formPath}, &stdout, &stderr)
 	if code == 0 {
-		t.Fatal("expected non-zero exit without summary or assessment")
+		t.Fatal("expected non-zero exit without --message")
 	}
 	if len(frames.snapshot()) != 0 {
 		t.Errorf("unexpected control-plane frames: %+v", frames.snapshot())
@@ -579,6 +537,38 @@ func TestPrCLI_UsesSocketEnvironmentFallback(t *testing.T) {
 	if got := resolveCliSocket("", PrSocketEnvVar); got != strings.TrimSpace(os.Getenv(PrSocketEnvVar)) {
 		t.Errorf("resolveCliSocket fallback = %q", got)
 	}
+}
+
+func TestPrCLI_UnknownSubcommandsPointAtConsult(t *testing.T) {
+	for _, subcmd := range []string{"reply", "comment", "respond"} {
+		var stdout, stderr bytes.Buffer
+		code := RunPrCLI([]string{subcmd}, &stdout, &stderr)
+		if code != 2 {
+			t.Errorf("%s: exit code = %d, want 2", subcmd, code)
+		}
+		if !strings.Contains(stderr.String(), "kratis-pr consult") {
+			t.Errorf("%s: expected consult guidance on stderr, got: %q", subcmd, stderr.String())
+		}
+		if !printPrUsageLists(stderr.String()) {
+			t.Errorf("%s: expected usage listing after hint, got: %q", subcmd, stderr.String())
+		}
+	}
+
+	var stderr bytes.Buffer
+	if code := RunPrCLI([]string{"frobnicate"}, &bytes.Buffer{}, &stderr); code != 2 {
+		t.Errorf("unexpected-subcommand exit code = %d, want 2", code)
+	}
+	if strings.Contains(stderr.String(), "kratis-pr consult") {
+		t.Errorf("unexpected hint for unknown subcommand, got: %q", stderr.String())
+	}
+	if !printPrUsageLists(stderr.String()) {
+		t.Errorf("expected usage listing, got: %q", stderr.String())
+	}
+}
+
+func printPrUsageLists(out string) bool {
+	return strings.Contains(out, "status") && strings.Contains(out, "activity") &&
+		strings.Contains(out, "show") && strings.Contains(out, "consult")
 }
 
 func TestBuildAcpShellCommand_PreservesShimBinDirAfterEnvSourcing(t *testing.T) {

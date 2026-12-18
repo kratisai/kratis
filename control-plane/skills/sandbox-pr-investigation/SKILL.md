@@ -13,7 +13,7 @@ description: Inspect pull or merge request review comments and CI failures throu
 kratis-pr status [--pr N] [--json]
 kratis-pr activity [--pr N] [--unresolved] [--include-outdated] [--failed-only] [--limit N] [--cursor CURSOR] [--json]
 kratis-pr show <id> --save-logs [--save PATH] [--json]
-kratis-pr consult [--summary TEXT] [--assessment TEXT] --form-file FORM.json [--body TEXT] [--pr N] [--json]
+kratis-pr consult --message TEXT --form-file FORM.json [--body TEXT] [--pr N] [--json]
 ```
 
 - `status` shows the head SHA, `checksState` and `totalItems`. `checksState` aggregates CI check/status execution outcomes only; it is not a review verdict and does not reflect review findings.
@@ -21,7 +21,7 @@ kratis-pr consult [--summary TEXT] [--assessment TEXT] --form-file FORM.json [--
 - A check/status item's `state` is its **execution outcome**: `SUCCESS` means the job ran successfully, not that its subject was approved. Review bots (for example "Kilo Code Review") commonly conclude `SUCCESS` when a review completes even though it reports findings. The review verdict is the bot's own comment/thread items — open them with `show <id>` and quote their content. Never summarize a review bot's check as "review passed"; report the review item instead.
 - `show <id>` prints one entry with its full `body` (e.g. a review bot's summary posted as a comment), its `replies`, and check `annotations` (up to 100 findings with `level`, `path`, `line`, `title` and `message`).
 - Failure logs never print into your context: add `--save-logs` and the **full** log file streams to `.kratis/ci-logs/<id>-logs.txt` in the workspace (`--save PATH` overrides the location). The reply contains the file path in `logPath`; no log bytes appear in the reply itself. For items without logs (non-failed checks, reviews, comments) the item is still returned with a warning on stderr and exit code 0. Errors surface on stderr as `no log is available for this check` (nothing hosted), `the token lacks permission to read this log` (reduce scope expectation), or `download token expired; rerun kratis-pr show` (grant TTL ~1 minute). Grep the file locally; use `grep -nE "ERROR|FAIL|Assert" <path>` style searches. `--logs` is an alias with the same behavior.
-- `consult` asks the user how to act across one or more feedback points. Pass at least one of `--summary` or `--assessment`, plus `--form-file`. It waits for the human decision and prints one consolidated JSON response containing all answers, reply outcomes, and any guidance.
+- `consult` responds to PR feedback: it asks the user how to reply across one or more feedback points and, where a question's answer is a `kind: "reply"` option, the control plane posts the approved reply directly. Pass `--message` (what the feedback asks and your assessment/evidence) and `--form-file`. It waits for the human decision and prints one consolidated JSON response containing all answers, reply outcomes, and any guidance. **This is the only way to post replies or comments to a pull request.** There is no `reply`, `comment`, or API-token command in the sandbox — never fetch provider tokens via `git credential fill` (the credential helper denies non-git processes) or call provider APIs from the sandbox. To respond to review threads, collect the thread/comment ids from `kratis-pr activity` or `show`, then run one `consult` covering every unanswered thread.
 
 ## Consultation form
 
@@ -66,7 +66,7 @@ Never accept a review comment merely because it exists. Verify the claim against
 
 ## Replies and publishing
 
-`kratis-pr consult` requires a human decision in the control plane. Shell prefix rules and the topic allow-all mode cannot approve it. If the user declines, the command exits non-zero. If the upstream credential is read-only, the provider returns an error.
+`kratis-pr consult` is how you reply to PR comments: it requires a human decision in the control plane, so you never post directly. Build one form covering all unanswered threads (one question per thread, `kind: "reply"` options from the item's reply metadata) and call `consult --message` describing the feedback and your evidence. Shell prefix rules and the topic allow-all mode cannot approve it. If the user declines, the command exits non-zero. If the upstream credential is read-only, the provider returns an error.
 
 Fixes stay local. Pushing to the existing pull request still follows the normal Kratis publish flow.
 
@@ -75,3 +75,4 @@ Fixes stay local. Pushing to the existing pull request still follows the normal 
 - `not supported` means the repository uses SSH or a generic transport. Report it.
 - `no active execution` means no task turn is active.
 - Socket errors: read `/kratis/logs/sidecar.log`.
+- `forbidden git subcommand/parameter 'credential'` from the credential helper means you tried to obtain a provider token (for example `git credential fill`) outside a git remote operation. Tokens never leave the control plane. Do not retry with `gh`, `curl`, or API calls: agents answer PR feedback with `kratis-pr consult`, which posts approved replies through the control plane.

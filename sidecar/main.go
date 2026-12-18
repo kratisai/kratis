@@ -112,6 +112,14 @@ func shouldRunPrCLI(args []string) ([]string, bool) {
 }
 
 func main() {
+	// Background git reads (diff-check status hashes, publish preview) must never
+	// opportunistically write .git/index.lock, or they collide with the publish
+	// flow's required locks (git add / git write-tree). GIT_OPTIONAL_LOCKS=0 only
+	// disables opportunistic refresh writes; required locks still work intact.
+	if err := os.Setenv("GIT_OPTIONAL_LOCKS", "0"); err != nil {
+		log.Fatalf("Error: failed to set GIT_OPTIONAL_LOCKS: %v", err)
+	}
+
 	if shareArgs, ok := shouldRunShareCLI(os.Args); ok {
 		os.Exit(rpc.RunShareCLI(shareArgs, os.Stdout, os.Stderr))
 	}
