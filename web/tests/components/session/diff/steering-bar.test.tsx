@@ -52,7 +52,10 @@ describe('SteeringBar', () => {
     expect(screen.getByText(/2 review comments pending/i)).toBeInTheDocument()
 
     const bar = screen.getByTestId('steering-bar')
-    expect(bar).toHaveClass('fixed', 'md:absolute')
+    expect(bar).toHaveClass('relative', 'w-full')
+    expect(bar).not.toHaveClass('fixed')
+    expect(bar).not.toHaveClass('absolute')
+    expect(bar).not.toHaveClass('md:absolute')
   })
 
   it('switches to focused state on click and dispatches steering with comments', async () => {
@@ -85,6 +88,28 @@ describe('SteeringBar', () => {
       expect(steerSpy).toHaveBeenCalledWith('chat-1', 'exec-1', {
         comments: [{ codeSnippet: undefined, comment: 'Fix null check', line: 12, path: 'app.ts' }],
         prompt: 'Please address these comments',
+      })
+    })
+  })
+
+  it('dispatches steering guidance with Ctrl+Enter', async () => {
+    const steerSpy = vi.spyOn(diffApi, 'steerExecution').mockResolvedValue()
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SteeringBar chatId="chat-1" executionId="exec-1" executionStatus="RUNNING" />
+      </QueryClientProvider>,
+    )
+
+    fireEvent.click(screen.getByText(/Tap to steer agent/i))
+    const textarea = screen.getByLabelText('Steering guidance input')
+    fireEvent.change(textarea, { target: { value: 'Fix the failing check' } })
+    fireEvent.keyDown(textarea, { ctrlKey: true, key: 'Enter' })
+
+    await waitFor(() => {
+      expect(steerSpy).toHaveBeenCalledWith('chat-1', 'exec-1', {
+        comments: [],
+        prompt: 'Fix the failing check',
       })
     })
   })

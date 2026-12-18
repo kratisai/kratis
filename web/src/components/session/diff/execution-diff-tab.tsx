@@ -73,7 +73,7 @@ export function ExecutionDiffTab({
       <DiffBreadcrumb />
 
       {/* Main Diff Content */}
-      <div className="flex-1 overflow-visible pb-20 md:overflow-y-auto" onScroll={onScroll}>
+      <div className="flex-1 overflow-visible md:overflow-y-auto" onScroll={onScroll}>
         <div className="mx-auto space-y-2 p-2 sm:space-y-4 sm:p-4">
           {/* Diff Summary Top Header */}
           <div className="border-border/60 flex h-8 items-center justify-between gap-2 border-b pb-2">
@@ -212,7 +212,7 @@ export function ExecutionDiffTab({
 
           {/* Integrated File Diffs List */}
           {sortedFiles.length > 0 && (
-            <div className="border-border/70 divide-border/60 bg-card mb-20 divide-y rounded-lg border shadow-xs">
+            <div className="border-border/70 divide-border/60 bg-card divide-y rounded-lg border shadow-xs">
               {sortedFiles.map((file) => (
                 <DiffFileCard
                   chatId={chatId}

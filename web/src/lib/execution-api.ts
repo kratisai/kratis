@@ -112,6 +112,25 @@ export async function investigateCiFailure(chatId: string, executionId: string):
   }
 }
 
+export function isExecutionWaitingForCi(
+  execution: SandboxExecutionDto | undefined,
+  autoSteerCiFailures: boolean,
+): boolean {
+  const pr = execution?.latestPullRequest
+  if (
+    !execution ||
+    !autoSteerCiFailures ||
+    execution.environmentStatus !== 'CONNECTED' ||
+    pr?.prChecksState !== 'PENDING' ||
+    pr.prStatus === 'MERGED' ||
+    pr.prStatus === 'CLOSED'
+  ) {
+    return false
+  }
+
+  return execution.status === 'IDLE'
+}
+
 export async function listChatExecutions(chatId: string): Promise<SandboxExecutionDto[]> {
   const response = await fetchWithAuth(`/api/v1/chats/${chatId}/executions`)
   return response.json()

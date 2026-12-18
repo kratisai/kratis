@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { toast } from 'sonner'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,10 +17,19 @@ import { useExecutionStore } from '@/store/execution-store'
 let mockSearch: { tab?: string } = { tab: undefined }
 const resumeMutateMock = vi.fn()
 const haltMutateMock = vi.fn()
+const chatSteeringState = vi.hoisted(() => ({ autoSteerCiFailures: false }))
 
 vi.mock('@tanstack/react-router', () => ({
   useSearch: () => mockSearch,
 }))
+
+vi.mock('@/hooks/use-chats', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/use-chats')>()
+  return {
+    ...actual,
+    useChatCiSteering: () => chatSteeringState.autoSteerCiFailures,
+  }
+})
 
 vi.mock('@/hooks/use-environments', () => ({
   useResumeEnvironment: vi.fn(),
@@ -77,6 +86,14 @@ describe('ExecutionStageView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockSearch = { tab: undefined }
+    chatSteeringState.autoSteerCiFailures = false
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 })
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 })
+    Object.defineProperty(document.documentElement, 'scrollHeight', {
+      configurable: true,
+      value: 1000,
+    })
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
@@ -291,14 +308,93 @@ describe('ExecutionStageView', () => {
     renderView()
 
     const root = screen.getByTestId('execution-stage-view')
-    expect(root).toHaveClass('min-w-0', 'md:overflow-hidden')
+    expect(root).toHaveClass('flex-col', 'min-w-0', 'md:h-full', 'md:overflow-hidden')
     expect(root).not.toHaveClass('overflow-hidden')
+    expect(root).not.toHaveClass('h-full')
 
     const bar = screen.getByTestId('steering-bar')
-    expect(bar).toHaveClass('fixed', 'md:absolute')
+    expect(bar).toHaveClass('relative', 'w-full')
+    expect(bar).not.toHaveClass('fixed')
+    expect(bar).not.toHaveClass('absolute')
+    expect(bar).not.toHaveClass('md:absolute')
+
+    const drawer = screen.getByTestId('bottom-drawer')
+    expect(drawer).toHaveClass('shrink-0')
+    expect(drawer).toContainElement(bar)
+
+    const activityPane = screen.getByTestId('activity-log-mock').parentElement?.parentElement
+    expect(activityPane).not.toHaveClass('pb-20')
   })
 
-  it('positions the transient status bar out of flow, below the log and above the steering bar', async () => {
+  it('auto-hides and restores the bottom drawer as its scroll pane moves', () => {
+    renderView()
+
+    const activityPane = screen.getByTestId('activity-log-mock').parentElement?.parentElement
+    if (!activityPane) throw new Error('activity pane not found')
+    Object.defineProperty(activityPane, 'clientHeight', { configurable: true, value: 300 })
+    Object.defineProperty(activityPane, 'scrollHeight', { configurable: true, value: 1000 })
+
+    activityPane.scrollTop = 100
+    fireEvent.scroll(activityPane)
+
+    expect(screen.getByTestId('bottom-drawer')).toHaveClass('grid-rows-[0fr]')
+    expect(screen.getByTestId('bottom-drawer')).toHaveAttribute('aria-hidden', 'true')
+
+    activityPane.scrollTop = 50
+    fireEvent.scroll(activityPane)
+
+    expect(screen.getByTestId('bottom-drawer')).toHaveClass('grid-rows-[1fr]')
+    expect(screen.getByTestId('bottom-drawer')).toHaveAttribute('aria-hidden', 'false')
+  })
+
+  it('auto-hides and restores the bottom drawer as the document scrolls on mobile', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 })
+    renderView()
+
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 100 })
+    fireEvent(window, new Event('scroll'))
+
+    expect(screen.getByTestId('bottom-drawer')).toHaveClass('grid-rows-[0fr]')
+
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 50 })
+    fireEvent(window, new Event('scroll'))
+
+    expect(screen.getByTestId('bottom-drawer')).toHaveClass('grid-rows-[1fr]')
+  })
+
+  it('keeps the bottom drawer visible while the steering textarea is focused', async () => {
+    const user = userEvent.setup()
+    vi.mocked(useChatExecutions).mockReturnValue({
+      data: [
+        {
+          ...completedExecution(),
+          completedAt: null,
+          environmentStatus: 'CONNECTED',
+          status: 'IDLE',
+        },
+      ],
+      refetch: vi.fn(),
+    } as unknown as ReturnType<typeof useChatExecutions>)
+
+    renderView()
+
+    await user.click(screen.getByText(/Tap to steer agent/i))
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByLabelText('Steering guidance input'))
+    })
+
+    const activityPane = screen.getByTestId('activity-log-mock').parentElement?.parentElement
+    if (!activityPane) throw new Error('activity pane not found')
+    Object.defineProperty(activityPane, 'clientHeight', { configurable: true, value: 300 })
+    Object.defineProperty(activityPane, 'scrollHeight', { configurable: true, value: 1000 })
+
+    activityPane.scrollTop = 100
+    fireEvent.scroll(activityPane)
+
+    expect(screen.getByTestId('bottom-drawer')).toHaveClass('grid-rows-[1fr]')
+  })
+
+  it('renders transient status attached to the steering bar in the bottom drawer', () => {
     renderView()
 
     act(() => {
@@ -311,7 +407,7 @@ describe('ExecutionStageView', () => {
             endedAt: '2026-01-01T00:00:00.000Z',
             executionId: 'exec-1',
             id: 'activity-1',
-              startedAt: '2026-01-01T00:00:00.000Z',
+            startedAt: '2026-01-01T00:00:00.000Z',
             state: 'completed',
             type: 'sleep',
           },
@@ -319,10 +415,63 @@ describe('ExecutionStageView', () => {
       })
     })
 
-    const slot = screen.getByTestId('transient-activity-status-slot')
-    expect(slot).toHaveClass('fixed', 'md:absolute')
-    expect(slot).not.toHaveClass('flex-1')
-    expect(screen.getByTestId('transient-activity-status')).toBeInTheDocument()
+    const drawer = screen.getByTestId('bottom-drawer')
+    expect(drawer).toContainElement(screen.getByTestId('transient-activity-status'))
+    expect(drawer).toContainElement(screen.getByTestId('steering-bar'))
+    expect(screen.getByTestId('transient-activity-status-label')).toHaveTextContent(
+      'Agent is sleeping',
+    )
+  })
+
+  it('shows waiting for CI completion when auto CI is on with pending checks', () => {
+    chatSteeringState.autoSteerCiFailures = true
+    vi.mocked(useChatExecutions).mockReturnValue({
+      data: [
+        {
+          ...completedExecution(),
+          completedAt: null,
+          environmentStatus: 'CONNECTED',
+          harness: 'OPENCODE',
+          latestPullRequest: {
+            prChecksState: 'PENDING',
+            prNumber: 42,
+            prStatus: 'OPEN',
+          },
+          status: 'IDLE',
+        },
+      ],
+      refetch: vi.fn(),
+    } as unknown as ReturnType<typeof useChatExecutions>)
+
+    renderView()
+
+    expect(screen.getByTestId('transient-activity-status-label')).toHaveTextContent(
+      /waiting for CI completion/,
+    )
+  })
+
+  it('hides waiting for CI completion when auto CI is off', () => {
+    vi.mocked(useChatExecutions).mockReturnValue({
+      data: [
+        {
+          ...completedExecution(),
+          completedAt: null,
+          environmentStatus: 'CONNECTED',
+          harness: 'OPENCODE',
+          latestPullRequest: {
+            prChecksState: 'PENDING',
+            prNumber: 42,
+            prStatus: 'OPEN',
+          },
+          status: 'IDLE',
+        },
+      ],
+      refetch: vi.fn(),
+    } as unknown as ReturnType<typeof useChatExecutions>)
+
+    renderView()
+
+    expect(screen.queryByTestId('transient-activity-status-label')).not.toBeInTheDocument()
   })
 
   it('does not render a sleeping banner or manual resume action when asleep', async () => {

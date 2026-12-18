@@ -11,7 +11,6 @@ import { Textarea } from '@/components/ui/textarea'
 import { useSteerExecution } from '@/hooks/use-diff'
 import { useResumeEnvironment } from '@/hooks/use-environments'
 import { canPublishChanges } from '@/lib/execution-api'
-import { cn } from '@/lib/utils'
 import { useDiffReviewStore } from '@/store/diff-review-store'
 
 import { PublishModal } from './publish-modal'
@@ -24,7 +23,6 @@ interface SteeringBarProps {
   environmentStatus?: EnvironmentStatus
   executionId: string
   executionStatus?: ExecutionStatus
-  isAutoHidden?: boolean
   onWake?: () => void
 }
 
@@ -34,7 +32,6 @@ export function SteeringBar({
   environmentStatus,
   executionId,
   executionStatus,
-  isAutoHidden = false,
   onWake,
 }: SteeringBarProps) {
   const [promptText, setPromptText] = useState('')
@@ -117,15 +114,8 @@ export function SteeringBar({
   }
 
   return (
-    <div
-      className={cn(
-        'pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center p-3 transition-all duration-300 md:absolute',
-        'pb-[max(0.75rem,env(safe-area-inset-bottom))]',
-        isAutoHidden && !isFocused && 'translate-y-full opacity-0',
-      )}
-      data-testid="steering-bar"
-    >
-      <div className="pointer-events-auto w-full max-w-4xl">
+    <div className="relative w-full" data-testid="steering-bar">
+      <div className="w-full">
         {executionStatus === 'COMPLETED' ? (
           /* The execution cannot accept steering, so the bar only offers the actions that still work. */
           <div className="border-border/80 bg-card/90 text-muted-foreground flex items-center justify-between gap-3 rounded-full border px-4 py-2 text-xs shadow-xs">

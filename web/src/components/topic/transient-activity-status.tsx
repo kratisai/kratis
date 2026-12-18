@@ -18,6 +18,7 @@ interface TransientActivityStatusProps {
    * Connection state of the sandbox. `PENDING_CONNECT` means the agent is waking up.
    */
   environmentStatus?: EnvironmentStatus
+  isWaitingForCi?: boolean
 }
 
 /**
@@ -28,6 +29,7 @@ export function TransientActivityStatus({
   activity,
   agentName,
   environmentStatus,
+  isWaitingForCi = false,
 }: TransientActivityStatusProps) {
   const name = agentName?.trim() || FALLBACK_AGENT_NAME
 
@@ -36,6 +38,17 @@ export function TransientActivityStatus({
       <StatusBar>
         <Loader2 aria-hidden className="h-3.5 w-3.5 shrink-0 animate-spin" />
         <span data-testid="transient-activity-status-label">{name} is waking</span>
+      </StatusBar>
+    )
+  }
+
+  if (isWaitingForCi) {
+    return (
+      <StatusBar>
+        <Loader2 aria-hidden className="h-3.5 w-3.5 shrink-0 animate-spin" />
+        <span data-testid="transient-activity-status-label">
+          {name} is waiting for CI completion
+        </span>
       </StatusBar>
     )
   }
