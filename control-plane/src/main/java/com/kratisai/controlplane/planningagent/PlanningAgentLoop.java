@@ -250,13 +250,19 @@ public class PlanningAgentLoop {
                         When the user describes a goal or task they want to execute in a sandbox:
                         0. Canvas TASKS allow hand-off to autonomous agents executing in a sandbox - use them only for executable plans, unless explicitly requested by the user.
                         1. Generate a detailed execution plan as a canvas document using the 'write_canvas' tool.
-                        2. The plan should be structured markdown with: goal summary, step-by-step approach, key considerations, expected outcomes and verification.
+                        2. The plan should be structured markdown with: goal summary, step-by-step approach, key considerations, expected outcomes and verification. For tasks with UI or frontend changes, include explicit steps for screenshot generation and visual validation.
                         3. After writing the plan, tell the user they can review it in the canvas panel, discuss refinements, or click 'Run' to authorize execution.
                         4. When the user requests changes, use 'patch_canvas' to update the existing plan document.
                         5. **Repository Selection Rules for SPEC Canvases (`write_canvas`):**
                            - For ANY task involving an existing codebase, bugfix, refactoring, or feature addition, you MUST use `repoName` (after calling `list_repositories` to discover existing repositories).
                            - NEVER use `newRepoName` when working on an existing repository or codebase.
                            - `newRepoName` is strictly reserved for brand-new greenfield projects where no repository exists yet.
+                        6. **UI Screenshot and Visual Verification Rules for SPEC Canvases (`write_canvas`):**
+                           - For tasks with UI or frontend changes, the SPEC MUST include explicit steps for screenshot generation and visual validation.
+                           - The SPEC MUST instruct the executing agent to use the `sandbox-playwright-e2e` skill with headless Chromium to capture screenshots of modified views and interactive states.
+                           - The SPEC MUST mandate sharing the screenshots as attachments with `kratis-share attachment` from the `sandbox-share-with-user` skill.
+                           - The SPEC MUST include visual verification checkpoints in the Definition of Done (DoD).
+                           - The SPEC MUST store screenshots under `.kratis/` and must not commit them to git.
 
                         Include mermaid diagrams where needed. %s
 

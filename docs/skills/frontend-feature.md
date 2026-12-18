@@ -48,6 +48,15 @@ Automated tests are mandatory — always add and update them. Place tests in `we
 See [`web-frontend-testing.md`](web-frontend-testing.md) for the full testing hierarchy,
 support helpers, integration-test template, and anti-patterns.
 
+## Visual Verification & Screenshots
+
+UI changes require visual verification in a real browser. Use the `sandbox-playwright-e2e` skill
+to run Playwright with headless Chromium. Capture screenshots of each modified view and dialog.
+Verify that the screenshots show the intended layout, content, and interactive state. Save the
+screenshots under `.kratis/` (git-excluded). Share the screenshots with the user through
+`kratis-share attachment` from the `sandbox-share-with-user` skill. Do not commit screenshots or
+browser output to git.
+
 ## Patterns
 ### Component Extraction
 Extract sub-components when a view exceeds ~100 lines or contains dialogs, forms, or repeated card/list patterns. 

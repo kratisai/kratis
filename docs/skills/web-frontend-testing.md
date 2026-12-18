@@ -243,3 +243,17 @@ cd web && npm run test -- tests/integration/my-feature-flow.test.tsx
 # Coverage report
 cd web && npm run coverage
 ```
+
+## Visual Screenshots
+
+For UI changes, capture visual evidence with Playwright in headless Chromium. Use the
+`sandbox-playwright-e2e` skill. Save screenshots under `.kratis/` (git-excluded), for example
+`.kratis/test-results/`. Capture each modified view and dialog. Share each screenshot with
+`kratis-share attachment` from the `sandbox-share-with-user` skill. Do not commit screenshots
+or Playwright artifacts.
+
+```bash
+mkdir -p .kratis/test-results
+npx playwright test --output .kratis/test-results
+kratis-share attachment --file .kratis/test-results/home.png --title "Home view"
+```
