@@ -332,6 +332,86 @@ describe('ActivityElicitation multi-question form', () => {
     expect(screen.getByText('Feedback: Keep diffs focused')).toBeInTheDocument()
   })
 
+  it('parses legacy consultation prefixes into headline and assessment', () => {
+    const legacyActivity: ElicitationActivity = {
+      ...structuredActivity,
+      message:
+        'PR feedback: Reviewer asked for a null check.\n\nAgent assessment: Evidence shows it is valid.',
+    }
+
+    renderWithProviders(<ActivityElicitation activity={legacyActivity} executionId="exec-1" />)
+
+    expect(screen.getByText('Reviewer asked for a null check.')).toBeInTheDocument()
+    expect(screen.getByText('Evidence shows it is valid.')).toBeInTheDocument()
+    expect(screen.queryByText(/PR feedback:/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Agent assessment:/)).not.toBeInTheDocument()
+  })
+
+  it('splits a clean consultation message into headline and assessment', () => {
+    const cleanActivity: ElicitationActivity = {
+      ...structuredActivity,
+      message: 'Reviewer asked for a null check.\n\nEvidence shows it is valid.',
+    }
+
+    renderWithProviders(<ActivityElicitation activity={cleanActivity} executionId="exec-1" />)
+
+    expect(screen.getByText('Reviewer asked for a null check.')).toBeInTheDocument()
+    expect(screen.getByText('Evidence shows it is valid.')).toBeInTheDocument()
+  })
+
+  it('hides boilerplate reply descriptions and keeps an accessible reply label', async () => {
+    const boilerplateActivity: ElicitationActivity = {
+      ...structuredActivity,
+      questions: [
+        {
+          ...structuredActivity.questions![0],
+          options: [
+            {
+              description: 'Posts the drafted reply to the review thread.',
+              id: 'reply',
+              kind: 'reply',
+              label: 'Post reply',
+              reply: {
+                body: 'Validated at controller boundary.',
+                prNumber: 42,
+                threadId: 't-1',
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    const { user } = renderWithProviders(
+      <ActivityElicitation activity={boilerplateActivity} executionId="exec-1" />,
+    )
+
+    expect(
+      screen.queryByText('Posts the drafted reply to the review thread.'),
+    ).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('radio', { name: /Post reply/i }))
+
+    expect(screen.getByText('PR reply text', { selector: 'label' })).toHaveClass('sr-only')
+    const replyBox = screen.getByLabelText('PR reply text')
+    expect(replyBox).toHaveClass('min-h-[36px]')
+    expect(replyBox).toHaveValue('Validated at controller boundary.')
+  })
+
+  it('accepts multi-line input in the custom answer field', async () => {
+    const { user } = renderWithProviders(
+      <ActivityElicitation activity={structuredActivity} executionId="exec-1" />,
+    )
+
+    await user.click(screen.getByRole('radio', { name: /Other/i }))
+    const customAnswer = screen.getByLabelText('Null check in FooService custom answer')
+    expect(customAnswer).toHaveClass('min-h-[36px]')
+
+    await user.type(customAnswer, 'Line one{enter}Line two')
+
+    expect(customAnswer).toHaveValue('Line one\nLine two')
+  })
+
   it('preserves drafted custom and reply text when switching radio options', async () => {
     const switchingActivity: ElicitationActivity = {
       actionId: 'action-draft',
