@@ -111,6 +111,18 @@ func shouldRunPrCLI(args []string) ([]string, bool) {
 	return nil, false
 }
 
+// shouldRunSkillCLI reports whether os.Args invokes the kratis-skill CLI alias or subcommand,
+// returning the CLI argument slice when true.
+func shouldRunSkillCLI(args []string) ([]string, bool) {
+	if len(args) > 0 && filepath.Base(args[0]) == "kratis-skill" {
+		return args[1:], true
+	}
+	if len(args) > 1 && args[1] == "skill" {
+		return args[2:], true
+	}
+	return nil, false
+}
+
 func main() {
 	// Background git reads (diff-check status hashes, publish preview) must never
 	// opportunistically write .git/index.lock, or they collide with the publish
@@ -125,6 +137,9 @@ func main() {
 	}
 	if prArgs, ok := shouldRunPrCLI(os.Args); ok {
 		os.Exit(rpc.RunPrCLI(prArgs, os.Stdout, os.Stderr))
+	}
+	if skillArgs, ok := shouldRunSkillCLI(os.Args); ok {
+		os.Exit(rpc.RunSkillCLI(skillArgs, os.Stdout, os.Stderr))
 	}
 
 	cfg, err := ParseConfig(os.Args[1:])

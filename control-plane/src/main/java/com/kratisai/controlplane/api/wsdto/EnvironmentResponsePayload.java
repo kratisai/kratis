@@ -18,6 +18,8 @@ public sealed interface EnvironmentResponsePayload
                 EnvironmentResponsePayload.GitTokenResult,
                 EnvironmentResponsePayload.PreviewResult,
                 EnvironmentResponsePayload.AttachmentResult,
+                EnvironmentResponsePayload.TeamSkillListResult,
+                EnvironmentResponsePayload.TeamSkillShowResult,
                 EnvironmentResponsePayload.PrActivityResult,
                 EnvironmentResponsePayload.PrActivityItemResult {
 
@@ -168,6 +170,49 @@ public sealed interface EnvironmentResponsePayload
 
         public AttachmentResult(String attachmentId, String viewUrl) {
             this(EnvironmentResultType.ENV_ATTACHMENT, AttachmentStatus.PUBLISHED, attachmentId, viewUrl);
+        }
+    }
+
+    /** One enabled team skill as listed for the session team. */
+    record TeamSkillSummary(
+            @JsonProperty("name") String name,
+            @JsonProperty("description") String description,
+            @JsonProperty("enabled") boolean enabled,
+            @JsonProperty("updatedAt") String updatedAt) {
+        public TeamSkillSummary {
+            Objects.requireNonNull(name, "name is required");
+            Objects.requireNonNull(description, "description is required");
+        }
+    }
+
+    record TeamSkillListResult(
+            @JsonProperty("type") EnvironmentResultType type,
+            @JsonProperty("skills") List<TeamSkillSummary> skills) implements EnvironmentResponsePayload {
+        public TeamSkillListResult {
+            Objects.requireNonNull(type, "type is required");
+            Objects.requireNonNull(skills, "skills is required");
+            skills = List.copyOf(skills);
+        }
+
+        public TeamSkillListResult(List<TeamSkillSummary> skills) {
+            this(EnvironmentResultType.ENV_TEAM_SKILL_LIST, skills);
+        }
+    }
+
+    record TeamSkillShowResult(
+            @JsonProperty("type") EnvironmentResultType type,
+            @JsonProperty("name") String name,
+            @JsonProperty("description") String description,
+            @JsonProperty("enabled") boolean enabled,
+            @JsonProperty("checksumSha256") String checksumSha256,
+            @JsonProperty("createdAt") String createdAt,
+            @JsonProperty("updatedAt") String updatedAt)
+            implements EnvironmentResponsePayload {
+        public TeamSkillShowResult {
+            Objects.requireNonNull(type, "type is required");
+            Objects.requireNonNull(name, "name is required");
+            Objects.requireNonNull(description, "description is required");
+            Objects.requireNonNull(checksumSha256, "checksumSha256 is required");
         }
     }
 

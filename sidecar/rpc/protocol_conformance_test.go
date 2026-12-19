@@ -386,6 +386,9 @@ var enumClosedSets = map[string][]string{
 	"kratis-connector/rpc.PreviewStatus":            {"published"},
 	"kratis-connector/rpc.AttachmentResultType":     {"env_attachment"},
 	"kratis-connector/rpc.AttachmentStatus":         {"published"},
+	"kratis-connector/rpc.ReadFileBytesEncoding":    {"base64"},
+	"kratis-connector/rpc.TeamSkillListResultType":  {"env_team_skill_list"},
+	"kratis-connector/rpc.TeamSkillShowResultType":  {"env_team_skill_show"},
 }
 
 func stringsOf[T ~string](values []T) []string {

@@ -284,6 +284,30 @@ properties:
               displayName:
                 type: string
             additionalProperties: false
+          skillWrite:
+            type: object
+            description: Present when this approval gates a staged team-skill write. The archive stays staged in the connector's state root until the decision is consumed; the control plane reads it back only after approval.
+            required:
+            - path
+            - sha256
+            - sizeBytes
+            - name
+            properties:
+              path:
+                type: string
+                description: Absolute path of the staged archive inside the connector state root.
+              sha256:
+                type: string
+                pattern: "^[0-9a-f]{64}$"
+                description: SHA-256 of the staged archive at staging time.
+              sizeBytes:
+                type: integer
+                minimum: 1
+              name:
+                type: string
+              description:
+                type: string
+            additionalProperties: false
         additionalProperties: true
       prNumber:
         type: integer

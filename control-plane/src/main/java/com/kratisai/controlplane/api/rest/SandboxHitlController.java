@@ -19,6 +19,7 @@ import com.kratisai.controlplane.model.SandboxExecutionActivity;
 import com.kratisai.controlplane.model.SandboxExecutionStatus;
 import com.kratisai.controlplane.model.User;
 import com.kratisai.controlplane.model.event.SandboxExecutionHitlResolvedEvent;
+import com.kratisai.controlplane.model.event.SandboxExecutionStagedSkillWriteDecidedEvent;
 import com.kratisai.controlplane.model.event.TeamEntityChangedEvent;
 import com.kratisai.controlplane.model.event.TeamEntityType;
 import com.kratisai.controlplane.repository.HitlRuleRepository;
@@ -278,6 +279,10 @@ public class SandboxHitlController {
             persistRememberedRules(request, response, execution, teamId, resolvingUser);
         }
 
+        if (kind == HitlKind.APPROVAL && hitl.skillWrite() != null) {
+            eventPublisher.publishEvent(
+                    new SandboxExecutionStagedSkillWriteDecidedEvent(teamId, execution.getId(), request.actionId()));
+        }
         eventPublisher.publishEvent(new SandboxExecutionHitlResolvedEvent(
                 teamId,
                 new HitlResolution(

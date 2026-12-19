@@ -24,7 +24,8 @@ public record ActivityHitl(
         @JsonProperty("response") HitlResponse response,
         @JsonProperty("optionId") String optionId,
         @JsonProperty("content") Map<String, Object> content,
-        @JsonProperty("resolvedBy") HitlResolver resolvedBy) {
+        @JsonProperty("resolvedBy") HitlResolver resolvedBy,
+        @JsonProperty("skillWrite") SkillWriteStaged skillWrite) {
 
     public static ActivityHitl from(HitlRequestSnapshot request, HitlState state) {
         return new ActivityHitl(
@@ -42,7 +43,8 @@ public record ActivityHitl(
                 null,
                 null,
                 null,
-                null);
+                null,
+                request.skillWrite());
     }
 
     /** Minimal history row when the request snapshot was never persisted. */
@@ -62,7 +64,8 @@ public record ActivityHitl(
                 resolution.response(),
                 resolution.optionId(),
                 resolution.content(),
-                resolution.resolvedBy());
+                resolution.resolvedBy(),
+                null);
     }
 
     public ActivityHitl withResolution(HitlResolution resolution) {
@@ -81,6 +84,7 @@ public record ActivityHitl(
                 resolution.response(),
                 resolution.optionId(),
                 resolution.content(),
-                resolution.resolvedBy());
+                resolution.resolvedBy(),
+                skillWrite);
     }
 }

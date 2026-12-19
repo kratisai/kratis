@@ -90,6 +90,34 @@ methods:
     name: result
     schema:
       $ref: ./schemas/results/attachment.schema.yaml
+- name: env.team_skill_list
+  summary: List the enabled team skills for the session team
+  description: The sidecar asks the control plane to list the enabled team skills of the team the session's environment belongs to, sorted by name.
+  x-kratis-direction: connector-to-control-plane
+  x-kratis-message-kind: request
+  params:
+  - name: params
+    required: true
+    schema:
+      $ref: ./schemas/requests/team_skill_list.schema.yaml
+  result:
+    name: result
+    schema:
+      $ref: ./schemas/results/team_skill_list.schema.yaml
+- name: env.team_skill_show
+  summary: Fetch one team skill's metadata by name
+  description: The sidecar asks the control plane for the metadata of one team skill (including its content checksum) of the team the session's environment belongs to.
+  x-kratis-direction: connector-to-control-plane
+  x-kratis-message-kind: request
+  params:
+  - name: params
+    required: true
+    schema:
+      $ref: ./schemas/requests/team_skill_show.schema.yaml
+  result:
+    name: result
+    schema:
+      $ref: ./schemas/results/team_skill_show.schema.yaml
 - name: env.pr_activity
   summary: List the pull request activity feed
   description: The sidecar asks the control plane to list the normalized pull request activity feed (review threads, discussion comments, reviews, CI checks and commit statuses), most recent first, paginated. Credentials stay in the control plane; bodies are excluded (use env.pr_activity_item for the full body).
@@ -315,6 +343,20 @@ methods:
     name: result
     schema:
       $ref: ./schemas/results/cancel_agent.schema.yaml
+- name: env.read_file_bytes
+  summary: Read raw bytes of a file staged in the connector state root
+  description: The control plane reads back a file the connector staged there (e.g. a team-skill archive awaiting HITL approval). Paths must resolve inside the connector's state root; bytes are capped by maxBytes and returned base64-encoded. When deleteAfterRead is true the file is removed after a successful read.
+  x-kratis-direction: control-plane-to-connector
+  x-kratis-message-kind: request
+  params:
+  - name: params
+    required: true
+    schema:
+      $ref: ./schemas/requests/read_file_bytes.schema.yaml
+  result:
+    name: result
+    schema:
+      $ref: ./schemas/results/read_file_bytes.schema.yaml
 - name: env.read_file_slice
   summary: Read slice of lines from a workspace file for hunk expansion
   x-kratis-direction: control-plane-to-connector

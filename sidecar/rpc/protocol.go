@@ -276,16 +276,29 @@ type HitlActivityParams struct {
 	ExecutionID string   `json:"executionId"`
 
 	// kind=approval
-	Command   string                 `json:"command,omitempty"`
-	Title     string                 `json:"title,omitempty"`
-	ToolKind  string                 `json:"toolKind,omitempty"`
-	Options   []PermissionOption     `json:"options,omitempty"`
-	Diff      *acp.ActivityDiff      `json:"diff,omitempty"`
-	Locations []acp.ActivityLocation `json:"locations,omitempty"`
+	Command    string                 `json:"command,omitempty"`
+	Title      string                 `json:"title,omitempty"`
+	ToolKind   string                 `json:"toolKind,omitempty"`
+	Options    []PermissionOption     `json:"options,omitempty"`
+	Diff       *acp.ActivityDiff      `json:"diff,omitempty"`
+	Locations  []acp.ActivityLocation `json:"locations,omitempty"`
+	SkillWrite *SkillWriteStaged      `json:"skillWrite,omitempty"`
 
 	// kind=question
 	Form      map[string]any `json:"form,omitempty"`
 	Questions []Question     `json:"questions,omitempty"`
+}
+
+// SkillWriteStaged is present on an approval HITL request that gates a team-skill
+// write the connector already staged in its state root. The control plane reads the
+// staged archive back only after the approval, verifies SHA-256 and size against this
+// snapshot, and persists it. The sidecar never receives the approval decision.
+type SkillWriteStaged struct {
+	Path        string `json:"path"`
+	Sha256      string `json:"sha256"`
+	SizeBytes   int    `json:"sizeBytes"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 }
 
 // HitlResponse is the user's answer to a HITL request.
@@ -573,6 +586,28 @@ type ReadFileSliceResult struct {
 	Lines     []string `json:"lines"`
 }
 
+// ReadFileBytesParams is the parameters payload for env.read_file_bytes. The
+// control plane reads raw bytes of a file staged in the connector's state root.
+type ReadFileBytesParams struct {
+	Path            string `json:"path"`
+	MaxBytes        int    `json:"maxBytes"`
+	ExecutionID     string `json:"executionId,omitempty"`
+	DeleteAfterRead bool   `json:"deleteAfterRead,omitempty"`
+}
+
+// ReadFileBytesEncoding is the closed set of env.read_file_bytes result encodings.
+type ReadFileBytesEncoding string
+
+const ReadFileBytesEncodingBase64 ReadFileBytesEncoding = "base64"
+
+// ReadFileBytesResult is the success response payload for env.read_file_bytes.
+type ReadFileBytesResult struct {
+	Path      string                `json:"path"`
+	SizeBytes int                   `json:"sizeBytes"`
+	Encoding  ReadFileBytesEncoding `json:"encoding"`
+	Data      string                `json:"data"`
+}
+
 // GetLogsParams is the parameters payload for env.get_logs.
 type GetLogsParams struct {
 	TailLines int `json:"tailLines"`
@@ -784,6 +819,52 @@ type AttachmentResult struct {
 	Status       AttachmentStatus     `json:"status"`
 	AttachmentID string               `json:"attachmentId,omitempty"`
 	ViewURL      string               `json:"viewUrl,omitempty"`
+}
+
+// TeamSkillListParams is the parameters payload for env.team_skill_list.
+type TeamSkillListParams struct {
+	ExecutionID string `json:"executionId,omitempty"`
+}
+
+// TeamSkillListResultType is the wire "type" of an env.team_skill_list result.
+type TeamSkillListResultType string
+
+const TeamSkillListResultTypeEnvTeamSkillList TeamSkillListResultType = "env_team_skill_list"
+
+// TeamSkillSummary is one enabled team skill as reported by env.team_skill_list.
+type TeamSkillSummary struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
+	UpdatedAt   string `json:"updatedAt,omitempty"`
+}
+
+// TeamSkillListResult is the success response payload for env.team_skill_list.
+type TeamSkillListResult struct {
+	Type   TeamSkillListResultType `json:"type"`
+	Skills []TeamSkillSummary      `json:"skills"`
+}
+
+// TeamSkillShowParams is the parameters payload for env.team_skill_show.
+type TeamSkillShowParams struct {
+	ExecutionID string `json:"executionId,omitempty"`
+	Name        string `json:"name"`
+}
+
+// TeamSkillShowResultType is the wire "type" of an env.team_skill_show result.
+type TeamSkillShowResultType string
+
+const TeamSkillShowResultTypeEnvTeamSkillShow TeamSkillShowResultType = "env_team_skill_show"
+
+// TeamSkillShowResult is the success response payload for env.team_skill_show.
+type TeamSkillShowResult struct {
+	Type           TeamSkillShowResultType `json:"type"`
+	Name           string                  `json:"name"`
+	Description    string                  `json:"description"`
+	Enabled        bool                    `json:"enabled"`
+	ChecksumSha256 string                  `json:"checksumSha256"`
+	CreatedAt      string                  `json:"createdAt,omitempty"`
+	UpdatedAt      string                  `json:"updatedAt,omitempty"`
 }
 
 // PrActivityParams is the parameters payload for env.pr_activity. The sidecar

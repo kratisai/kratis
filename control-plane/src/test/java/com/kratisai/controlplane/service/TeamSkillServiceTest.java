@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -159,6 +160,126 @@ class TeamSkillServiceTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("must match its location 'wrapper'");
         verify(blobStorageService, never()).putObject(any(), any(byte[].class), any());
+    }
+
+    @Test
+    void writeSkillFromSandboxCreatesNewSkill() throws Exception {
+        byte[] archive = rawSkillArchive("lint", "name: lint\ndescription: Run lint\n");
+        when(teamSkillRepository.findByTeamIdAndName(TEAM_ID, "lint")).thenReturn(Optional.empty());
+        when(teamRepository.findById(TEAM_ID)).thenReturn(Optional.of(team()));
+        when(teamSkillRepository.saveAndFlush(any(TeamSkill.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        TeamSkillWriteResult result = service.writeSkillFromSandbox(TEAM_ID, archive);
+
+        assertThat(result.status()).isEqualTo(TeamSkillWriteResult.Status.CREATED);
+        assertThat(result.name()).isEqualTo("lint");
+        assertThat(result.checksumSha256()).matches("[a-f0-9]{64}");
+
+        ArgumentCaptor<byte[]> content = ArgumentCaptor.forClass(byte[].class);
+        verify(blobStorageService)
+                .putObject(eq("skills/teams/" + TEAM_ID + "/lint.tar.gz"), content.capture(), eq("application/gzip"));
+        assertThat(result.checksumSha256()).isEqualTo(archiveService.sha256(content.getValue()));
+
+        ArgumentCaptor<TeamSkill> saved = ArgumentCaptor.forClass(TeamSkill.class);
+        verify(teamSkillRepository).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getDescription()).isEqualTo("Run lint");
+        assertThat(saved.getValue().isEnabled()).isTrue();
+        assertThat(saved.getValue().getBlobPath()).isEqualTo("skills/teams/" + TEAM_ID + "/lint.tar.gz");
+        verify(eventPublisher).publishEvent(new TeamEntityChangedEvent(TEAM_ID, TeamEntityType.SKILLS));
+    }
+
+    @Test
+    void writeSkillFromSandboxUpdatesExistingSkillInPlace() throws Exception {
+        TeamSkill existing = skill(TEAM_ID, "lint");
+        existing.setDescription("Old description");
+        existing.setEnabled(false);
+        byte[] archive = rawSkillArchive("lint", "name: lint\ndescription: New description\n");
+        when(teamSkillRepository.findByTeamIdAndName(TEAM_ID, "lint")).thenReturn(Optional.of(existing));
+        when(teamRepository.findById(TEAM_ID)).thenReturn(Optional.of(team()));
+        when(teamSkillRepository.saveAndFlush(any(TeamSkill.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        TeamSkillWriteResult result = service.writeSkillFromSandbox(TEAM_ID, archive);
+
+        assertThat(result.status()).isEqualTo(TeamSkillWriteResult.Status.UPDATED);
+        assertThat(result.name()).isEqualTo("lint");
+        ArgumentCaptor<TeamSkill> saved = ArgumentCaptor.forClass(TeamSkill.class);
+        verify(teamSkillRepository).saveAndFlush(saved.capture());
+        assertThat(saved.getValue()).isSameAs(existing);
+        assertThat(saved.getValue().getDescription()).isEqualTo("New description");
+        assertThat(saved.getValue().isEnabled())
+                .as("Sandbox write must not flip the enabled flag of an existing skill")
+                .isFalse();
+        assertThat(saved.getValue().getChecksumSha256()).isEqualTo(result.checksumSha256());
+        verify(eventPublisher).publishEvent(new TeamEntityChangedEvent(TEAM_ID, TeamEntityType.SKILLS));
+    }
+
+    @Test
+    void writeSkillFromSandboxRejectsDescriptionOverLimit() throws Exception {
+        String longDescription = "d".repeat(256);
+        byte[] archive = rawSkillArchive("lint", "name: lint\ndescription: " + longDescription + "\n");
+
+        assertThatThrownBy(() -> service.writeSkillFromSandbox(TEAM_ID, archive))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("255");
+        verify(teamSkillRepository, never()).saveAndFlush(any());
+        verify(blobStorageService, never()).putObject(any(), any(byte[].class), any());
+    }
+
+    @Test
+    void writeSkillFromSandboxAcceptsDescriptionAtLimit() throws Exception {
+        String maxDescription = "d".repeat(255);
+        byte[] archive = rawSkillArchive("lint", "name: lint\ndescription: " + maxDescription + "\n");
+        when(teamSkillRepository.findByTeamIdAndName(TEAM_ID, "lint")).thenReturn(Optional.empty());
+        when(teamRepository.findById(TEAM_ID)).thenReturn(Optional.of(team()));
+        when(teamSkillRepository.saveAndFlush(any(TeamSkill.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        TeamSkillWriteResult result = service.writeSkillFromSandbox(TEAM_ID, archive);
+
+        assertThat(result.status()).isEqualTo(TeamSkillWriteResult.Status.CREATED);
+    }
+
+    @Test
+    void writeSkillFromSandboxUniqueConstraintViolationDoesNotTouchBlob() throws Exception {
+        byte[] archive = rawSkillArchive("lint", "name: lint\ndescription: Run lint\n");
+        when(teamSkillRepository.findByTeamIdAndName(TEAM_ID, "lint")).thenReturn(Optional.empty());
+        when(teamRepository.findById(TEAM_ID)).thenReturn(Optional.of(team()));
+        when(teamSkillRepository.saveAndFlush(any(TeamSkill.class)))
+                .thenThrow(new DataIntegrityViolationException(
+                        "duplicate", new java.sql.SQLException("duplicate key value", "23505")));
+
+        assertThatThrownBy(() -> service.writeSkillFromSandbox(TEAM_ID, archive))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Team skill already exists");
+        verify(blobStorageService, never()).putObject(any(), any(byte[].class), any());
+    }
+
+    @Test
+    void writeSkillFromSandboxNonUniqueIntegrityViolationIsNotReportedAsAlreadyExists() throws Exception {
+        byte[] archive = rawSkillArchive("lint", "name: lint\ndescription: Run lint\n");
+        when(teamSkillRepository.findByTeamIdAndName(TEAM_ID, "lint")).thenReturn(Optional.empty());
+        when(teamRepository.findById(TEAM_ID)).thenReturn(Optional.of(team()));
+        when(teamSkillRepository.saveAndFlush(any(TeamSkill.class)))
+                .thenThrow(new DataIntegrityViolationException(
+                        "value too long", new java.sql.SQLException("value too long", "22001")));
+
+        assertThatThrownBy(() -> service.writeSkillFromSandbox(TEAM_ID, archive))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Unable to save team skill");
+        verify(blobStorageService, never()).putObject(any(), any(byte[].class), any());
+    }
+
+    @Test
+    void writeSkillFromSandboxRejectsArchiveWithoutDescription() throws Exception {
+        byte[] archive = rawSkillArchive("lint", "name: lint\n");
+
+        assertThatThrownBy(() -> service.writeSkillFromSandbox(TEAM_ID, archive))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("requires a description");
+        verify(blobStorageService, never()).putObject(any(), any(byte[].class), any());
+        verify(teamSkillRepository, never()).saveAndFlush(any());
     }
 
     @Test

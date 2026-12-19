@@ -1,0 +1,20 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: ReadFileBytesParams
+type: object
+required:
+- path
+- maxBytes
+properties:
+  path:
+    type: string
+    description: Absolute path of the file to read. The connector only serves paths inside its state root.
+  maxBytes:
+    type: integer
+    minimum: 1
+    description: Hard cap on the number of bytes returned and on the file being read.
+  executionId:
+    type: string
+  deleteAfterRead:
+    type: boolean
+    description: Remove the file after a successful read.
+additionalProperties: false

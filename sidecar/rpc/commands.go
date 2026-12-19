@@ -13,11 +13,11 @@ import (
 
 // volatileSocketEnvVars are per-process socket variables that must never
 // persist in the shared env file: each sidecar restart generates fresh paths.
-var volatileSocketEnvVars = []string{CliSocketEnvVar, ShareSocketEnvVar, PrSocketEnvVar}
+var volatileSocketEnvVars = []string{CliSocketEnvVar, ShareSocketEnvVar, PrSocketEnvVar, SkillSocketEnvVar}
 
 // volatileSocketEnvPattern matches the export/declare line for any volatile socket variable
 // without matching unrelated exported variables whose values happen to mention the name.
-const volatileSocketEnvPattern = `^(declare -x |export )?KRATIS_(CLI|SHARE|PR)_SOCKET=`
+const volatileSocketEnvPattern = `^(declare -x |export )?KRATIS_(CLI|SHARE|PR|SKILL)_SOCKET=`
 
 func persistEnvWriteSnippet(path string) string {
 	return fmt.Sprintf("{ export -p | grep -vE '%s' || true; } > %s", volatileSocketEnvPattern, path)

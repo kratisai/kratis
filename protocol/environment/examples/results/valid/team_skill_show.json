@@ -1,0 +1,9 @@
+{
+  "type": "env_team_skill_show",
+  "name": "conventional-commits",
+  "description": "Write commit subjects in the conventional commits format",
+  "enabled": true,
+  "checksumSha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  "createdAt": "2026-11-20T09:00:00Z",
+  "updatedAt": "2026-12-01T10:30:00Z"
+}

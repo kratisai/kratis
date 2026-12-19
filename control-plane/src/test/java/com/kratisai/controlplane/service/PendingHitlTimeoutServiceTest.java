@@ -107,6 +107,7 @@ class PendingHitlTimeoutServiceTest {
                 null,
                 null,
                 null,
+                null,
                 null);
         return ActivityDetail.empty().withHitl(hitl);
     }
@@ -288,6 +289,7 @@ class PendingHitlTimeoutServiceTest {
                 null,
                 null,
                 null,
+                null,
                 null);
         ActivityDetail resolvedDetail = ActivityDetail.empty().withHitl(resolved);
 
@@ -339,6 +341,7 @@ class PendingHitlTimeoutServiceTest {
                         null,
                         true,
                         List.of(new HitlQuestionOption("custom", "Other", null, QuestionOptionKind.CUSTOM, null)))),
+                null,
                 null,
                 null,
                 null,

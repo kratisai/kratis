@@ -151,6 +151,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 null,
+                null,
                 null);
     }
 
@@ -318,6 +319,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 null,
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
@@ -351,6 +353,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "Remove",
                 "execute",
                 List.of(),
+                null,
                 null,
                 null,
                 null,
@@ -388,6 +391,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "Run rm -rf /",
                 "execute",
                 defaultOptions(),
+                null,
                 null,
                 null,
                 null,
@@ -473,6 +477,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 null,
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
@@ -494,6 +499,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 HitlKind.APPROVAL,
                 UUID.randomUUID().toString(),
                 " ",
+                null,
                 null,
                 null,
                 null,
@@ -529,6 +535,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 Map.of("type", "object", "properties", Map.of("target", Map.of("type", "string"))),
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
@@ -563,6 +570,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 Map.of("type", "object", "properties", Map.of("target", Map.of("type", "string"))),
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
@@ -590,6 +598,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "Run ls",
                 "execute",
                 defaultOptions(),
+                null,
                 null,
                 null,
                 null,
@@ -622,6 +631,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 Map.of("type", "object", "properties", Map.of("target", Map.of("type", "string"))),
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
@@ -800,6 +810,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 null,
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
@@ -920,6 +931,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 null,
+                null,
                 null);
     }
 
@@ -1014,6 +1026,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 null,
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-err");
@@ -1048,6 +1061,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "Remove root",
                 "execute",
                 List.of(),
+                null,
                 null,
                 null,
                 null,
@@ -1088,6 +1102,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 null,
+                null,
                 null);
         JsonRpcInboundRequest request = new JsonRpcInboundRequest(
                 EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-err");
@@ -1125,7 +1140,8 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 null,
-                List.of(questions));
+                List.of(questions),
+                null);
     }
 
     @Test
@@ -1137,6 +1153,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 "Nothing to ask",
                 HitlKind.QUESTION,
                 stubbedExecutionId().toString(),
+                null,
                 null,
                 null,
                 null,
@@ -1169,6 +1186,7 @@ class EnvironmentHitlActivityRpcHandlerTest {
                 null,
                 null,
                 Map.of("type", "object", "properties", Map.of("target", Map.of("type", "string"))),
+                null,
                 null);
 
         assertThatCode(() -> handler.handle(sessionId, null, params).blockLast())

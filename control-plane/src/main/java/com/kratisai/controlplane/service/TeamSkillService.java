@@ -11,8 +11,10 @@ import com.kratisai.controlplane.repository.TeamSkillRepository;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -32,6 +34,8 @@ public class TeamSkillService {
     private static final Logger logger = LoggerFactory.getLogger(TeamSkillService.class);
 
     private static final long MAX_ARCHIVE_BYTES = 10L * 1024 * 1024;
+
+    private static final int TEAM_SKILL_MAX_DESCRIPTION_LENGTH = 255;
 
     private final TeamSkillRepository teamSkillRepository;
     private final TeamRepository teamRepository;
@@ -56,6 +60,101 @@ public class TeamSkillService {
         this.archiveService = archiveService;
         this.frontmatterParser = frontmatterParser;
         this.eventPublisher = eventPublisher;
+    }
+
+    /**
+     * Validate a sandbox-uploaded skill archive and upsert the team skill it carries. Creates the
+     * skill when the team has none with the same name, otherwise replaces description, checksum, and
+     * archive blob in place. Publishes {@link TeamEntityChangedEvent}.
+     */
+    @Transactional
+    public TeamSkillWriteResult writeSkillFromSandbox(UUID teamId, byte[] archiveBytes) {
+        Objects.requireNonNull(teamId, "teamId is required");
+        Objects.requireNonNull(archiveBytes, "archiveBytes is required");
+        if (archiveBytes.length > MAX_ARCHIVE_BYTES) {
+            throw new IllegalArgumentException("Skill archive is too large");
+        }
+        archiveService.validate(archiveBytes);
+
+        Path tempDirectory = null;
+        try {
+            tempDirectory = Files.createTempDirectory("kratis-skill-sandbox-");
+            archiveService.extract(archiveBytes, tempDirectory);
+            Path skillRoot = locateSkillRoot(tempDirectory);
+            String wrapperName = skillRoot.equals(tempDirectory)
+                    ? null
+                    : Optional.ofNullable(skillRoot.getFileName())
+                            .map(Path::toString)
+                            .orElse(null);
+            SkillFrontmatterParser.ParsedSkill skill =
+                    frontmatterParser.parseStrict(skillRoot.resolve("SKILL.md"), wrapperName);
+            validateTeamSkillDescription(skill.description());
+
+            byte[] archive = archiveService.createArchive(skillRoot);
+            String checksum = archiveService.sha256(archive);
+            String blobPath = blobPath(teamId, skill.name());
+
+            Team team = teamRepository
+                    .findById(teamId)
+                    .orElseThrow(() -> new IllegalArgumentException("Team not found: " + teamId));
+            Optional<TeamSkill> existing = teamSkillRepository.findByTeamIdAndName(teamId, skill.name());
+            boolean created = existing.isEmpty();
+
+            TeamSkill entity = existing.orElseGet(TeamSkill::new);
+            entity.setTeam(team);
+            entity.setName(skill.name());
+            entity.setDescription(skill.description());
+            entity.setBlobPath(blobPath);
+            entity.setChecksumSha256(checksum);
+            if (created) {
+                entity.setEnabled(true);
+            }
+            // Flush before writing the blob: a constraint violation never reaches the
+            // deterministic blob path an existing or concurrently committed record may
+            // still reference, so no cleanup delete is needed.
+            try {
+                teamSkillRepository.saveAndFlush(entity);
+            } catch (DataIntegrityViolationException e) {
+                throw new IllegalStateException(
+                        isUniqueConstraintViolation(e)
+                                ? "Team skill already exists: " + skill.name()
+                                : "Unable to save team skill: " + skill.name(),
+                        e);
+            }
+            blobStorageService.putObject(blobPath, archive, "application/gzip");
+            eventPublisher.publishEvent(new TeamEntityChangedEvent(teamId, TeamEntityType.SKILLS));
+            logger.info(
+                    "{} team skill '{}' for team {} from sandbox (checksum {})",
+                    created ? "Created" : "Updated",
+                    skill.name(),
+                    teamId,
+                    checksum);
+            return new TeamSkillWriteResult(
+                    created ? TeamSkillWriteResult.Status.CREATED : TeamSkillWriteResult.Status.UPDATED,
+                    skill.name(),
+                    checksum);
+        } catch (IOException e) {
+            throw new IllegalStateException("Unable to stage skill archive", e);
+        } finally {
+            deleteRecursively(tempDirectory);
+        }
+    }
+
+    /** Enabled team skills of the given team, sorted by name. */
+    @Transactional(readOnly = true)
+    public List<TeamSkill> listEnabledSkills(UUID teamId) {
+        Objects.requireNonNull(teamId, "teamId is required");
+        return teamSkillRepository.findByTeamIdAndEnabledTrue(teamId).stream()
+                .sorted(Comparator.comparing(TeamSkill::getName))
+                .toList();
+    }
+
+    /** One team skill by name, or empty when the team has no such skill. */
+    @Transactional(readOnly = true)
+    public Optional<TeamSkill> findSkillByName(UUID teamId, String name) {
+        Objects.requireNonNull(teamId, "teamId is required");
+        Objects.requireNonNull(name, "name is required");
+        return teamSkillRepository.findByTeamIdAndName(teamId, name);
     }
 
     @Transactional(readOnly = true)
@@ -103,6 +202,7 @@ public class TeamSkillService {
                             .orElse(null);
             SkillFrontmatterParser.ParsedSkill skill =
                     frontmatterParser.parseStrict(skillRoot.resolve("SKILL.md"), wrapperName);
+            validateTeamSkillDescription(skill.description());
 
             if (teamSkillRepository.findByTeamIdAndName(teamId, skill.name()).isPresent()) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Skill already exists");
@@ -187,6 +287,22 @@ public class TeamSkillService {
 
     private static String blobPath(UUID teamId, String skillName) {
         return "skills/teams/" + teamId + "/" + skillName + ".tar.gz";
+    }
+
+    private static void validateTeamSkillDescription(String description) {
+        if (description.codePointCount(0, description.length()) > TEAM_SKILL_MAX_DESCRIPTION_LENGTH) {
+            throw new IllegalArgumentException(
+                    "Skill description must be at most " + TEAM_SKILL_MAX_DESCRIPTION_LENGTH + " characters");
+        }
+    }
+
+    private static boolean isUniqueConstraintViolation(DataIntegrityViolationException e) {
+        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sql && "23505".equals(sql.getSQLState())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void deleteRecursively(Path directory) {

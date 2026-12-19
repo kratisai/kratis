@@ -23,6 +23,7 @@ import com.kratisai.controlplane.model.event.SandboxExecutionActivityEvent;
 import com.kratisai.controlplane.model.event.SandboxExecutionCompleteEvent;
 import com.kratisai.controlplane.model.event.SandboxExecutionHitlRequiredEvent;
 import com.kratisai.controlplane.model.event.SandboxExecutionHitlResolvedEvent;
+import com.kratisai.controlplane.model.event.SandboxExecutionStagedSkillWriteDecidedEvent;
 import com.kratisai.controlplane.repository.SandboxExecutionActivityRepository;
 import com.kratisai.controlplane.repository.SandboxExecutionRepository;
 import java.time.Instant;
@@ -216,6 +217,12 @@ public class ExecutionActivityPersistenceService {
                 reason);
         if (teamId != null) {
             publishActivity(teamId, activity);
+            if (hitl.skillWrite() != null) {
+                // A cancelled staged write never reaches its approval: tell the consumer so the
+                // staged archive is drained instead of lingering in the connector state root.
+                eventPublisher.publishEvent(new SandboxExecutionStagedSkillWriteDecidedEvent(
+                        teamId, activity.getExecutionId(), activity.getActionId()));
+            }
         }
     }
 

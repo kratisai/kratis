@@ -13,7 +13,9 @@ public enum EnvironmentResultType {
     ENV_PREVIEW("env_preview"),
     ENV_ATTACHMENT("env_attachment"),
     ENV_PR_ACTIVITY("env_pr_activity"),
-    ENV_PR_ACTIVITY_ITEM("env_pr_activity_item");
+    ENV_PR_ACTIVITY_ITEM("env_pr_activity_item"),
+    ENV_TEAM_SKILL_LIST("env_team_skill_list"),
+    ENV_TEAM_SKILL_SHOW("env_team_skill_show");
 
     private static final Map<String, EnvironmentResultType> BY_WIRE = new HashMap<>();
 

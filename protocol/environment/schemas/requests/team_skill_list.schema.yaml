@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: TeamSkillListParams
+type: object
+properties:
+  executionId:
+    type: string
+    description: "Optional execution id of the active task. Reserved for future use; currently ignored. The team is resolved from the session."
+additionalProperties: false

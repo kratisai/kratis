@@ -24,6 +24,7 @@ import com.kratisai.controlplane.model.HitlRule;
 import com.kratisai.controlplane.model.HitlRuleType;
 import com.kratisai.controlplane.model.SandboxExecution;
 import com.kratisai.controlplane.model.event.SandboxExecutionHitlRequiredEvent;
+import com.kratisai.controlplane.model.event.SandboxExecutionStagedSkillWriteDecidedEvent;
 import com.kratisai.controlplane.repository.ExecutionEnvironmentRepository;
 import com.kratisai.controlplane.repository.HitlRuleRepository;
 import com.kratisai.controlplane.repository.SandboxExecutionRepository;
@@ -165,7 +166,8 @@ public class EnvironmentHitlActivityRpcHandler
                 params.diff(),
                 null,
                 null,
-                params.locations());
+                params.locations(),
+                params.skillWrite());
 
         // Topic opt-in is decided before rules so the untrusted-parse guard never gates it. Already
         // pending requests are untouched: this reads the flag only when a request first arrives.
@@ -177,6 +179,7 @@ public class EnvironmentHitlActivityRpcHandler
                     execution.getId(),
                     allowOptionId);
             recordPolicyResolution(teamId, payload, allowOptionId);
+            publishStagedSkillWriteDecision(teamId, execution, params);
             return Flux.just(HitlActivityResult.approved(allowOptionId));
         }
 
@@ -192,6 +195,7 @@ public class EnvironmentHitlActivityRpcHandler
             if (autoResolution.get() == HitlResponse.DECLINED) {
                 logger.info("Command '{}' rejected by DENY HITL rule for team {}", command, teamId);
                 recordRuleResolution(teamId, payload, HitlResponse.DECLINED, null);
+                publishStagedSkillWriteDecision(teamId, execution, params);
                 return Flux.just(HitlActivityResult.declined());
             }
             logger.info(
@@ -201,6 +205,7 @@ public class EnvironmentHitlActivityRpcHandler
                     requestId,
                     allowOptionId);
             recordRuleResolution(teamId, payload, HitlResponse.APPROVED, allowOptionId);
+            publishStagedSkillWriteDecision(teamId, execution, params);
             return Flux.just(HitlActivityResult.approved(allowOptionId));
         }
 
@@ -254,6 +259,7 @@ public class EnvironmentHitlActivityRpcHandler
                 null,
                 params.form(),
                 params.questions(),
+                null,
                 null);
 
         rejectDuplicateQuestion(execution.getId(), params.actionId());
@@ -367,6 +373,20 @@ public class EnvironmentHitlActivityRpcHandler
                         optionId,
                         null,
                         HitlResolver.rule(RULE_RESOLVER)));
+    }
+
+    /**
+     * Signals that a freshly auto-resolved approval is decided so the staged-write consumer can read
+     * the archive back (approval) or discard it (decline). Deferred approvals are signalled by the
+     * resolution commit paths instead. Only fires for approvals that carry a staged skill archive.
+     */
+    private void publishStagedSkillWriteDecision(
+            UUID teamId, SandboxExecution execution, EnvironmentRpcPayload.HitlActivity params) {
+        if (params.skillWrite() == null) {
+            return;
+        }
+        eventPublisher.publishEvent(
+                new SandboxExecutionStagedSkillWriteDecidedEvent(teamId, execution.getId(), params.actionId()));
     }
 
     /** Records a topic allow-all auto-approval so the activity log distinguishes it from rule matches. */
