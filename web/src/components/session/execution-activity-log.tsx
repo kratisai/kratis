@@ -37,7 +37,9 @@ import {
   useRef,
   useState,
 } from 'react'
+import { toast } from 'sonner'
 
+import type { ExecutionStatus } from '@/lib/execution-api'
 import type {
   Activity,
   ActivityAttachment,
@@ -55,6 +57,7 @@ import type {
   ToolExecutionActivity,
   WarningActivity,
 } from '@/types/execution-activity-types'
+import type { EnvironmentStatus } from '@/types/websocket-types'
 
 import { MarkdownMessage } from '@/components/chat/markdown-message'
 import { ActivityApproval } from '@/components/session/activities/activity-approval'
@@ -75,6 +78,7 @@ import { AttachmentDialog } from '@/components/session/activities/attachment-dia
 import { PlanEntriesList, planSummaryLabel } from '@/components/session/plan-entries'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { useSteerExecution } from '@/hooks/use-diff'
 import { useIsMobile } from '@/hooks/use-is-mobile'
 import {
   type ActivityRenderItem,
@@ -101,7 +105,10 @@ const THINKING_LABEL = 'Thinking ...'
 
 interface ActivityItemProps {
   activity: Activity
+  chatId?: null | string
+  environmentStatus?: EnvironmentStatus
   executionId: string
+  executionStatus?: ExecutionStatus
 }
 
 interface ActivityItemShellProps {
@@ -115,7 +122,10 @@ interface ActivityItemShellProps {
 }
 
 interface ExecutionActivityLogProps {
+  chatId?: null | string
+  environmentStatus?: EnvironmentStatus
   executionId: string
+  executionStatus?: ExecutionStatus
 }
 
 const RELATIVE_TIME_REFRESH_MS = 30_000
@@ -131,7 +141,12 @@ interface ResolvedAnswerRecord {
   text?: string
 }
 
-export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps) {
+export function ExecutionActivityLog({
+  chatId,
+  environmentStatus,
+  executionId,
+  executionStatus,
+}: ExecutionActivityLogProps) {
   const activities = useActivityStore(
     (state) => state.activitiesByExecution[executionId] ?? EMPTY_ACTIVITIES,
   )
@@ -330,7 +345,13 @@ export function ExecutionActivityLog({ executionId }: ExecutionActivityLogProps)
                 {item.kind === 'attachment-group' ? (
                   <AttachmentGroupItem executionId={executionId} group={item} />
                 ) : (
-                  <ActivityItem activity={item.activity} executionId={executionId} />
+                  <ActivityItem
+                    activity={item.activity}
+                    chatId={chatId}
+                    environmentStatus={environmentStatus}
+                    executionId={executionId}
+                    executionStatus={executionStatus}
+                  />
                 )}
               </div>
             )
@@ -403,7 +424,13 @@ function useRelativeNow(): number {
   return now
 }
 
-const ActivityItem = memo(function ActivityItem({ activity, executionId }: ActivityItemProps) {
+const ActivityItem = memo(function ActivityItem({
+  activity,
+  chatId,
+  environmentStatus,
+  executionId,
+  executionStatus,
+}: ActivityItemProps) {
   switch (activity.type) {
     case 'attachment':
       return <AttachmentActivityItem activity={activity} executionId={executionId} />
@@ -414,7 +441,15 @@ const ActivityItem = memo(function ActivityItem({ activity, executionId }: Activ
     case 'end_turn':
       return <EndTurnActivityItem activity={activity} executionId={executionId} />
     case 'error':
-      return <ErrorActivityItem activity={activity} executionId={executionId} />
+      return (
+        <ErrorActivityItem
+          activity={activity}
+          chatId={chatId}
+          environmentStatus={environmentStatus}
+          executionId={executionId}
+          executionStatus={executionStatus}
+        />
+      )
     case 'message':
       return <MessageActivityItem activity={activity} executionId={executionId} />
     case 'plan':
@@ -886,11 +921,22 @@ function EndTurnActivityItem({
 
 function ErrorActivityItem({
   activity,
+  chatId,
+  environmentStatus,
   executionId,
+  executionStatus,
 }: {
   activity: ErrorActivity
+  chatId?: null | string
+  environmentStatus?: EnvironmentStatus
   executionId: string
+  executionStatus?: ExecutionStatus
 }) {
+  // The execution is failed/stopped (IDLE) and the environment can still accept a prompt.
+  // Steering wakes a sleeping sandbox server-side, so no separate wake call is needed.
+  const canRetry =
+    chatId != null && executionStatus === 'IDLE' && environmentStatus !== 'TERMINATED'
+
   return (
     <ActivityItemShell
       activity={activity}
@@ -902,12 +948,55 @@ function ErrorActivityItem({
           {activity.exitCode !== undefined && (
             <p className="text-muted-foreground text-xs">Exit code: {activity.exitCode}</p>
           )}
+          {canRetry && <ErrorRetryButton chatId={chatId} executionId={executionId} />}
         </div>
       }
       executionId={executionId}
       icon={<AlertTriangle className="h-3 w-3 shrink-0 text-red-500" />}
       title={activityTitle(activity)}
     />
+  )
+}
+
+const RETRY_PROMPT =
+  'The previous turn was interrupted. ' +
+  'Continue the work from the step you were about to perform when it stopped.'
+
+function ErrorRetryButton({ chatId, executionId }: { chatId: string; executionId: string }) {
+  const retryMutation = useSteerExecution(chatId, executionId)
+
+  const retry = () => {
+    retryMutation.mutate(
+      { prompt: RETRY_PROMPT },
+      {
+        onError: () => toast.error('Failed to dispatch retry'),
+        onSuccess: () => toast.success('Retry dispatched to the agent'),
+      },
+    )
+  }
+
+  return (
+    <Button
+      className="h-6 gap-1 px-2 text-xs"
+      data-testid="execution-retry-button"
+      disabled={retryMutation.isPending}
+      onClick={retry}
+      size="sm"
+      type="button"
+      variant="outline"
+    >
+      {retryMutation.isPending ? (
+        <>
+          <Loader2 className="h-3 w-3 animate-spin" />
+          Retrying...
+        </>
+      ) : (
+        <>
+          <RotateCw className="h-3 w-3" />
+          Retry
+        </>
+      )}
+    </Button>
   )
 }
 
