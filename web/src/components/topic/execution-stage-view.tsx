@@ -286,7 +286,12 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
         {activeSubTab === 'activity' ? (
           <div className="min-w-0 flex-1 overflow-visible md:overflow-auto" onScroll={handleScroll}>
             <div className="mx-auto w-full max-w-4xl min-w-0 px-2 sm:px-4">
-              <ExecutionActivityLog executionId={executionId} />
+              <ExecutionActivityLog
+                chatId={chatId}
+                environmentStatus={effectiveEnvironmentStatus}
+                executionId={executionId}
+                executionStatus={execution?.status}
+              />
             </div>
           </div>
         ) : (
@@ -299,7 +304,12 @@ export function ExecutionStageView({ chatId, executionId, tab }: ExecutionStageV
                 onScroll={handleScroll}
               >
                 <div className="w-full px-2 sm:px-4">
-                  <ExecutionActivityLog executionId={executionId} />
+                  <ExecutionActivityLog
+                    chatId={chatId}
+                    environmentStatus={effectiveEnvironmentStatus}
+                    executionId={executionId}
+                    executionStatus={execution?.status}
+                  />
                 </div>
               </div>
             )}

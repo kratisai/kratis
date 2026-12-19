@@ -6,7 +6,7 @@ import type { Activity, AttachmentActivity } from '@/types/execution-activity-ty
 import { ExecutionActivityLog } from '@/components/session/execution-activity-log'
 import { useActivityStore } from '@/store/activity-store'
 
-import { setupFetchMock } from '../support/test-fetch-mocks'
+import { addFetchHandler, setupFetchMock } from '../support/test-fetch-mocks'
 import { renderWithProviders, screen, waitFor } from '../support/test-render'
 
 const EXECUTION_ID = 'exec-expanded-1'
@@ -644,6 +644,109 @@ describe('Execution Activity Log - Expanded/Collapsed States', () => {
 
     await user.click(screen.getByRole('button', { name: /Execution failed/ }))
     expect(screen.queryByText('Execution blew up')).not.toBeInTheDocument()
+  })
+
+  it('offers a retry for a failed IDLE execution and steers the agent', async () => {
+    const { user } = renderWithProviders(
+      <ExecutionActivityLog chatId="chat-1" executionId={EXECUTION_ID} executionStatus="IDLE" />,
+    )
+
+    seedActivities([
+      {
+        collapsed: false,
+        executionId: EXECUTION_ID,
+        id: 'error-retry-1',
+        message: 'Internal error: Timed out waiting for response headers',
+        startedAt: '2024-06-15T10:30:00.000Z',
+        state: 'error',
+        type: 'error',
+      },
+    ])
+
+    expect(await screen.findByTestId('execution-retry-button')).toBeInTheDocument()
+
+    const captured: Array<Record<string, unknown>> = []
+    addFetchHandler((url, options) => {
+      if (url.includes('/steer') && options.method === 'POST') {
+        captured.push(JSON.parse(String(options.body)) as Record<string, unknown>)
+        return new Response(null, { status: 204 })
+      }
+      return null
+    })
+
+    await user.click(screen.getByTestId('execution-retry-button'))
+
+    await waitFor(() => {
+      expect(captured).toHaveLength(1)
+    })
+    expect(captured[0].prompt).toContain('The previous turn was interrupted')
+    expect(captured[0].prompt).toContain('Continue the work')
+  })
+
+  it('does not offer retry for a running execution', async () => {
+    renderWithProviders(
+      <ExecutionActivityLog chatId="chat-1" executionId={EXECUTION_ID} executionStatus="RUNNING" />,
+    )
+
+    seedActivities([
+      {
+        collapsed: false,
+        executionId: EXECUTION_ID,
+        id: 'error-running-1',
+        message: 'Internal error: relaunch in flight',
+        startedAt: '2024-06-15T10:30:00.000Z',
+        state: 'error',
+        type: 'error',
+      },
+    ])
+
+    expect(await screen.findByText('Internal error: relaunch in flight')).toBeInTheDocument()
+    expect(screen.queryByTestId('execution-retry-button')).not.toBeInTheDocument()
+  })
+
+  it('does not offer retry without a chat context', async () => {
+    seedActivities([
+      {
+        collapsed: false,
+        executionId: EXECUTION_ID,
+        id: 'error-no-chat-1',
+        message: 'Internal error: stale activity log',
+        startedAt: '2024-06-15T10:30:00.000Z',
+        state: 'error',
+        type: 'error',
+      },
+    ])
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} executionStatus="IDLE" />)
+
+    expect(await screen.findByText('Internal error: stale activity log')).toBeInTheDocument()
+    expect(screen.queryByTestId('execution-retry-button')).not.toBeInTheDocument()
+  })
+
+  it('does not offer retry for a terminated environment', async () => {
+    renderWithProviders(
+      <ExecutionActivityLog
+        chatId="chat-1"
+        environmentStatus="TERMINATED"
+        executionId={EXECUTION_ID}
+        executionStatus="IDLE"
+      />,
+    )
+
+    seedActivities([
+      {
+        collapsed: false,
+        executionId: EXECUTION_ID,
+        id: 'error-terminated-1',
+        message: 'Environment gone',
+        startedAt: '2024-06-15T10:30:00.000Z',
+        state: 'error',
+        type: 'error',
+      },
+    ])
+
+    expect(await screen.findByText('Environment gone')).toBeInTheDocument()
+    expect(screen.queryByTestId('execution-retry-button')).not.toBeInTheDocument()
   })
 
   it('renders a resolved elicitation in the shared collapsible row', async () => {

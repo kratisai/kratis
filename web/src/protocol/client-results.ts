@@ -85,6 +85,16 @@ const hitlQuestionSchema = z
   })
   .strict()
 
+const hitlSkillWriteSchema = z
+  .object({
+    description: z.string().optional(),
+    name: z.string(),
+    path: z.string(),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    sizeBytes: z.number().int().min(1),
+  })
+  .optional()
+
 const hitlSchema = z
   .object({
     commandSegments: z.array(commandSegment).optional(),
@@ -99,6 +109,7 @@ const hitlSchema = z
     questions: z.array(hitlQuestionSchema).optional(),
     resolvedBy: hitlResolver,
     response: hitlResponse.optional(),
+    skillWrite: hitlSkillWriteSchema,
     state: hitlState.optional(),
     title: z.string().optional(),
     toolKind: z.string().optional(),
