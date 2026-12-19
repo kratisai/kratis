@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "method": "env.read_file_bytes",
+  "params": {
+    "maxBytes": 1048576
+  },
+  "id": 15
+}

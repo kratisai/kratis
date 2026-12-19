@@ -1,0 +1,11 @@
+{
+  "type": "env_team_skill_list",
+  "skills": [
+    {
+      "name": "conventional-commits",
+      "description": "Write commit subjects in the conventional commits format",
+      "enabled": true,
+      "updatedAt": "2026-12-01T10:30:00Z"
+    }
+  ]
+}

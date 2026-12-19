@@ -19,7 +19,8 @@ public record HitlRequestSnapshot(
         ActivityDiff diff,
         Map<String, Object> form,
         List<HitlQuestion> questions,
-        List<ActivityLocation> locations) {
+        List<ActivityLocation> locations,
+        SkillWriteStaged skillWrite) {
 
     public HitlRequestSnapshot {
         Objects.requireNonNull(executionId, "executionId is required");

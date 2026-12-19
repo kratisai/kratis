@@ -1,0 +1,23 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: ReadFileBytesResult
+type: object
+required:
+- path
+- sizeBytes
+- encoding
+- data
+properties:
+  path:
+    type: string
+  sizeBytes:
+    type: integer
+    minimum: 0
+  encoding:
+    type: string
+    enum:
+    - "base64"
+    const: "base64"
+  data:
+    type: string
+    description: Base64-encoded file bytes.
+additionalProperties: false

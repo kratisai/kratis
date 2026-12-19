@@ -985,6 +985,9 @@ class ProtocolConformanceTest {
             case "env.attachment" -> EnvironmentResponsePayload.AttachmentResult.class;
             case "env.pr_activity" -> EnvironmentResponsePayload.PrActivityResult.class;
             case "env.pr_activity_item" -> EnvironmentResponsePayload.PrActivityItemResult.class;
+            case "env.read_file_bytes" -> EnvironmentConnectorResult.ReadFileBytes.class;
+            case "env.team_skill_list" -> EnvironmentResponsePayload.TeamSkillListResult.class;
+            case "env.team_skill_show" -> EnvironmentResponsePayload.TeamSkillShowResult.class;
             default -> null;
         };
     }
@@ -1015,6 +1018,9 @@ class ProtocolConformanceTest {
             case "attachment" -> EnvironmentResponsePayload.AttachmentResult.class;
             case "pr_activity" -> EnvironmentResponsePayload.PrActivityResult.class;
             case "pr_activity_item" -> EnvironmentResponsePayload.PrActivityItemResult.class;
+            case "read_file_bytes" -> EnvironmentConnectorResult.ReadFileBytes.class;
+            case "team_skill_list" -> EnvironmentResponsePayload.TeamSkillListResult.class;
+            case "team_skill_show" -> EnvironmentResponsePayload.TeamSkillShowResult.class;
             default -> throw new AssertionError("Unexpected environment result fixture: " + name);
         };
     }

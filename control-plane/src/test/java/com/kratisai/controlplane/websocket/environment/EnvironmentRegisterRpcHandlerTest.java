@@ -517,7 +517,8 @@ class EnvironmentRegisterRpcHandlerTest {
                 HitlResponse.CANCELLED,
                 null,
                 null,
-                HitlResolver.system());
+                HitlResolver.system(),
+                null);
         ActivityDetail detail = ActivityDetail.empty().withHitl(hitl);
         when(activityPersistenceService.detailOf(resolved)).thenReturn(detail);
 

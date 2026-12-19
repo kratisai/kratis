@@ -28,6 +28,7 @@ import com.kratisai.controlplane.api.wsdto.PermissionOption;
 import com.kratisai.controlplane.api.wsdto.PlanEntry;
 import com.kratisai.controlplane.api.wsdto.PlanEntryPriority;
 import com.kratisai.controlplane.api.wsdto.PlanEntryStatus;
+import com.kratisai.controlplane.api.wsdto.SkillWriteStaged;
 import com.kratisai.controlplane.api.wsdto.StopReason;
 import com.kratisai.controlplane.model.AgentHarness;
 import com.kratisai.controlplane.model.ChatEntity;
@@ -39,6 +40,7 @@ import com.kratisai.controlplane.model.event.SandboxExecutionActivityEvent;
 import com.kratisai.controlplane.model.event.SandboxExecutionCompleteEvent;
 import com.kratisai.controlplane.model.event.SandboxExecutionHitlRequiredEvent;
 import com.kratisai.controlplane.model.event.SandboxExecutionHitlResolvedEvent;
+import com.kratisai.controlplane.model.event.SandboxExecutionStagedSkillWriteDecidedEvent;
 import com.kratisai.controlplane.repository.SandboxExecutionActivityRepository;
 import com.kratisai.controlplane.repository.SandboxExecutionRepository;
 import com.kratisai.controlplane.testsupport.HarnessCatalogFixture;
@@ -358,7 +360,8 @@ class ExecutionActivityPersistenceServiceTest {
                 HitlResponse.APPROVED,
                 "allow",
                 null,
-                new HitlResolver(HitlResolverKind.USER, UUID.randomUUID(), "Alice"));
+                new HitlResolver(HitlResolverKind.USER, UUID.randomUUID(), "Alice"),
+                null);
         ActivityDetail existingDetail = ActivityDetail.builder()
                 .title("chmod +x file")
                 .hitl(existingHitl)
@@ -656,6 +659,25 @@ class ExecutionActivityPersistenceServiceTest {
     }
 
     @Test
+    void cancelPendingActivities_publishesStagedWriteDecisionSoTheArchiveIsDrained() throws Exception {
+        UUID executionId = UUID.randomUUID();
+        UUID teamId = UUID.randomUUID();
+        SandboxExecutionActivity pending = stagedWriteApproval(executionId, "skill-write-1");
+        when(repository.findByExecutionIdAndStatus(executionId, ActivityStatus.PENDING))
+                .thenReturn(List.of(pending));
+        when(executionRepository.findById(executionId)).thenReturn(Optional.of(execution(executionId, teamId)));
+
+        service.cancelPendingActivities(executionId, "execution terminated", HitlResolver.system());
+
+        ArgumentCaptor<SandboxExecutionStagedSkillWriteDecidedEvent> captor =
+                ArgumentCaptor.forClass(SandboxExecutionStagedSkillWriteDecidedEvent.class);
+        verify(eventPublisher).publishEvent(captor.capture());
+        assertThat(captor.getValue().teamId()).isEqualTo(teamId);
+        assertThat(captor.getValue().executionId()).isEqualTo(executionId);
+        assertThat(captor.getValue().actionId()).isEqualTo("skill-write-1");
+    }
+
+    @Test
     void cancelPendingActivities_ignoresAlreadyResolvedRows() {
         UUID executionId = UUID.randomUUID();
         when(repository.findByExecutionIdAndStatus(executionId, ActivityStatus.PENDING))
@@ -691,6 +713,7 @@ class ExecutionActivityPersistenceServiceTest {
                 HitlResponse.APPROVED,
                 "allow",
                 null,
+                null,
                 null));
         resolved.setDetail(objectMapper.writeValueAsString(resolvedDetail));
 
@@ -722,7 +745,37 @@ class ExecutionActivityPersistenceServiceTest {
                 null,
                 null,
                 null,
+                null,
                 null);
+        activity.setDetail(objectMapper.writeValueAsString(
+                emptyActivityDetail().withHitl(ActivityHitl.from(snapshot, HitlState.AWAITING_HUMAN))));
+        return activity;
+    }
+
+    private SandboxExecutionActivity stagedWriteApproval(UUID executionId, String actionId) throws Exception {
+        SandboxExecutionActivity activity =
+                row(executionId, 1, actionId, ActivityType.COMMAND, ActivityStatus.PENDING, "kratis-skill write lint");
+        HitlRequestSnapshot snapshot = new HitlRequestSnapshot(
+                executionId,
+                actionId,
+                HitlKind.APPROVAL,
+                "Approve team skill write",
+                "kratis-skill write lint",
+                null,
+                null,
+                "Write team skill lint",
+                "execute",
+                List.of(),
+                null,
+                null,
+                null,
+                null,
+                new SkillWriteStaged(
+                        "/kratis/skill_pending/" + actionId + ".tar.gz",
+                        "a".repeat(64),
+                        42,
+                        "lint",
+                        "Lint commit subjects"));
         activity.setDetail(objectMapper.writeValueAsString(
                 emptyActivityDetail().withHitl(ActivityHitl.from(snapshot, HitlState.AWAITING_HUMAN))));
         return activity;
@@ -831,6 +884,7 @@ class ExecutionActivityPersistenceServiceTest {
                         null,
                         null,
                         null,
+                        null,
                         null)));
 
         assertThat(existing.getStatus()).isEqualTo(ActivityStatus.PENDING);
@@ -859,6 +913,7 @@ class ExecutionActivityPersistenceServiceTest {
                         null,
                         "Remove",
                         "execute",
+                        null,
                         null,
                         null,
                         null,
@@ -894,7 +949,8 @@ class ExecutionActivityPersistenceServiceTest {
                         null,
                         null,
                         null,
-                        List.of(new ActivityLocation("/kratis/workspace/foo.txt", null)))));
+                        List.of(new ActivityLocation("/kratis/workspace/foo.txt", null)),
+                        null)));
 
         SandboxExecutionActivity saved = capturedSave();
         assertThat(saved.getDetail()).contains("/kratis/workspace/foo.txt");
@@ -919,6 +975,7 @@ class ExecutionActivityPersistenceServiceTest {
                         null,
                         "Write",
                         "edit",
+                        null,
                         null,
                         null,
                         null,
@@ -951,6 +1008,7 @@ class ExecutionActivityPersistenceServiceTest {
                         null,
                         null,
                         Map.of("type", "object"),
+                        null,
                         null,
                         null)));
 
@@ -1075,6 +1133,7 @@ class ExecutionActivityPersistenceServiceTest {
                 null,
                 null,
                 null,
+                null,
                 null);
     }
 
@@ -1123,6 +1182,7 @@ class ExecutionActivityPersistenceServiceTest {
                         null,
                         null,
                         Map.of("type", "object"),
+                        null,
                         null,
                         null)));
 
@@ -1562,6 +1622,7 @@ class ExecutionActivityPersistenceServiceTest {
                 "Confirm command",
                 "execute",
                 List.of(new PermissionOption("accept", "Yes", ApprovalOptionKind.ALLOW_ONCE)),
+                null,
                 null,
                 null,
                 null,

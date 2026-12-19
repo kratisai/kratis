@@ -106,6 +106,7 @@ class PrFeedbackConsultationServiceTest {
                 null,
                 null,
                 null,
+                null,
                 null);
     }
 
@@ -208,6 +209,7 @@ class PrFeedbackConsultationServiceTest {
                                 null,
                                 QuestionOptionKind.REPLY,
                                 new HitlReplyTarget(42L, "t1", null, false, "x".repeat(4001)))))),
+                null,
                 null,
                 null,
                 null,

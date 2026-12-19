@@ -27,7 +27,8 @@ class ActivityHitlTest {
                 null,
                 Map.of("key", "val"),
                 null,
-                List.of());
+                List.of(),
+                null);
 
         ActivityHitl hitl = ActivityHitl.from(snapshot, HitlState.AWAITING_HUMAN);
 
@@ -79,6 +80,7 @@ class ActivityHitlTest {
                 null,
                 null,
                 null,
+                null,
                 null);
 
         ActivityHitl awaiting = ActivityHitl.from(snapshot, HitlState.AWAITING_HUMAN);
@@ -104,7 +106,7 @@ class ActivityHitlTest {
     @Test
     void withResolution_fallsBackWhenKindOrMessageNull() {
         ActivityHitl blank = new ActivityHitl(
-                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
 
         UUID executionId = UUID.randomUUID();
         HitlResolution resolution = new HitlResolution(
@@ -127,7 +129,21 @@ class ActivityHitlTest {
         UUID executionId = UUID.randomUUID();
         assertThatNullPointerException()
                 .isThrownBy(() -> new HitlRequestSnapshot(
-                        null, "a", HitlKind.APPROVAL, "m", null, null, null, null, null, null, null, null, null, null));
+                        null,
+                        "a",
+                        HitlKind.APPROVAL,
+                        "m",
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null));
         assertThatNullPointerException()
                 .isThrownBy(() -> new HitlRequestSnapshot(
                         executionId,
@@ -143,15 +159,17 @@ class ActivityHitlTest {
                         null,
                         null,
                         null,
+                        null,
                         null));
         assertThatNullPointerException()
                 .isThrownBy(() -> new HitlRequestSnapshot(
-                        executionId, "a", null, "m", null, null, null, null, null, null, null, null, null, null));
+                        executionId, "a", null, "m", null, null, null, null, null, null, null, null, null, null, null));
         assertThatNullPointerException()
                 .isThrownBy(() -> new HitlRequestSnapshot(
                         executionId,
                         "a",
                         HitlKind.APPROVAL,
+                        null,
                         null,
                         null,
                         null,

@@ -212,6 +212,10 @@ func NewClient(serverURL, token, workspace string) *Client {
 		c.credentialSocket = socketPath
 		c.mu.Unlock()
 	}
+	// Staged skill archives from a previous run that are older than the approval
+	// window are abandoned, so prune them here. Younger archives survive so their
+	// approval can still consume them.
+	c.pruneStagedSkillArchives()
 	c.startCliServer()
 	return c
 }
@@ -1240,6 +1244,19 @@ func (c *Client) handleServerRequest(req JsonRpcRequest) {
 			return
 		}
 		go c.ExecuteReadFileSlice(params, req.ID)
+
+	case "env.read_file_bytes":
+		var params ReadFileBytesParams
+		rawBytes, err := json.Marshal(req.Params)
+		if err != nil {
+			c.sendErrorResponse(req.ID, -32602, "Invalid parameters", err.Error())
+			return
+		}
+		if err := json.Unmarshal(rawBytes, &params); err != nil {
+			c.sendErrorResponse(req.ID, -32602, "Invalid parameters", err.Error())
+			return
+		}
+		go c.ExecuteReadFileBytes(params, req.ID)
 
 	case "env.get_logs":
 		var params GetLogsParams

@@ -268,6 +268,7 @@ class SandboxHitlControllerSteeringTest {
                 null,
                 null,
                 null,
+                null,
                 null);
     }
 
@@ -301,6 +302,7 @@ class SandboxHitlControllerSteeringTest {
                                 null,
                                 List.of(new HitlQuestionOption(
                                         "o2", "Not yet", null, QuestionOptionKind.DECISION, null)))),
+                null,
                 null,
                 null,
                 null,

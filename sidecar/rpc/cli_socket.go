@@ -18,16 +18,20 @@ const (
 	CliSocketEnvVar   = "KRATIS_CLI_SOCKET"
 	ShareSocketEnvVar = "KRATIS_SHARE_SOCKET"
 	PrSocketEnvVar    = "KRATIS_PR_SOCKET"
+	SkillSocketEnvVar = "KRATIS_SKILL_SOCKET"
 	cliSocketTimeout  = 30 * time.Second
-	maxCliRequest     = 1 << 20 // 1 MiB; cli requests do not carry file payloads.
+	// 16 MiB. Most CLI requests carry no file payloads, but kratis-skill write
+	// uploads a base64-encoded archive (capped at 8 MiB decoded).
+	maxCliRequest = 16 << 20
 )
 
-// CliSocketRequest multiplexes kratis-share and kratis-pr commands over one
-// private sidecar Unix socket.
+// CliSocketRequest multiplexes kratis-share, kratis-pr and kratis-skill commands
+// over one private sidecar Unix socket.
 type CliSocketRequest struct {
 	Domain string        `json:"domain"`
 	Share  *ShareRequest `json:"share,omitempty"`
 	Pr     *PrRequest    `json:"pr,omitempty"`
+	Skill  *SkillRequest `json:"skill,omitempty"`
 }
 
 // CliSocketResponse wraps the domain-specific response from the sidecar.
@@ -153,9 +157,14 @@ func (c *Client) prShimPath() string {
 	return filepath.Join(c.cliBinDir(), "kratis-pr")
 }
 
+func (c *Client) skillShimPath() string {
+	return filepath.Join(c.cliBinDir(), "kratis-skill")
+}
+
 func (c *Client) removeCliShims() {
 	_ = os.Remove(c.shareShimPath())
 	_ = os.Remove(c.prShimPath())
+	_ = os.Remove(c.skillShimPath())
 }
 
 func (c *Client) ensureCliShims(socketPath string) {
@@ -175,6 +184,7 @@ func (c *Client) ensureCliShims(socketPath string) {
 	}{
 		{path: c.shareShimPath(), sub: "share"},
 		{path: c.prShimPath(), sub: "pr"},
+		{path: c.skillShimPath(), sub: "skill"},
 	} {
 		shim := fmt.Sprintf("#!/bin/sh\nexec %s %s --socket %s \"$@\"\n",
 			shellSingleQuote(exe), spec.sub, shellSingleQuote(socketPath))
@@ -217,7 +227,8 @@ func (c *Client) agentEnvLocked() []string {
 			sawPath = true
 		case socketPath != "" && (strings.HasPrefix(entry, CliSocketEnvVar+"=") ||
 			strings.HasPrefix(entry, ShareSocketEnvVar+"=") ||
-			strings.HasPrefix(entry, PrSocketEnvVar+"=")):
+			strings.HasPrefix(entry, PrSocketEnvVar+"=") ||
+			strings.HasPrefix(entry, SkillSocketEnvVar+"=")):
 			// Replaced below so only one value exists.
 		default:
 			out = append(out, entry)
@@ -231,6 +242,7 @@ func (c *Client) agentEnvLocked() []string {
 			CliSocketEnvVar+"="+socketPath,
 			ShareSocketEnvVar+"="+socketPath,
 			PrSocketEnvVar+"="+socketPath,
+			SkillSocketEnvVar+"="+socketPath,
 		)
 	}
 	return out
@@ -273,6 +285,13 @@ func (c *Client) handleCliConnection(conn *net.UnixConn) {
 			resp = CliSocketResponse{
 				OK: prResp.OK, Data: prResp.Data, Error: prResp.Error, Warning: prResp.Warning,
 			}
+		}
+	case "skill":
+		if req.Skill == nil {
+			resp = CliSocketResponse{OK: false, Error: "missing skill payload"}
+		} else {
+			skillResp := c.handleSkillRequest(*req.Skill)
+			resp = CliSocketResponse{OK: skillResp.OK, Data: skillResp.Data, Error: skillResp.Error}
 		}
 	default:
 		resp = CliSocketResponse{OK: false, Error: fmt.Sprintf("unknown CLI domain %q", req.Domain)}

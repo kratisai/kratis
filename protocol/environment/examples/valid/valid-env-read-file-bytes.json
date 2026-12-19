@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "method": "env.read_file_bytes",
+  "params": {
+    "path": "/kratis/skill_pending/1c8f3f2f-7b3f-4f4f-8a3d-2f6f5a4a0b11.tar.gz",
+    "executionId": "123e4567-e89b-12d3-a456-426614174000",
+    "maxBytes": 1048576,
+    "deleteAfterRead": true
+  },
+  "id": 14
+}

@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Sealed set of every connector ({@code /ws/env}) request/notification payload. The sealed
@@ -76,6 +77,7 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
                         case RegisterGitAuth ignored -> EnvironmentConnectorResult.RegisterGitAuth.class;
                         case RegisterGitIdentity ignored -> EnvironmentConnectorResult.RegisterGitIdentity.class;
                         case ReadFileSlice ignored -> EnvironmentConnectorResult.ReadFileSlice.class;
+                        case ReadFileBytes ignored -> EnvironmentConnectorResult.ReadFileBytes.class;
                         case GetLogs ignored -> EnvironmentConnectorResult.GetLogs.class;
                         case GitPush ignored -> EnvironmentConnectorResult.GitPush.class;
                         case GitSetRemote ignored -> EnvironmentConnectorResult.GitSetRemote.class;
@@ -156,7 +158,8 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
             @JsonProperty("diff") ActivityDiff diff,
             @JsonProperty("locations") List<ActivityLocation> locations,
             @JsonProperty("form") Map<String, Object> form,
-            @JsonProperty("questions") List<HitlQuestion> questions)
+            @JsonProperty("questions") List<HitlQuestion> questions,
+            @JsonProperty("skillWrite") SkillWriteStaged skillWrite)
             implements InboundRequestPayload {
         public static final String METHOD = "env.hitl_activity";
 
@@ -330,6 +333,37 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
             Objects.requireNonNull(title, "title is required");
             Objects.requireNonNull(contentType, "contentType is required");
             Objects.requireNonNull(contentBase64, "contentBase64 is required");
+        }
+    }
+
+    /** List the enabled team skills of the session team. */
+    record TeamSkillList(@JsonProperty("executionId") String executionId) implements InboundRequestPayload {
+        public static final String METHOD = "env.team_skill_list";
+
+        @Override
+        public String method() {
+            return METHOD;
+        }
+    }
+
+    /** Fetch one team skill's metadata by name. */
+    record TeamSkillShow(
+            @JsonProperty("executionId") String executionId,
+            @JsonProperty("name") String name) implements InboundRequestPayload {
+        public static final String METHOD = "env.team_skill_show";
+
+        private static final Pattern NAME_PATTERN = Pattern.compile("[a-z0-9]+(?:-[a-z0-9]+)*");
+
+        @Override
+        public String method() {
+            return METHOD;
+        }
+
+        public TeamSkillShow {
+            Objects.requireNonNull(name, "name is required");
+            if (name.length() > 64 || !NAME_PATTERN.matcher(name).matches()) {
+                throw new IllegalArgumentException("Invalid skill name: " + name);
+            }
         }
     }
 
@@ -683,6 +717,31 @@ public sealed interface EnvironmentRpcPayload extends RpcPayload
         @Override
         public String method() {
             return METHOD;
+        }
+    }
+
+    /** Read raw bytes of a file staged in the connector state root. */
+    record ReadFileBytes(
+            @JsonProperty("path") String path,
+            @JsonProperty("maxBytes") long maxBytes,
+            @JsonProperty("executionId") String executionId,
+            @JsonProperty("deleteAfterRead") boolean deleteAfterRead)
+            implements OutboundRequestPayload<EnvironmentConnectorResult.ReadFileBytes> {
+        public static final String METHOD = "env.read_file_bytes";
+
+        @Override
+        public String method() {
+            return METHOD;
+        }
+
+        public ReadFileBytes {
+            Objects.requireNonNull(path, "path is required");
+            if (path.isBlank()) {
+                throw new IllegalArgumentException("path is required");
+            }
+            if (maxBytes < 1) {
+                throw new IllegalArgumentException("maxBytes must be at least 1");
+            }
         }
     }
 

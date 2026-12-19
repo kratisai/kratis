@@ -439,7 +439,7 @@ func TestExecuteExec_PersistEnvExcludesSocketVars(t *testing.T) {
 	}
 	content := string(data)
 	for _, line := range strings.Split(content, "\n") {
-		for _, name := range []string{"KRATIS_CLI_SOCKET", "KRATIS_SHARE_SOCKET", "KRATIS_PR_SOCKET"} {
+		for _, name := range []string{"KRATIS_CLI_SOCKET", "KRATIS_SHARE_SOCKET", "KRATIS_PR_SOCKET", "KRATIS_SKILL_SOCKET"} {
 			if strings.Contains(line, name+"=") && !strings.Contains(line, "KRATIS_TEST_SCRIPT") {
 				t.Errorf("persisted env file contains volatile socket var %s:\n%s", name, content)
 			}

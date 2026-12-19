@@ -10,6 +10,7 @@ import com.kratisai.controlplane.api.wsdto.HitlResponse;
 import com.kratisai.controlplane.api.wsdto.HitlState;
 import com.kratisai.controlplane.model.SandboxExecutionActivity;
 import com.kratisai.controlplane.model.event.SandboxExecutionHitlResolvedEvent;
+import com.kratisai.controlplane.model.event.SandboxExecutionStagedSkillWriteDecidedEvent;
 import com.kratisai.controlplane.repository.SandboxExecutionActivityRepository;
 import com.kratisai.controlplane.repository.SandboxExecutionRepository;
 import java.time.Duration;
@@ -85,6 +86,10 @@ public class PendingHitlTimeoutService {
                     kind,
                     teamId);
 
+            if (HitlKind.APPROVAL == kind && hitl != null && hitl.skillWrite() != null) {
+                eventPublisher.publishEvent(
+                        new SandboxExecutionStagedSkillWriteDecidedEvent(teamId, executionId, activity.getActionId()));
+            }
             eventPublisher.publishEvent(new SandboxExecutionHitlResolvedEvent(
                     teamId,
                     new HitlResolution(

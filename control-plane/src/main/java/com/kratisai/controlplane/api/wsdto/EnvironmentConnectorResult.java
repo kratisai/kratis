@@ -133,6 +133,26 @@ public sealed interface EnvironmentConnectorResult {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    record ReadFileBytes(
+            @JsonProperty("path") String path,
+            @JsonProperty("sizeBytes") long sizeBytes,
+            @JsonProperty("encoding") String encoding,
+            @JsonProperty("data") String data)
+            implements EnvironmentConnectorResult {
+        public ReadFileBytes {
+            Objects.requireNonNull(path, "path is required");
+            if (sizeBytes < 0) {
+                throw new IllegalArgumentException("sizeBytes must not be negative");
+            }
+            Objects.requireNonNull(encoding, "encoding is required");
+            if (!"base64".equals(encoding)) {
+                throw new IllegalArgumentException("encoding must be base64");
+            }
+            Objects.requireNonNull(data, "data is required");
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     record ReadFileSlice(
             @JsonProperty("path") String path,
             @JsonProperty("startLine") int startLine,

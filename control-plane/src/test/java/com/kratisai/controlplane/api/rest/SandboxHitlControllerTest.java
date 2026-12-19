@@ -187,6 +187,7 @@ class SandboxHitlControllerTest {
                 null,
                 null,
                 null,
+                null,
                 null);
         upsertPendingActivity(snapshot, ActivityType.COMMAND, "rm -rf /");
     }
@@ -205,6 +206,7 @@ class SandboxHitlControllerTest {
                 null,
                 null,
                 Map.of("type", "object"),
+                null,
                 null,
                 null);
         upsertPendingActivity(snapshot, ActivityType.ELICITATION, "Choose a deployment target");
@@ -232,6 +234,7 @@ class SandboxHitlControllerTest {
                         Map.of(
                                 "followUp", Map.of("type", "string", "oneOf", List.of()),
                                 "direction", Map.of("type", "string"))),
+                null,
                 null,
                 null);
         upsertPendingActivity(snapshot, ActivityType.ELICITATION, "Would you like to review the committed changes?");
@@ -267,6 +270,7 @@ class SandboxHitlControllerTest {
                 null,
                 null,
                 questions,
+                null,
                 null);
         upsertPendingActivity(snapshot, ActivityType.ELICITATION, "PR feedback consultation");
     }
@@ -941,6 +945,7 @@ class SandboxHitlControllerTest {
                                 "direction", Map.of("type", "string"),
                                 "target", Map.of("type", "string"))),
                 null,
+                null,
                 null);
         upsertPendingActivity(snapshot, ActivityType.ELICITATION, "Which region should I deploy to?");
 
@@ -1133,6 +1138,7 @@ class SandboxHitlControllerTest {
                 null,
                 Map.of("type", "object", "x-kratis-harness-question", true),
                 questions,
+                null,
                 null);
         upsertPendingActivity(snapshot, ActivityType.ELICITATION, "Pick target");
 
