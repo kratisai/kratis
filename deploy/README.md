@@ -47,6 +47,36 @@ The native-compile step needs ~16 GB of heap by default and can take 40+ minutes
 
 To run from source without building a Docker image (JVM mode), use the dev quick start in the [root README](../README.md). That path is supported for development, not production.
 
+### Testing a local build on a remote host
+
+Build the image locally, transfer it to a test host, and run the compose stack there:
+
+```bash
+# 1. Build locally (see Option 3 above)
+docker build -f build/Dockerfile.runner-base -t ghcr.io/kratisai/kratis-runner-base:latest .
+docker build -f build/Dockerfile.control-plane -t ghcr.io/kratisai/kratis:latest .
+
+# 2. Transfer the images to the remote host (or push to a registry and pull there)
+docker save ghcr.io/kratisai/kratis:latest ghcr.io/kratisai/kratis-runner-base:latest | ssh deploy-host docker load
+
+# 3. On the remote host, run the stack
+ssh deploy-host
+git clone https://github.com/kratisai/kratis && cd kratis/deploy
+cp .env.example .env   # set JWT_SECRET (32+ characters) and DB_PASSWORD
+docker compose up -d --wait
+```
+
+`docker save ... | ssh ... docker load` streams the images over SSH without a registry; the host
+architecture must match the build, since a locally built image has no multi-arch manifest.
+Transfer the `kratis-runner-base` image too — agent sandbox provisioning copies it on the host.
+If the host architecture differs (for example building on Apple Silicon for an x64 server), build
+with `--platform linux/amd64` first, or push to a registry instead and let `docker pull` select
+the right variant.
+
+To verify the image boots before running the full stack, use the smoke test in
+[`build/README.md`](../build/README.md) (`./build/smoke-test-image.sh <image> 180`) — run it on the
+remote host against the transferred image.
+
 ## Launch options
 
 | Variable | Default | Required | Description |
@@ -72,6 +102,12 @@ To run from source without building a Docker image (JVM mode), use the dev quick
 | `KRATIS_CONFIG_DIR` | `kratis-config` (named volume) | no | Host directory for `/data/config`: the credential-encryption key, plus optional `gh-app.pem` and `harnesses/`. Must be writable by uid/gid 1000. |
 | `KRATIS_BLOBS_DIR` | `kratis-blobs` (named volume) | no | Host directory for blob storage. Must be writable by uid/gid 1000. |
 | `KRATIS_REGISTRY_DIR` | `kratis-image-cache` (named volume) | no | Host directory for the registry pull-through cache. |
+
+Only these frequently used knobs are wired into `.env` (via `deploy/compose.yaml`'s explicit
+`environment:` allowlist). Other Spring/application knobs shipped in `application.properties` —
+for example `KRATIS_DB_MAX_POOL_SIZE` (default `20`) and `KRATIS_AGENT_MAX_CONCURRENT_TOOL_CALLS`
+(default `12`) — are only tunable in Compose by adding them to `kratis.environment` in
+`deploy/compose.yaml`.
 
 ### Storage locations
 

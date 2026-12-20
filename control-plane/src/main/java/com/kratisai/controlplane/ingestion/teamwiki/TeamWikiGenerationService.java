@@ -84,7 +84,7 @@ public class TeamWikiGenerationService {
     private final WikiPageLinkExtractor wikiPageLinkExtractor;
     private final ToolCallback[] fullModeCallbacks;
     private final ToolCallback[] incrementalModeCallbacks;
-    private final Executor agentTaskExecutor;
+    private final Executor agentToolExecutor;
     private final TransactionTemplate transactionTemplate;
     private final int maxIterations;
 
@@ -105,7 +105,7 @@ public class TeamWikiGenerationService {
             WriteTeamWikiPageTool writeTeamWikiPageTool,
             DeleteTeamWikiPageTool deleteTeamWikiPageTool,
             TeamWikiRepoReadTools repoReadTools,
-            @Qualifier("agentTaskExecutor") Executor agentTaskExecutor,
+            @Qualifier("agentToolExecutor") Executor agentToolExecutor,
             PlatformTransactionManager transactionManager,
             IngestionProperties ingestionProperties) {
         this.chatModelFactory = chatModelFactory;
@@ -129,7 +129,7 @@ public class TeamWikiGenerationService {
                         deleteTeamWikiPageTool,
                         repoReadTools))
                 .getToolCallbacks();
-        this.agentTaskExecutor = agentTaskExecutor;
+        this.agentToolExecutor = agentToolExecutor;
         this.maxIterations = ingestionProperties.getTeamWiki().getMaxIterations();
         TransactionTemplate tt = new TransactionTemplate(transactionManager);
         tt.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -220,7 +220,7 @@ public class TeamWikiGenerationService {
         try {
             String result = ReActLoop.text(setup.chatClient(), callbacks)
                     .maxIterations(maxTurns)
-                    .executor(agentTaskExecutor)
+                    .executor(agentToolExecutor)
                     .turnFeedbackSupplier(() -> buildTeamWikiStatus(teamWikiBatchId, setup))
                     .onToolCallCount(count -> toolCallCount[0] += count)
                     .onThought((attempt, thought) -> logger.debug("GENERATE_TEAM_WIKI: {}", thought))

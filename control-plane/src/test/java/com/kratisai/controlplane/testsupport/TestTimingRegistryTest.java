@@ -125,7 +125,7 @@ class TestTimingRegistryTest {
         registry.markSuiteStartedAt(t0);
         registry.recordClassStarted(SampleFastA.class, "worker-1", t0);
         registry.recordDbClean(50 * MS, 10 * MS, 5 * MS, 35 * MS, true);
-        registry.recordDrainExecutors(20 * MS, true, List.of("agentTaskExecutor"));
+        registry.recordDrainExecutors(20 * MS, true, List.of("planningAgentExecutor"));
         registry.recordProcessExec(List.of("docker", "commit", "c1", "img"), 300 * MS, 0);
         registry.recordSubPhase(SampleFastA.class, "sleepSnapshot", 320 * MS);
         registry.recordClassFinished(SampleFastA.class, false, t0 + 500 * MS);
@@ -134,14 +134,14 @@ class TestTimingRegistryTest {
         String report = registry.formatSummaryReport(registry.buildSnapshot());
         assertThat(report)
                 .contains("lockHeals=1")
-                .contains("agentTaskExecutor=1")
+                .contains("planningAgentExecutor=1")
                 .contains("docker commit")
                 .contains("sleepSnapshot=0.32s")
                 .contains("Regression Gates");
     }
 
     @Test
-    void detectsSlotContextForksEarlyClosuresIdleDrainAndUnexpectedNativeBinaries() throws Exception {
+    void detectsSlotContextForksEarlyClosuresIdleDrainAndUnexpectedNativeBinaries() {
         TestTimingRegistry registry = TestTimingRegistry.createForTest();
         long t0 = 1_000_000_000L;
         registry.markSuiteStartedAt(t0);

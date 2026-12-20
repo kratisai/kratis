@@ -41,10 +41,10 @@ final class ReActToolInvoker {
                 futures.add(
                         CompletableFuture.supplyAsync(() -> execute(toolCall, toolContext, attempt, taskId), executor));
             } catch (RuntimeException e) {
-                // Unbounded-queue executors only reject while shutting down, and every
-                // submission in the batch would reject too. Pause the turn so no later
-                // request replays this assistant message without its tool responses
-                // (providers reject a request ending on a model turn).
+                // Unbounded-queue executors only reject while shutting down, and every submission in
+                // the batch would reject too. Pause the turn so no later request replays this
+                // assistant message without its tool responses (providers reject a request ending on
+                // a model turn).
                 throw new ReActLoopPausedException(
                         "Agent task pool rejected tool call " + toolCall.name() + " because it is shutting down", e);
             }

@@ -69,7 +69,7 @@ public class WikiGenerationService {
     private final WikiPageLinkExtractor wikiPageLinkExtractor;
     private final String baseCloneDir;
     private final String sccBinaryPath;
-    private final Executor agentTaskExecutor;
+    private final Executor agentToolExecutor;
 
     public WikiGenerationService(
             ChatModelFactory chatModelFactory,
@@ -84,7 +84,7 @@ public class WikiGenerationService {
             ObjectMapper objectMapper,
             CtxWikiPageRepository ctxWikiPageRepository,
             WikiPageLinkExtractor wikiPageLinkExtractor,
-            @Qualifier("agentTaskExecutor") Executor agentTaskExecutor,
+            @Qualifier("agentToolExecutor") Executor agentToolExecutor,
             IngestionProperties ingestionProperties) {
         this.chatModelFactory = chatModelFactory;
         this.litellmProvisioningService = litellmProvisioningService;
@@ -101,7 +101,7 @@ public class WikiGenerationService {
         this.objectMapper = objectMapper;
         this.ctxWikiPageRepository = ctxWikiPageRepository;
         this.wikiPageLinkExtractor = wikiPageLinkExtractor;
-        this.agentTaskExecutor = agentTaskExecutor;
+        this.agentToolExecutor = agentToolExecutor;
         this.baseCloneDir = ingestionProperties.getCloneDir();
         this.sccBinaryPath = ingestionProperties.getParser().getSccBinaryPath();
     }
@@ -186,7 +186,7 @@ public class WikiGenerationService {
             int maxTurns) {
         return ReActLoop.text(chatClient, toolCallbacks)
                 .maxIterations(maxTurns)
-                .executor(agentTaskExecutor)
+                .executor(agentToolExecutor)
                 .turnFeedbackSupplier(() -> buildWikiStatus(batch.getId()))
                 .onToolCallCount(count -> usageTracker.recordToolCalls(batch.getId(), count))
                 .onThought((attempt, thought) -> logger.debug("GENERATE_WIKI: {}", thought))

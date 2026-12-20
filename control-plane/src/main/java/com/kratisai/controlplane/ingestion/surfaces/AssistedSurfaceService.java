@@ -153,7 +153,7 @@ public class AssistedSurfaceService {
     private final IngestionProperties ingestionProperties;
     private final TransactionTemplate transactionTemplate;
     private final ToolCallback[] toolCallbacks;
-    private final Executor agentTaskExecutor;
+    private final Executor agentToolExecutor;
 
     public AssistedSurfaceService(
             IngestionBatchRepository ingestionBatchRepository,
@@ -170,7 +170,7 @@ public class AssistedSurfaceService {
             ListRepositoryFilesTool listRepositoryFilesTool,
             SearchRepositoryFilesTool searchRepositoryFilesTool,
             PlatformTransactionManager transactionManager,
-            @Qualifier("agentTaskExecutor") Executor agentTaskExecutor) {
+            @Qualifier("agentToolExecutor") Executor agentToolExecutor) {
         this.ingestionBatchRepository = ingestionBatchRepository;
         this.ctxSurfaceRepository = ctxSurfaceRepository;
         this.ctxSurfaceAttributeRepository = ctxSurfaceAttributeRepository;
@@ -183,7 +183,7 @@ public class AssistedSurfaceService {
         this.ingestionProperties = ingestionProperties;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-        this.agentTaskExecutor = agentTaskExecutor;
+        this.agentToolExecutor = agentToolExecutor;
         this.toolCallbacks = ToolCallbackProvider.from(
                         ToolCallbacks.from(readFileTool, listRepositoryFilesTool, searchRepositoryFilesTool))
                 .getToolCallbacks();
@@ -217,7 +217,7 @@ public class AssistedSurfaceService {
                             }
                         })
                 .maxIterations(MAX_TURNS)
-                .executor(agentTaskExecutor)
+                .executor(agentToolExecutor)
                 .onToolCallCount(count -> usageTracker.recordToolCalls(batchId, count))
                 .onToolEvent((attempt, taskId, toolName, phase, detail) -> logToolEvent(logger, toolName, phase));
         List<Message> history = List.of(new SystemMessage(PROMPT + "\n" + loop.format()), new UserMessage(input));

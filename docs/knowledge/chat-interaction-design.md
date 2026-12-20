@@ -96,7 +96,7 @@ sequenceDiagram
     end
 
     REST->>Service: streamMessage(chatId, userQuery)
-    Service->>Agent: Spawn ReAct Loop (agentTaskExecutor)
+    Service->>Agent: Spawn ReAct Loop (planningAgentExecutor)
     Service-->>REST: Return Hot Multicast Replay Flux
     REST->>Reg: register(chatId, flux)
     REST-->>Client: HTTP 202 Accepted {id: chatId}
