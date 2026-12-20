@@ -71,7 +71,7 @@ public class PlanningAgentService {
     private final PlanningAgentLoop orchestrationLoop;
     private final ChatTitleService chatTitleService;
     private final ChatFluxRegistry chatFluxRegistry;
-    private final AsyncTaskExecutor agentTaskExecutor;
+    private final AsyncTaskExecutor planningAgentExecutor;
     private final ChatTurnEventService chatTurnEventService;
     private final PlanningProperties planningProperties;
 
@@ -95,7 +95,8 @@ public class PlanningAgentService {
             MermaidNormalizer mermaidNormalizer,
             MermaidDiagramValidator mermaidDiagramValidator,
             MermaidDiagramRepairer mermaidDiagramRepairer,
-            @Qualifier("agentTaskExecutor") AsyncTaskExecutor agentTaskExecutor,
+            @Qualifier("planningAgentExecutor") AsyncTaskExecutor planningAgentExecutor,
+            @Qualifier("agentToolExecutor") Executor agentToolExecutor,
             @Qualifier("mermaidRepairExecutor") Executor mermaidRepairExecutor,
             ObjectProvider<AgentActivityListener> agentActivityListenerProvider,
             ChatTurnEventService chatTurnEventService) {
@@ -107,7 +108,7 @@ public class PlanningAgentService {
         this.liteLLMProvisioningService = liteLLMProvisioningService;
         this.chatTitleService = chatTitleService;
         this.chatFluxRegistry = chatFluxRegistry;
-        this.agentTaskExecutor = agentTaskExecutor;
+        this.planningAgentExecutor = planningAgentExecutor;
         this.chatTurnEventService = chatTurnEventService;
         this.planningProperties = planningProperties;
 
@@ -117,7 +118,7 @@ public class PlanningAgentService {
                 chatMemory,
                 scratchpadService,
                 toolCallbacks,
-                agentTaskExecutor,
+                agentToolExecutor,
                 mermaidRepairExecutor,
                 mermaidNormalizer,
                 mermaidDiagramValidator,
@@ -214,7 +215,7 @@ public class PlanningAgentService {
         chatFluxRegistry.register(chatId, stream);
         chatService.publishChatsChanged(teamId);
         try {
-            agentTaskExecutor.execute(
+            planningAgentExecutor.execute(
                     () -> execute(chatClient, context, sink, stream, modelProvider, modelName, virtualKey));
         } catch (RuntimeException e) {
             chatFluxRegistry.remove(chatId, stream);
@@ -377,7 +378,7 @@ public class PlanningAgentService {
     public void evaluateInitialTitleAsync(
             UUID teamId, UUID providerId, String modelName, UUID chatId, String userQuery) {
         ModelProvider modelProvider = resolveProvider(teamId, providerId);
-        agentTaskExecutor.execute(
+        planningAgentExecutor.execute(
                 () -> chatTitleService.evaluateInitialTitle(modelProvider, modelName, teamId, chatId, userQuery));
     }
 

@@ -39,7 +39,7 @@ public class AsyncConfig {
         return Executors.newVirtualThreadPerTaskExecutor();
     }
 
-    /** Dedicated virtual-thread executor for out-of-band Mermaid diagram repairs so agent turns never block on {@code agentTaskExecutor}. */
+    /** Dedicated virtual-thread executor for out-of-band Mermaid diagram repairs so agent turns never block on {@code planningAgentExecutor}. */
     @Bean(name = "mermaidRepairExecutor")
     public Executor mermaidRepairExecutor() {
         return Executors.newVirtualThreadPerTaskExecutor();
@@ -102,13 +102,31 @@ public class AsyncConfig {
         return executor;
     }
 
-    @Bean(name = "agentTaskExecutor")
-    public ThreadPoolTaskExecutor agentTaskExecutor() {
+    @Bean(name = "planningAgentExecutor")
+    public ThreadPoolTaskExecutor planningAgentExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(50);
         executor.setMaxPoolSize(100);
         executor.setQueueCapacity(Integer.MAX_VALUE);
         executor.setThreadNamePrefix("agent-loop-");
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(60);
+        executor.initialize();
+        return executor;
+    }
+
+    /** Bounded to stay below the JDBC pool size across overlapping agent loops. */
+    @Bean(name = "agentToolExecutor")
+    public ThreadPoolTaskExecutor agentToolExecutor(
+            @Value("${kratis.agent.max-concurrent-tool-calls:12}") int maxConcurrentToolCalls) {
+        if (maxConcurrentToolCalls < 1) {
+            throw new IllegalArgumentException("kratis.agent.max-concurrent-tool-calls must be >= 1");
+        }
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(maxConcurrentToolCalls);
+        executor.setMaxPoolSize(maxConcurrentToolCalls);
+        executor.setQueueCapacity(Integer.MAX_VALUE);
+        executor.setThreadNamePrefix("agent-tool-");
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(60);
         executor.initialize();

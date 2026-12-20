@@ -57,7 +57,7 @@ public class PatternResearchService {
     private final LiteLLMProvisioningService litellmProvisioningService;
     private final IngestionUsageTracker usageTracker;
     private final ToolCallback[] toolCallbacks;
-    private final Executor agentTaskExecutor;
+    private final Executor agentToolExecutor;
 
     public PatternResearchService(
             CtxNodeRepository ctxNodeRepository,
@@ -68,7 +68,7 @@ public class PatternResearchService {
             LiteLLMProvisioningService litellmProvisioningService,
             IngestionUsageTracker usageTracker,
             ReadFileTool readFileTool,
-            @Qualifier("agentTaskExecutor") Executor agentTaskExecutor) {
+            @Qualifier("agentToolExecutor") Executor agentToolExecutor) {
         this.ctxNodeRepository = ctxNodeRepository;
         this.ctxDimensionRepository = ctxDimensionRepository;
         this.ctxNodeDimensionRepository = ctxNodeDimensionRepository;
@@ -76,7 +76,7 @@ public class PatternResearchService {
         this.chatModelFactory = chatModelFactory;
         this.litellmProvisioningService = litellmProvisioningService;
         this.usageTracker = usageTracker;
-        this.agentTaskExecutor = agentTaskExecutor;
+        this.agentToolExecutor = agentToolExecutor;
         this.toolCallbacks =
                 ToolCallbackProvider.from(ToolCallbacks.from(readFileTool)).getToolCallbacks();
     }
@@ -145,7 +145,7 @@ public class PatternResearchService {
         ReActLoop<ArchitecturePatternResult[]> loop = ReActLoop.structured(
                         chatClientFor(batch), toolCallbacks, ArchitecturePatternResult[].class, this::validatePatterns)
                 .maxIterations(maxTurns)
-                .executor(agentTaskExecutor)
+                .executor(agentToolExecutor)
                 .onToolCallCount(count -> usageTracker.recordToolCalls(batch.getId(), count))
                 .onThought((attempt, thought) -> logger.debug("RESEARCH_PATTERNS: {}", thought))
                 .onToolEvent((attempt, taskId, toolName, phase, detail) ->

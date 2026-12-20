@@ -73,6 +73,10 @@ the variant on x64 Linux, arm64 Linux, and Apple Silicon.
 ./build/smoke-test-image.sh ghcr.io/kratisai/kratis:latest 180
 ```
 
+To smoke test a local build on a remote test host, see
+["Testing a local build on a remote host"](../deploy/README.md#testing-a-local-build-on-a-remote-host)
+in [`deploy/README.md`](../deploy/README.md).
+
 ## Dockerfile.runner-base
 
 Sandbox base: Debian trixie-slim, `bash`, `git`, `python3`, Node.js, Docker CLI, `curl`, `tar`, passwordless sudo. User `kratis` (UID 1000). Workdir `/kratis/workspace`. Also built by [`.github/workflows/build-runner-base.yml`](../.github/workflows/build-runner-base.yml).

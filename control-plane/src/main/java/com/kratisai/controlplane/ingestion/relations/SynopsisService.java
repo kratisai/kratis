@@ -42,6 +42,7 @@ import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.support.ToolCallbacks;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -64,7 +65,7 @@ public class SynopsisService {
     private final CtxSurfaceRepository ctxSurfaceRepository;
     private final CtxRepoSynopsisRepository ctxRepoSynopsisRepository;
     private final IngestionUsageTracker usageTracker;
-    private final Executor agentTaskExecutor;
+    private final Executor agentToolExecutor;
     private final TransactionTemplate transactionTemplate;
     private final String baseCloneDir;
 
@@ -78,7 +79,7 @@ public class SynopsisService {
             CtxSurfaceRepository ctxSurfaceRepository,
             CtxRepoSynopsisRepository ctxRepoSynopsisRepository,
             IngestionUsageTracker usageTracker,
-            Executor agentTaskExecutor,
+            @Qualifier("agentToolExecutor") Executor agentToolExecutor,
             PlatformTransactionManager transactionManager,
             IngestionProperties ingestionProperties) {
         this.chatClients = chatClients;
@@ -90,7 +91,7 @@ public class SynopsisService {
         this.ctxSurfaceRepository = ctxSurfaceRepository;
         this.ctxRepoSynopsisRepository = ctxRepoSynopsisRepository;
         this.usageTracker = usageTracker;
-        this.agentTaskExecutor = agentTaskExecutor;
+        this.agentToolExecutor = agentToolExecutor;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.baseCloneDir = ingestionProperties.getCloneDir();
@@ -123,7 +124,7 @@ public class SynopsisService {
                         SynopsisResponse.class,
                         synopsisValidator())
                 .maxIterations(MAX_TURNS)
-                .executor(agentTaskExecutor)
+                .executor(agentToolExecutor)
                 .onToolCallCount(count -> usageTracker.recordToolCalls(batchId, count));
 
         List<Message> history = List.of(

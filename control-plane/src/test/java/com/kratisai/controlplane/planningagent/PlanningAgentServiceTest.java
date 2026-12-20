@@ -94,7 +94,7 @@ class PlanningAgentServiceTest {
         chatTitleService = mock(ChatTitleService.class);
         chatFluxRegistry = new ChatFluxRegistry();
         chatTurnEventService = mock(ChatTurnEventService.class);
-        AsyncTaskExecutor agentTaskExecutor = new SimpleAsyncTaskExecutor("test-agent-");
+        AsyncTaskExecutor planningAgentExecutor = new SimpleAsyncTaskExecutor("test-agent-");
 
         planningAgentService = new PlanningAgentService(
                 modelProviderRepository,
@@ -116,7 +116,8 @@ class PlanningAgentServiceTest {
                 new MermaidNormalizer(),
                 new MermaidDiagramValidator(),
                 new MermaidDiagramRepairer(new MermaidNormalizer()),
-                agentTaskExecutor,
+                planningAgentExecutor,
+                Runnable::run,
                 Runnable::run,
                 mockAgentActivityListenerProvider(),
                 chatTurnEventService);
