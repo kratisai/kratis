@@ -66,7 +66,7 @@ Never accept a review comment merely because it exists. Verify the claim against
 
 ## Replies and publishing
 
-`kratis-pr consult` is how you reply to PR comments: it requires a human decision in the control plane, so you never post directly. Build one form covering all unanswered threads (one question per thread, `kind: "reply"` options from the item's reply metadata) and call `consult --message` describing the feedback and your evidence. Shell prefix rules and the topic allow-all mode cannot approve it. If the user declines, the command exits non-zero. If the upstream credential is read-only, the provider returns an error.
+`kratis-pr consult` is how you reply to PR comments: it requires a human decision in the control plane, so you never post directly. Build one form covering all unanswered threads (one question per thread, `kind: "reply"` options from the item's reply metadata) and call `consult --message` describing the feedback and your evidence. Shell prefix rules and the topic allow-all mode cannot approve it. The control plane approves the `kratis-pr` command itself without a human. Wait for the answer to the consultation question, not for a command approval. If the user declines, the command exits non-zero. If the upstream credential is read-only, the provider returns an error.
 
 Fixes stay local. Pushing to the existing pull request still follows the normal Kratis publish flow.
 
