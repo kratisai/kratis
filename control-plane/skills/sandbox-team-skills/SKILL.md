@@ -46,7 +46,7 @@ Run the commands in order:
 
 1. `kratis-skill validate --dir .kratis/staging/<skill-name>`
 2. `kratis-skill write --dir .kratis/staging/<skill-name>`
-3. Read the output. A successful call prints `approval requested for <name> (action <id>); the skill will be written only after approval`. This means the approval is pending. The skill is not persisted yet.
+3. Read the output. The control plane approves the `kratis-skill write` command itself without a human. A successful call prints `approval requested for <name> (action <id>); the skill will be written only after approval`. This means the approval is pending. The control plane stores the staged write only after the user approves it. The skill is not persisted yet.
 4. Continue your task. The control plane sends a system notice with the outcome of the approval.
 5. Remove the staging directory after the outcome: `rm -rf .kratis/staging/<skill-name>`
 

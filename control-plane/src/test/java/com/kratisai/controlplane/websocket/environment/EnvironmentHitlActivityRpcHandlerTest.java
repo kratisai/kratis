@@ -28,6 +28,7 @@ import com.kratisai.controlplane.api.wsdto.JsonRpcInboundRequest;
 import com.kratisai.controlplane.api.wsdto.PermissionOption;
 import com.kratisai.controlplane.api.wsdto.QuestionOptionKind;
 import com.kratisai.controlplane.api.wsdto.RpcErrorException;
+import com.kratisai.controlplane.api.wsdto.SkillWriteStaged;
 import com.kratisai.controlplane.model.ChatEntity;
 import com.kratisai.controlplane.model.ExecutionEnvironment;
 import com.kratisai.controlplane.model.HitlRule;
@@ -1120,6 +1121,138 @@ class EnvironmentHitlActivityRpcHandlerTest {
                         "Invalid approval request from agent/sidecar: options must not be empty",
                         "tool-call-blank-id");
         verify(eventPublisher, never()).publishEvent(any(SandboxExecutionHitlRequiredEvent.class));
+    }
+
+    private EnvironmentRpcPayload.HitlActivity skillWriteParams(String command, String actionId, UUID executionId) {
+        return new EnvironmentRpcPayload.HitlActivity(
+                actionId,
+                "Agent wants to create or update team skill \"demo\"",
+                HitlKind.APPROVAL,
+                executionId.toString(),
+                command,
+                "Write team skill demo",
+                "execute",
+                defaultOptions(),
+                null,
+                null,
+                null,
+                null,
+                new SkillWriteStaged("/state/skill_pending/a.tar.gz", "abc123", 42L, "demo", "Demo skill"));
+    }
+
+    @Test
+    void handle_approvalKratisShareCommand_noRule_autoApprovesViaCliPolicy() {
+        stubSessionAndEnvironment();
+        when(ruleRepository.findByTeamId(teamId)).thenReturn(List.of());
+
+        EnvironmentRpcPayload.HitlActivity params =
+                approvalParams("kratis-share attachment --file .kratis/a.png --title Shot", "tool-call-1");
+        JsonRpcInboundRequest request = new JsonRpcInboundRequest(
+                EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
+
+        EnvironmentResponsePayload response =
+                handler.handle(sessionId, request, params).blockLast();
+
+        assertThat(response).isInstanceOf(HitlActivityResult.class);
+        assertThat(((HitlActivityResult) response).response()).isEqualTo(HitlResponse.APPROVED);
+        assertThat(((HitlActivityResult) response).optionId()).isEqualTo("allow");
+        verify(eventPublisher, never()).publishEvent(any());
+
+        ArgumentCaptor<HitlResolution> resolution = ArgumentCaptor.forClass(HitlResolution.class);
+        verify(activityPersistenceService)
+                .recordAutoResolved(eq(teamId), any(HitlRequestSnapshot.class), resolution.capture());
+        assertThat(resolution.getValue().resolvedBy().kind()).isEqualTo(HitlResolverKind.POLICY);
+        assertThat(resolution.getValue().resolvedBy().displayName()).isEqualTo("Kratis CLI");
+        assertThat(resolution.getValue().response()).isEqualTo(HitlResponse.APPROVED);
+    }
+
+    @Test
+    void handle_approvalKratisPrConsultCommand_noRule_autoApprovesViaCliPolicy() {
+        stubSessionAndEnvironment();
+        when(ruleRepository.findByTeamId(teamId)).thenReturn(List.of());
+
+        EnvironmentRpcPayload.HitlActivity params =
+                approvalParams("kratis-pr consult --message m --form-file form.json", "tool-call-1");
+        JsonRpcInboundRequest request = new JsonRpcInboundRequest(
+                EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
+
+        EnvironmentResponsePayload response =
+                handler.handle(sessionId, request, params).blockLast();
+
+        assertThat(((HitlActivityResult) response).response()).isEqualTo(HitlResponse.APPROVED);
+        assertThat(((HitlActivityResult) response).optionId()).isEqualTo("allow");
+        verify(eventPublisher, never()).publishEvent(any());
+
+        ArgumentCaptor<HitlResolution> resolution = ArgumentCaptor.forClass(HitlResolution.class);
+        verify(activityPersistenceService)
+                .recordAutoResolved(eq(teamId), any(HitlRequestSnapshot.class), resolution.capture());
+        assertThat(resolution.getValue().resolvedBy().kind()).isEqualTo(HitlResolverKind.POLICY);
+    }
+
+    @Test
+    void handle_approvalKratisSkillWriteCommand_noRule_autoApprovesTheCommand() {
+        stubSessionAndEnvironment();
+        when(ruleRepository.findByTeamId(teamId)).thenReturn(List.of());
+
+        EnvironmentRpcPayload.HitlActivity params =
+                approvalParams("kratis-skill write --dir .kratis/staging/demo", "tool-call-1");
+        JsonRpcInboundRequest request = new JsonRpcInboundRequest(
+                EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
+
+        EnvironmentResponsePayload response =
+                handler.handle(sessionId, request, params).blockLast();
+
+        assertThat(((HitlActivityResult) response).response()).isEqualTo(HitlResponse.APPROVED);
+        assertThat(((HitlActivityResult) response).optionId()).isEqualTo("allow");
+        verify(eventPublisher, never()).publishEvent(any());
+    }
+
+    @Test
+    void handle_stagedSkillWriteApproval_isNeverAutoApprovedByCliPolicy() {
+        stubSessionAndEnvironment();
+        when(ruleRepository.findByTeamId(teamId)).thenReturn(List.of());
+
+        EnvironmentRpcPayload.HitlActivity params =
+                skillWriteParams("kratis-skill write demo", "tool-call-1", stubbedExecutionId());
+        JsonRpcInboundRequest request = new JsonRpcInboundRequest(
+                EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
+
+        assertThat(handler.handle(sessionId, request, params).collectList().block())
+                .isEmpty();
+
+        ArgumentCaptor<SandboxExecutionHitlRequiredEvent> captor =
+                ArgumentCaptor.forClass(SandboxExecutionHitlRequiredEvent.class);
+        verify(eventPublisher).publishEvent(captor.capture());
+        assertThat(captor.getValue().result().skillWrite()).isNotNull();
+        verify(activityPersistenceService, never()).recordAutoResolved(any(), any(), any());
+    }
+
+    @Test
+    void handle_approvalKratisCommandWithDenyRule_declines() {
+        stubSessionAndEnvironment();
+
+        HitlRule denyRule = new HitlRule();
+        denyRule.setCommandRoot("kratis-share");
+        denyRule.setRuleType(HitlRuleType.PREFIX_WILD);
+        denyRule.setAction(HitlRuleAction.DENY);
+        when(ruleRepository.findByTeamId(teamId)).thenReturn(List.of(denyRule));
+
+        EnvironmentRpcPayload.HitlActivity params =
+                approvalParams("kratis-share preview --port 3000 --label Web", "tool-call-1");
+        JsonRpcInboundRequest request = new JsonRpcInboundRequest(
+                EnvironmentRpcPayload.HitlActivity.METHOD, objectMapper.valueToTree(params), "req-1");
+
+        EnvironmentResponsePayload response =
+                handler.handle(sessionId, request, params).blockLast();
+
+        assertThat(((HitlActivityResult) response).response()).isEqualTo(HitlResponse.DECLINED);
+        verify(eventPublisher, never()).publishEvent(any());
+
+        ArgumentCaptor<HitlResolution> resolution = ArgumentCaptor.forClass(HitlResolution.class);
+        verify(activityPersistenceService)
+                .recordAutoResolved(eq(teamId), any(HitlRequestSnapshot.class), resolution.capture());
+        assertThat(resolution.getValue().resolvedBy().kind()).isEqualTo(HitlResolverKind.RULE);
+        assertThat(resolution.getValue().response()).isEqualTo(HitlResponse.DECLINED);
     }
 
     @Test

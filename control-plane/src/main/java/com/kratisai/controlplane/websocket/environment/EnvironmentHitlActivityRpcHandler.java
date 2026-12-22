@@ -31,6 +31,7 @@ import com.kratisai.controlplane.repository.SandboxExecutionRepository;
 import com.kratisai.controlplane.service.EnvironmentSessionRegistry;
 import com.kratisai.controlplane.service.ExecutionActivityPersistenceService;
 import com.kratisai.controlplane.service.HitlRuleService;
+import com.kratisai.controlplane.service.command.KratisCliPolicy;
 import com.kratisai.controlplane.service.command.ShellCommandSplitter;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -52,6 +53,7 @@ public class EnvironmentHitlActivityRpcHandler
     private static final Logger logger = LoggerFactory.getLogger(EnvironmentHitlActivityRpcHandler.class);
     private static final String RULE_RESOLVER = "Remembered rule";
     private static final String POLICY_RESOLVER = "Auto approve";
+    private static final String CLI_POLICY_RESOLVER = "Kratis CLI";
 
     private final EnvironmentSessionRegistry sessionRegistry;
     private final HitlRuleRepository ruleRepository;
@@ -178,7 +180,7 @@ public class EnvironmentHitlActivityRpcHandler
                     command,
                     execution.getId(),
                     allowOptionId);
-            recordPolicyResolution(teamId, payload, allowOptionId);
+            recordPolicyResolution(teamId, payload, allowOptionId, POLICY_RESOLVER);
             publishStagedSkillWriteDecision(teamId, execution, params);
             return Flux.just(HitlActivityResult.approved(allowOptionId));
         }
@@ -207,6 +209,16 @@ public class EnvironmentHitlActivityRpcHandler
             recordRuleResolution(teamId, payload, HitlResponse.APPROVED, allowOptionId);
             publishStagedSkillWriteDecision(teamId, execution, params);
             return Flux.just(HitlActivityResult.approved(allowOptionId));
+        }
+
+        if (params.skillWrite() == null && KratisCliPolicy.autoApproved(command, toolKind)) {
+            String cliAllowOptionId = selectAllowOptionId(params.options());
+            logger.info(
+                    "Auto-approved sandbox CLI command '{}' for execution {} via Kratis CLI policy",
+                    command,
+                    execution.getId());
+            recordPolicyResolution(teamId, payload, cliAllowOptionId, CLI_POLICY_RESOLVER);
+            return Flux.just(HitlActivityResult.approved(cliAllowOptionId));
         }
 
         eventPublisher.publishEvent(new SandboxExecutionHitlRequiredEvent(teamId, payload));
@@ -389,8 +401,8 @@ public class EnvironmentHitlActivityRpcHandler
                 new SandboxExecutionStagedSkillWriteDecidedEvent(teamId, execution.getId(), params.actionId()));
     }
 
-    /** Records a topic allow-all auto-approval so the activity log distinguishes it from rule matches. */
-    private void recordPolicyResolution(UUID teamId, HitlRequestSnapshot request, String optionId) {
+    /** Records a platform policy auto-approval so the activity log shows which policy decided it. */
+    private void recordPolicyResolution(UUID teamId, HitlRequestSnapshot request, String optionId, String displayName) {
         activityPersistenceService.recordAutoResolved(
                 teamId,
                 request,
@@ -401,7 +413,7 @@ public class EnvironmentHitlActivityRpcHandler
                         HitlResponse.APPROVED,
                         optionId,
                         null,
-                        HitlResolver.policy(POLICY_RESOLVER)));
+                        HitlResolver.policy(displayName)));
     }
 
     /** Unknown tool kinds get no segments, so nothing unrememberable can be persisted. */
