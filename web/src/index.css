@@ -837,6 +837,36 @@
   background: var(--border);
 }
 
+/* The native bar of the hunk scroller sits at the hunk bottom, far below the visible
+   pane for a tall hunk. A sticky rail mirrors the scroll instead. Hide the native bar
+   on hunk scrollers only, so other DiffView instances keep their bar. */
+[data-testid^='diff-hunk-scroll-'] .diff-table-scroll-container {
+  scrollbar-width: none;
+}
+
+[data-testid^='diff-hunk-scroll-'] .diff-table-scroll-container::-webkit-scrollbar {
+  display: none;
+}
+
+/* Sticky rail: a real native scroller pinned to the bottom of the diff pane. */
+.diff-hunk-scroll-rail {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.diff-hunk-scroll-rail::-webkit-scrollbar {
+  height: 6px;
+}
+
+.diff-hunk-scroll-rail::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.diff-hunk-scroll-rail::-webkit-scrollbar-thumb {
+  background-color: var(--border);
+  border-radius: 9999px;
+}
+
 html.dark .diff-tailwindcss-wrapper .diff-style-root,
 html.dark .diff-tailwindcss-wrapper[data-theme='dark'] .diff-style-root,
 .diff-tailwindcss-wrapper[data-theme='dark'] .diff-style-root {

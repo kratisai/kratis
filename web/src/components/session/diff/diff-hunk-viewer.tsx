@@ -3,7 +3,7 @@ import '@git-diff-view/react/styles/diff-view.css'
 import langMap from 'lang-map'
 import { ChevronDown, ChevronUp, Loader2, Play } from 'lucide-react'
 import { useTheme } from 'next-themes'
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { createRef, Fragment, useEffect, useMemo, useState } from 'react'
 
 import type { DiffCommentDraft } from '@/types/diff-types'
 
@@ -14,6 +14,7 @@ import { useIsMobile } from '@/hooks/use-is-mobile'
 import { fetchFileSlice } from '@/lib/diff-api'
 import { useDiffReviewStore } from '@/store/diff-review-store'
 
+import { DiffHunkScrollRail } from './diff-hunk-scroll-rail'
 import { DiffInlineComment } from './diff-inline-comment'
 
 interface CommentExtendData {
@@ -153,6 +154,10 @@ export function DiffHunkViewer({
   const parsedDiff = useMemo(() => parseDiffHunks(effectivePatch), [effectivePatch])
   const effectiveHunks = parsedDiff.hunks
   const hunkCount = effectiveHunks.length
+  const hunkRefs = useMemo(
+    () => Array.from({ length: hunkCount }, () => createRef<HTMLDivElement>()),
+    [hunkCount],
+  )
 
   const hasRemainingGap = (gapIndex: number): boolean => {
     if (hasReachedGapEnd[gapIndex]) return false
@@ -373,78 +378,85 @@ export function DiffHunkViewer({
       )}
 
       {/* One scroll container per hunk keeps hunk boundaries and expand controls fixed
-          while wide diffs scroll l/r internally */}
+          while wide diffs scroll l/r internally. The block bounds the sticky scroll rail
+          to its own hunk. */}
       {diffFileInstances.map((diffFileInstance, hunkIndex) => (
         <Fragment key={hunkIndex}>
           {diffFileInstance && (
-            <div
-              className="overflow-x-auto overscroll-x-contain"
-              data-testid={`diff-hunk-scroll-${hunkIndex}`}
-            >
-              <DiffView
-                diffFile={diffFileInstance}
-                diffViewAddWidget
-                diffViewFontSize={isMobile ? 9 : 11}
-                diffViewHighlight
-                diffViewMode={
-                  !isMobile && diffViewMode === 'split' ? DiffModeEnum.Split : DiffModeEnum.Unified
-                }
-                diffViewTheme={theme}
-                diffViewWrap={false}
-                extendData={extendData}
-                onAddWidgetClick={(lineNumber: number, side: SplitSide) => {
-                  setActiveCommentBox({
-                    line: lineNumber,
-                    path,
-                    side: side === 1 ? 'old' : 'new',
-                  })
-                }}
-                renderExtendLine={({ lineNumber, side }) => {
-                  const sideName = side === 1 ? 'old' : 'new'
-                  const lineComments = comments.filter(
-                    (c) => c.line === lineNumber && (c.side ?? 'new') === sideName,
-                  )
-                  if (lineComments.length === 0) return null
-                  return (
-                    <DiffInlineComment
-                      comments={lineComments}
-                      executionId={executionId}
-                      isDrafting={false}
-                      line={lineNumber}
-                      onCloseDraft={() => {}}
-                      path={path}
-                      side={sideName}
-                    />
-                  )
-                }}
-                renderWidgetLine={({ lineNumber, onClose, side: widgetSide }) => {
-                  const sideName = widgetSide === 1 ? 'old' : 'new'
-                  const isDrafting =
-                    activeCommentBox?.path === path &&
-                    activeCommentBox.line === lineNumber &&
-                    (activeCommentBox.side ?? sideName) === sideName
-                  const lineComments = comments.filter(
-                    (c) => c.line === lineNumber && (c.side ?? 'new') === sideName,
-                  )
-                  if (!isDrafting && lineComments.length === 0) return null
+            <div className="min-w-0" data-testid={`diff-hunk-block-${hunkIndex}`}>
+              <div
+                className="overflow-x-auto overscroll-x-contain"
+                data-testid={`diff-hunk-scroll-${hunkIndex}`}
+                ref={hunkRefs[hunkIndex]}
+              >
+                <DiffView
+                  diffFile={diffFileInstance}
+                  diffViewAddWidget
+                  diffViewFontSize={isMobile ? 9 : 11}
+                  diffViewHighlight
+                  diffViewMode={
+                    !isMobile && diffViewMode === 'split'
+                      ? DiffModeEnum.Split
+                      : DiffModeEnum.Unified
+                  }
+                  diffViewTheme={theme}
+                  diffViewWrap={false}
+                  extendData={extendData}
+                  onAddWidgetClick={(lineNumber: number, side: SplitSide) => {
+                    setActiveCommentBox({
+                      line: lineNumber,
+                      path,
+                      side: side === 1 ? 'old' : 'new',
+                    })
+                  }}
+                  renderExtendLine={({ lineNumber, side }) => {
+                    const sideName = side === 1 ? 'old' : 'new'
+                    const lineComments = comments.filter(
+                      (c) => c.line === lineNumber && (c.side ?? 'new') === sideName,
+                    )
+                    if (lineComments.length === 0) return null
+                    return (
+                      <DiffInlineComment
+                        comments={lineComments}
+                        executionId={executionId}
+                        isDrafting={false}
+                        line={lineNumber}
+                        onCloseDraft={() => {}}
+                        path={path}
+                        side={sideName}
+                      />
+                    )
+                  }}
+                  renderWidgetLine={({ lineNumber, onClose, side: widgetSide }) => {
+                    const sideName = widgetSide === 1 ? 'old' : 'new'
+                    const isDrafting =
+                      activeCommentBox?.path === path &&
+                      activeCommentBox.line === lineNumber &&
+                      (activeCommentBox.side ?? sideName) === sideName
+                    const lineComments = comments.filter(
+                      (c) => c.line === lineNumber && (c.side ?? 'new') === sideName,
+                    )
+                    if (!isDrafting && lineComments.length === 0) return null
 
-                  return (
-                    <DiffInlineComment
-                      codeSnippet={activeCommentBox?.codeSnippet}
-                      comments={lineComments}
-                      executionId={executionId}
-                      isDrafting={isDrafting}
-                      line={lineNumber}
-                      onCloseDraft={() => {
-                        setActiveCommentBox(null)
-                        onClose()
-                      }}
-                      path={path}
-                      side={sideName}
-                    />
-                  )
-                }}
-              />
+                    return (
+                      <DiffInlineComment
+                        codeSnippet={activeCommentBox?.codeSnippet}
+                        comments={lineComments}
+                        executionId={executionId}
+                        isDrafting={isDrafting}
+                        line={lineNumber}
+                        onCloseDraft={() => {
+                          setActiveCommentBox(null)
+                          onClose()
+                        }}
+                        path={path}
+                        side={sideName}
+                      />
+                    )
+                  }}
+                />
+              </div>
+              <DiffHunkScrollRail index={hunkIndex} wrapperRef={hunkRefs[hunkIndex]} />
             </div>
           )}
 
