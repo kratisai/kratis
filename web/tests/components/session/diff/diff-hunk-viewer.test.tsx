@@ -170,7 +170,7 @@ describe('DiffHunkViewer', () => {
 
     // One independent horizontal scroll container per hunk: wide diffs scroll l/r
     // inside their hunk instead of stretching the page
-    const scrollers = screen.getAllByTestId(/^diff-hunk-scroll-/)
+    const scrollers = screen.getAllByTestId(/^diff-hunk-scroll-\d+$/)
     expect(scrollers).toHaveLength(2)
     for (const scroller of scrollers) {
       expect(scroller).toHaveClass('overflow-x-auto')
@@ -184,6 +184,54 @@ describe('DiffHunkViewer', () => {
         expect(scroller.contains(button)).toBe(false)
       }
     }
+  })
+
+  it('renders no scroll rail while a hunk has no horizontal overflow', () => {
+    render(
+      <DiffHunkViewer
+        chatId="chat-1"
+        comments={[]}
+        executionId="exec-1"
+        patch={MULTI_HUNK_PATCH}
+        path="src/calc.ts"
+      />,
+    )
+
+    expect(screen.queryByTestId('diff-hunk-scroll-rail-0')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('diff-hunk-scroll-rail-1')).not.toBeInTheDocument()
+  })
+
+  it('renders one sticky rail per overflowing hunk outside the scroll wrapper', () => {
+    const { container } = render(
+      <DiffHunkViewer
+        chatId="chat-1"
+        comments={[]}
+        executionId="exec-1"
+        patch={MULTI_HUNK_PATCH}
+        path="src/calc.ts"
+      />,
+    )
+
+    for (const scroller of container.querySelectorAll<HTMLElement>(
+      '.diff-table-scroll-container',
+    )) {
+      Object.defineProperty(scroller, 'scrollWidth', { configurable: true, value: 1200 })
+      Object.defineProperty(scroller, 'clientWidth', { configurable: true, value: 400 })
+      fireEvent.scroll(scroller)
+    }
+
+    const rails = screen.getAllByTestId(/^diff-hunk-scroll-rail-/)
+    expect(rails).toHaveLength(2)
+
+    const scrollers = screen.getAllByTestId(/^diff-hunk-scroll-\d+$/)
+    expect(scrollers).toHaveLength(2)
+    rails.forEach((rail, index) => {
+      expect(rail).toHaveClass('sticky', 'bottom-0', 'min-h-2')
+      expect(rail).toHaveAttribute('tabindex', '0')
+      expect(screen.getByTestId(`diff-hunk-scroll-rail-${index}`)).toBe(rail)
+      expect(scrollers[index]?.contains(rail)).toBe(false)
+      expect(screen.getByTestId(`diff-hunk-block-${index}`)).toContainElement(rail)
+    })
   })
 
   it('renders full git diff payload including git header and hunks', () => {
