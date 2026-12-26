@@ -7,6 +7,7 @@ import com.kratisai.controlplane.api.restdto.PullRequestResultDto;
 import com.kratisai.controlplane.api.restdto.RemoteRepositoryDto;
 import com.kratisai.controlplane.client.GitHubApiClient;
 import com.kratisai.controlplane.client.GitHubContentDto;
+import com.kratisai.controlplane.client.GitHubGraphQlClient;
 import com.kratisai.controlplane.config.GitHubAppConfig;
 import com.kratisai.controlplane.model.RepositoryVisibility;
 import io.jsonwebtoken.Jwts;
@@ -32,12 +33,14 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
@@ -52,15 +55,18 @@ public class GitHubApiService {
     private static final int MAX_FILE_SIZE_BYTES = 1_000_000;
 
     private final GitHubApiClient gitHubApiClient;
+    private final GitHubGraphQlClient gitHubGraphQlClient;
     private final GitHubAppConfig gitHubAppConfig;
     private final GitHubActionsLogFetcher actionsLogFetcher;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public GitHubApiService(
             GitHubApiClient gitHubApiClient,
+            GitHubGraphQlClient gitHubGraphQlClient,
             GitHubAppConfig gitHubAppConfig,
             GitHubActionsLogFetcher actionsLogFetcher) {
         this.gitHubApiClient = gitHubApiClient;
+        this.gitHubGraphQlClient = gitHubGraphQlClient;
         this.gitHubAppConfig = gitHubAppConfig;
         this.actionsLogFetcher = actionsLogFetcher;
     }
@@ -706,6 +712,7 @@ public class GitHubApiService {
     private List<PullRequestActivityItem> listReviewThreads(String owner, String repo, long pullNumber, String token) {
         JsonNode reviewComments = fetchAllPages(page -> gitHubApiClient.listPullRequestReviewComments(
                 owner, repo, pullNumber, PAGE_SIZE, page, "Bearer " + token));
+        Set<String> resolvedCommentIds = fetchResolvedThreadCommentIds(owner, repo, pullNumber, token);
         Map<String, String> parentById = new HashMap<>();
         List<JsonNode> roots = new ArrayList<>();
         Map<String, List<JsonNode>> repliesByRoot = new LinkedHashMap<>();
@@ -765,12 +772,13 @@ public class GitHubApiService {
                             reply.path("body").asText("")))
                     .toList();
             String body = root.path("body").asText("");
+            boolean resolved = resolvedCommentIds.contains(rootId);
             items.add(PullRequestActivity.item(
                     "thread:" + rootId,
                     root.path("user").path("login").asText("unknown"),
                     created,
                     updated != null ? updated : created,
-                    null,
+                    resolved ? PullRequestActivityItem.State.RESOLVED : null,
                     null,
                     root.path("html_url").asText(null),
                     root.path("path").asText(null),
@@ -783,6 +791,40 @@ public class GitHubApiService {
                     List.of()));
         }
         return items;
+    }
+
+    private Set<String> fetchResolvedThreadCommentIds(String owner, String repo, long pullNumber, String token) {
+        Set<String> resolved = new HashSet<>();
+        String cursor = null;
+        try {
+            for (int page = 0; page < MAX_PAGES; page++) {
+                GitHubGraphQlClient.ReviewThreadsPage result =
+                        gitHubGraphQlClient.getReviewThreads(owner, repo, (int) pullNumber, cursor, "Bearer " + token);
+                if (result == null) {
+                    break;
+                }
+                for (GitHubGraphQlClient.ReviewThread thread : result.threads()) {
+                    if (thread.isResolved() && thread.rootCommentDatabaseId() != null) {
+                        resolved.add(thread.rootCommentDatabaseId());
+                    }
+                }
+                if (!result.hasNextPage()
+                        || result.endCursor() == null
+                        || result.endCursor().isBlank()) {
+                    break;
+                }
+                cursor = result.endCursor();
+            }
+        } catch (Exception e) {
+            logger.debug(
+                    "GitHub GraphQL review-thread resolution lookup failed for {}/{}#{}: {}",
+                    owner,
+                    repo,
+                    pullNumber,
+                    e.getMessage());
+            return resolved;
+        }
+        return resolved;
     }
 
     private List<PullRequestActivityItem> listIssueComments(String owner, String repo, long pullNumber, String token) {

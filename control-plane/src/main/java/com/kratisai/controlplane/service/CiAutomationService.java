@@ -82,6 +82,18 @@ public class CiAutomationService {
     }
 
     public void handleDetectedFailures(UUID changeSetId, List<PullRequestActivityItem> failedChecks) {
+        steerFeedback(changeSetId, failedChecks, null);
+    }
+
+    public void handleDetectedFeedback(
+            UUID changeSetId, List<PullRequestActivityItem> failedChecks, PrStatusRefresher.ThreadClaim threadClaim) {
+        steerFeedback(changeSetId, failedChecks != null ? failedChecks : List.of(), threadClaim);
+    }
+
+    private void steerFeedback(
+            UUID changeSetId, List<PullRequestActivityItem> failedChecks, PrStatusRefresher.ThreadClaim threadClaim) {
+        boolean hasFailures = failedChecks != null && !failedChecks.isEmpty();
+        boolean hasThreads = threadClaim != null && !threadClaim.threads().isEmpty();
         boolean incrementedAttempt = false;
         try {
             SteeringTarget target = readTemplate.execute(status -> loadTarget(changeSetId));
@@ -90,7 +102,7 @@ public class CiAutomationService {
             }
             if (!target.autoSteerEnabled()) {
                 activityPersistenceService.recordExecutionWarning(
-                        target.executionId(), "CI checks failed: " + summarize(failedChecks), null);
+                        target.executionId(), summarizeWarning(failedChecks, threadClaim), null);
                 return;
             }
 
@@ -99,7 +111,12 @@ public class CiAutomationService {
             if (incremented == null || incremented == 0) {
                 activityPersistenceService.recordExecutionWarning(
                         target.executionId(),
-                        "CI checks failed again, but the automatic steering limit of "
+                        (hasFailures && !hasThreads
+                                        ? "CI checks failed again"
+                                        : hasThreads && !hasFailures
+                                                ? "New review threads were posted"
+                                                : "CI checks failed and review threads were posted")
+                                + ", but the automatic steering limit of "
                                 + pullRequestStatusProperties.getMaxAutoSteerAttempts()
                                 + " attempts was reached for this change set.",
                         null);
@@ -107,49 +124,86 @@ public class CiAutomationService {
             }
             incrementedAttempt = true;
             String prompt = CiSteeringPrompt.build(
-                    failedChecks.stream()
-                            .map(item -> new CiSteeringPrompt.Failure(
-                                    item.title() != null ? item.title() : item.id(), item.url()))
-                            .toList(),
+                    hasFailures
+                            ? failedChecks.stream()
+                                    .map(item -> new CiSteeringPrompt.Failure(
+                                            item.title() != null ? item.title() : item.id(), item.url()))
+                                    .toList()
+                            : List.of(),
+                    hasThreads
+                            ? threadClaim.threads().stream()
+                                    .map(item -> new CiSteeringPrompt.ReviewThread(
+                                            item.id(),
+                                            item.author(),
+                                            item.path(),
+                                            item.line(),
+                                            item.url(),
+                                            item.preview()))
+                                    .toList()
+                            : List.of(),
                     true);
             SandboxExecutionService.SteerOutcome outcome =
                     sandboxExecutionService.steerOrWakeExecution(target.executionId(), prompt);
             if (outcome == SandboxExecutionService.SteerOutcome.SKIPPED) {
                 // Terminal target (execution or environment gone for good): steering cannot be
-                // delivered, so record it and leave the FAILED latch alone instead of retrying forever.
+                // delivered, so record it and leave the latches alone instead of retrying forever.
                 activityPersistenceService.recordExecutionWarning(
                         target.executionId(),
-                        "CI checks failed, but the execution is not available to steer; investigate the failure manually.",
+                        (hasThreads && !hasFailures ? "Open review threads detected" : "CI checks failed")
+                                + ", but the execution is not available to steer; investigate manually.",
                         null);
                 return;
             }
             if (outcome == SandboxExecutionService.SteerOutcome.WAKE_FAILED) {
                 // The prompt is durably queued but nothing will wake the environment, so this
-                // attempt never reached the agent: refund it and re-arm the FAILED latch so a
-                // later poll retries once the environment can wake.
+                // attempt never reached the agent: refund it and re-arm latches so a later poll
+                // retries once the environment can wake.
                 logger.warn(
-                        "CI steering for change set {} could not wake the environment; will retry on a later poll",
+                        "PR steering for change set {} could not wake the environment; will retry on a later poll",
                         changeSetId);
                 activityPersistenceService.recordExecutionWarning(
                         target.executionId(),
-                        "CI checks failed, but the environment could not be woken to steer the agent; the prompt is queued and the attempt was refunded",
+                        (hasThreads && !hasFailures ? "Open review threads detected" : "CI checks failed")
+                                + ", but the environment could not be woken to steer the agent; the prompt is queued and the attempt was refunded",
                         null);
             } else {
                 return;
             }
         } catch (RuntimeException e) {
-            logger.warn("Failed to steer CI failure handling for change set {}", changeSetId, e);
+            logger.warn("Failed to steer PR feedback handling for change set {}", changeSetId, e);
         }
-        // Transient failure (e.g. database hiccup): refund any consumed attempt and re-arm the
-        // FAILED latch so a later poll can retry instead of permanently losing this failure episode.
+        // Transient failure or WAKE_FAILED: refund any consumed attempt and re-arm latches so a
+        // later poll can retry instead of permanently losing this feedback episode.
         final boolean shouldRefund = incrementedAttempt;
         writeTemplate.executeWithoutResult(status -> {
             if (shouldRefund) {
                 changeSetRepository.decrementCiAutoSteerCount(changeSetId);
             }
-            changeSetRepository.rearmPrChecksState(changeSetId, PrChecksState.PENDING, PrChecksState.FAILED);
+            if (hasFailures) {
+                changeSetRepository.rearmPrChecksState(changeSetId, PrChecksState.PENDING, PrChecksState.FAILED);
+            }
+            if (threadClaim != null) {
+                changeSetRepository.restorePrSteeredThreadKeys(
+                        changeSetId, threadClaim.claimedKeys(), threadClaim.previousKeys());
+            }
         });
-        logger.info("CI steering for change set {} failed; will retry on a later poll", changeSetId);
+        logger.info("PR steering for change set {} failed; will retry on a later poll", changeSetId);
+    }
+
+    private static String summarizeWarning(
+            List<PullRequestActivityItem> failedChecks, PrStatusRefresher.ThreadClaim threadClaim) {
+        boolean hasFailures = failedChecks != null && !failedChecks.isEmpty();
+        boolean hasThreads = threadClaim != null && !threadClaim.threads().isEmpty();
+        if (hasFailures && hasThreads) {
+            return "CI checks failed: "
+                    + summarize(failedChecks)
+                    + "; open review threads: "
+                    + threadClaim.threads().size();
+        }
+        if (hasThreads) {
+            return "Open review threads detected: " + threadClaim.threads().size();
+        }
+        return "CI checks failed: " + summarize(failedChecks);
     }
 
     /**

@@ -76,7 +76,6 @@ class AutoCiLoopTest {
     private final AtomicReference<PrStatusPoller> pollerRef = new AtomicReference<>();
 
     private ChatEntity chat;
-    private SandboxExecution execution;
     private ChangeSet changeSet;
     private CiAutomationService ciAutomationService;
     private PrStatusPoller poller;
@@ -99,7 +98,7 @@ class AutoCiLoopTest {
         environment.setTeam(team);
         environment.setStatus(EnvironmentStatus.CONNECTED);
 
-        execution = new SandboxExecution();
+        SandboxExecution execution = new SandboxExecution();
         execution.setId(EXECUTION_ID);
         execution.setChat(chat);
         execution.setEnvironment(environment);
@@ -226,7 +225,7 @@ class AutoCiLoopTest {
 
     @Test
     void failingChecksSteerTheAgentThenTheSettledTurnRepublishesAndPassingChecksEndTheLoop() {
-        when(repoProvider.listPullRequestActivity(any(Repository.class), eq(auth), eq(42L), eq(HEAD_SHA), eq(true)))
+        when(repoProvider.listPullRequestActivity(any(Repository.class), eq(auth), eq(42L), eq(HEAD_SHA), eq(false)))
                 .thenReturn(List.of(check("check:1", PullRequestActivityItem.State.FAILURE)));
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities("digest-1"));
@@ -237,7 +236,9 @@ class AutoCiLoopTest {
 
         ArgumentCaptor<String> promptCaptor = ArgumentCaptor.forClass(String.class);
         verify(sandboxExecutionService).steerOrWakeExecution(eq(EXECUTION_ID), promptCaptor.capture());
-        assertThat(promptCaptor.getValue()).contains("Auto publish is on for this topic");
+        assertThat(promptCaptor.getValue())
+                .contains("sandbox-pr-investigation")
+                .contains("Auto publish is on for this topic");
         verify(publishService, never()).publishPullRequest(any(), any(), any(), any());
 
         ciAutomationService.handleTurnSettled(EXECUTION_ID);
@@ -253,7 +254,7 @@ class AutoCiLoopTest {
         verify(sandboxExecutionService, times(1)).steerOrWakeExecution(eq(EXECUTION_ID), promptCaptor.capture());
         assertThat(promptCaptor.getValue()).contains("Auto publish is on for this topic");
 
-        when(repoProvider.listPullRequestActivity(any(Repository.class), eq(auth), eq(42L), eq(HEAD_SHA), eq(true)))
+        when(repoProvider.listPullRequestActivity(any(Repository.class), eq(auth), eq(42L), eq(HEAD_SHA), eq(false)))
                 .thenReturn(List.of(check("check:1", PullRequestActivityItem.State.SUCCESS)));
 
         poller.refresh(CHANGE_SET_ID);
@@ -264,7 +265,7 @@ class AutoCiLoopTest {
 
     @Test
     void aRearmedFailureEpisodeSteersAgainAndConsumesAnotherAttempt() {
-        when(repoProvider.listPullRequestActivity(any(Repository.class), eq(auth), eq(42L), eq(HEAD_SHA), eq(true)))
+        when(repoProvider.listPullRequestActivity(any(Repository.class), eq(auth), eq(42L), eq(HEAD_SHA), eq(false)))
                 .thenReturn(List.of(check("check:1", PullRequestActivityItem.State.FAILURE)));
 
         poller.refresh(CHANGE_SET_ID);
@@ -298,7 +299,7 @@ class AutoCiLoopTest {
 
     @Test
     void attemptCapStopsFurtherSteering() {
-        when(repoProvider.listPullRequestActivity(any(Repository.class), eq(auth), eq(42L), eq(HEAD_SHA), eq(true)))
+        when(repoProvider.listPullRequestActivity(any(Repository.class), eq(auth), eq(42L), eq(HEAD_SHA), eq(false)))
                 .thenReturn(List.of(check("check:1", PullRequestActivityItem.State.FAILURE)));
         when(changeSetRepository.incrementCiAutoSteerCountIfBelow(CHANGE_SET_ID, 3))
                 .thenReturn(0);
@@ -316,7 +317,7 @@ class AutoCiLoopTest {
 
     @Test
     void pollerAndSettleFiringTogetherPublishOnce() {
-        when(repoProvider.listPullRequestActivity(any(Repository.class), eq(auth), eq(42L), eq(HEAD_SHA), eq(true)))
+        when(repoProvider.listPullRequestActivity(any(Repository.class), eq(auth), eq(42L), eq(HEAD_SHA), eq(false)))
                 .thenReturn(List.of(check("check:1", PullRequestActivityItem.State.PENDING)));
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities("digest-1"));

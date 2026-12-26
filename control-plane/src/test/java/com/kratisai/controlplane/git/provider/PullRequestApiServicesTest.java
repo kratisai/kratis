@@ -19,6 +19,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import com.kratisai.controlplane.client.AzureDevOpsApiClient;
 import com.kratisai.controlplane.client.BitbucketApiClient;
 import com.kratisai.controlplane.client.GitHubApiClient;
+import com.kratisai.controlplane.client.GitHubGraphQlClient;
 import com.kratisai.controlplane.client.GitLabApiClient;
 import com.kratisai.controlplane.config.GitHubAppConfig;
 import com.sun.net.httpserver.HttpServer;
@@ -95,8 +96,8 @@ class PullRequestApiServicesTest {
                 .thenReturn(ResponseEntity.status(201)
                         .body("{\"id\":41,\"html_url\":\"url2\",\"created_at\":\"2024-01-02T00:00:00Z\"}"));
 
-        GitHubApiService service =
-                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
+        GitHubApiService service = new GitHubApiService(
+                client, mock(GitHubGraphQlClient.class), mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
 
         List<PullRequestActivityItem> items = service.listPullRequestActivity("o", "r", 1L, "sha", "tok", false);
         assertThat(items).hasSize(5);
@@ -143,8 +144,8 @@ class PullRequestApiServicesTest {
         when(client.getCombinedStatus(anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString()))
                 .thenReturn(ResponseEntity.ok("{\"statuses\":[]}"));
 
-        GitHubApiService service =
-                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
+        GitHubApiService service = new GitHubApiService(
+                client, mock(GitHubGraphQlClient.class), mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
         List<PullRequestActivityItem> items = service.listPullRequestActivity("o", "r", 1L, "sha", "tok", false);
 
         assertThat(items).hasSize(1);
@@ -183,8 +184,8 @@ class PullRequestApiServicesTest {
         when(client.getCombinedStatus(anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString()))
                 .thenReturn(ResponseEntity.ok("{\"statuses\":[]}"));
 
-        GitHubApiService service =
-                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
+        GitHubApiService service = new GitHubApiService(
+                client, mock(GitHubGraphQlClient.class), mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
         List<PullRequestActivityItem> items = service.listPullRequestActivity("o", "r", 1L, "sha", "tok", false);
 
         assertThat(items).hasSize(101);
@@ -547,8 +548,8 @@ class PullRequestApiServicesTest {
         when(client.getCombinedStatus(anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString()))
                 .thenReturn(ResponseEntity.ok("{\"statuses\":[]}"));
 
-        GitHubApiService service =
-                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
+        GitHubApiService service = new GitHubApiService(
+                client, mock(GitHubGraphQlClient.class), mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
         List<PullRequestActivityItem> items = service.listPullRequestActivity("o", "r", 1L, "sha", "tok", true);
 
         assertThat(items).extracting(PullRequestActivityItem::id).containsExactly("check:30");
@@ -582,8 +583,8 @@ class PullRequestApiServicesTest {
         when(client.getCombinedStatus(anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString()))
                 .thenReturn(ResponseEntity.ok("{\"statuses\":[]}"));
 
-        GitHubApiService service =
-                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
+        GitHubApiService service = new GitHubApiService(
+                client, mock(GitHubGraphQlClient.class), mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
         List<PullRequestActivityItem> items = service.listPullRequestActivity("o", "r", 1L, "sha", "tok", false);
 
         PullRequestActivityItem reviewCheck = items.stream()
@@ -809,7 +810,8 @@ class PullRequestApiServicesTest {
                             .followRedirects(HttpClient.Redirect.NEVER)
                             .build(),
                     "http://127.0.0.1:" + apiServer.getAddress().getPort());
-            GitHubApiService service = new GitHubApiService(client, mock(GitHubAppConfig.class), fetcher);
+            GitHubApiService service =
+                    new GitHubApiService(client, mock(GitHubGraphQlClient.class), mock(GitHubAppConfig.class), fetcher);
             List<PullRequestActivityItem> items = service.listPullRequestActivity("o", "r", 1L, "sha1", "tok", false);
             assertThat(items).hasSize(2);
             assertThat(items).anyMatch(item -> "Please add tests".equals(item.body()));
@@ -868,7 +870,8 @@ class PullRequestApiServicesTest {
                     neverRedirect, "http://127.0.0.1:" + apiServer.getAddress().getPort());
             GitHubApiClient client = gitHubClientPointingAt(apiServer, neverRedirect);
 
-            GitHubApiService service = new GitHubApiService(client, mock(GitHubAppConfig.class), fetcher);
+            GitHubApiService service =
+                    new GitHubApiService(client, mock(GitHubGraphQlClient.class), mock(GitHubAppConfig.class), fetcher);
 
             try (InputStream log = service.openLogStream("o", "r", "check:99", "tok")) {
                 String text = new String(log.readAllBytes(), StandardCharsets.UTF_8);
@@ -919,8 +922,8 @@ class PullRequestApiServicesTest {
                         "{\"message\":\"Resource not accessible by integration\"}".getBytes(StandardCharsets.UTF_8),
                         StandardCharsets.UTF_8));
 
-        GitHubApiService service =
-                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
+        GitHubApiService service = new GitHubApiService(
+                client, mock(GitHubGraphQlClient.class), mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
 
         assertThatThrownBy(() -> service.listPullRequestActivity("o", "r", 1L, "sha", "tok", false))
                 .isInstanceOf(ProviderUnavailableException.class)
@@ -939,8 +942,8 @@ class PullRequestApiServicesTest {
                         "{\"message\":\"Resource not accessible by integration\"}".getBytes(StandardCharsets.UTF_8),
                         StandardCharsets.UTF_8));
 
-        GitHubApiService service =
-                new GitHubApiService(client, mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
+        GitHubApiService service = new GitHubApiService(
+                client, mock(GitHubGraphQlClient.class), mock(GitHubAppConfig.class), new GitHubActionsLogFetcher());
 
         assertThatThrownBy(() -> service.replyToPullRequestComment(
                         "o", "r", new PostPullRequestReplyCommand(1L, null, "10", false, "ok"), "tok"))

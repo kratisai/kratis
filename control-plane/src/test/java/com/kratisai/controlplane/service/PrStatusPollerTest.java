@@ -158,8 +158,8 @@ class PrStatusPollerTest {
         when(refresher.findCandidateIds(any(Instant.class))).thenReturn(List.of(changeSetId, otherId));
         when(refresher.load(changeSetId)).thenThrow(new IllegalStateException("provider unavailable"));
         when(refresher.load(otherId))
-                .thenReturn(Optional.of(
-                        new PrStatusRefresher.PollTarget(43L, PublishedPrStatus.OPEN, repository, provider, auth)));
+                .thenReturn(Optional.of(new PrStatusRefresher.PollTarget(
+                        43L, PublishedPrStatus.OPEN, repository, provider, auth, false)));
         when(provider.getPullRequest(repository, auth, 43L))
                 .thenReturn(snapshot(PullRequestSnapshot.PullRequestState.CLOSED));
 
@@ -177,6 +177,89 @@ class PrStatusPollerTest {
 
         verify(provider, never()).getPullRequest(any(), any(), eq(42L));
         verify(refresher, never()).apply(any(), any(), any());
+    }
+
+    @Test
+    void pollsFullActivityAndSteersOnNewReviewThreadsWhenAutoSteerIsEnabled() {
+        when(refresher.load(changeSetId)).thenReturn(Optional.of(target(PublishedPrStatus.OPEN, true)));
+        when(provider.getPullRequest(repository, auth, 42L))
+                .thenReturn(snapshot(PullRequestSnapshot.PullRequestState.OPEN));
+        PullRequestActivityItem thread = reviewThreadItem("thread:10", "reviewer", null, false);
+        PullRequestActivityItem resolved =
+                reviewThreadItem("thread:11", "reviewer", PullRequestActivityItem.State.RESOLVED, false);
+        PullRequestActivityItem outdated = reviewThreadItem("thread:12", "reviewer", null, true);
+        when(provider.listPullRequestActivity(repository, auth, 42L, "sha", false))
+                .thenReturn(List.of(thread, resolved, outdated));
+        when(refresher.applyChecks(changeSetId, PrChecksState.NONE)).thenReturn(false);
+        PrStatusRefresher.ThreadClaim claim =
+                new PrStatusRefresher.ThreadClaim(List.of(thread), null, "thread:10@1765188000000");
+        when(refresher.claimNewReviewThreads(changeSetId, List.of(thread))).thenReturn(Optional.of(claim));
+
+        poller.pollOpenPullRequests();
+
+        verify(ciAutomationService).handleDetectedFeedback(changeSetId, List.of(), claim);
+        verify(ciAutomationService, never()).handleDetectedFailures(any(), any());
+    }
+
+    @Test
+    void stillSteersFailedChecksWhenClaimNewReviewThreadsThrows() {
+        when(refresher.load(changeSetId)).thenReturn(Optional.of(target(PublishedPrStatus.OPEN, true)));
+        when(provider.getPullRequest(repository, auth, 42L))
+                .thenReturn(snapshot(PullRequestSnapshot.PullRequestState.OPEN));
+        PullRequestActivityItem failedCheck = failedCheckItem("check:1", "build");
+        PullRequestActivityItem thread = reviewThreadItem("thread:10", "reviewer", null, false);
+        when(provider.listPullRequestActivity(repository, auth, 42L, "sha", false))
+                .thenReturn(List.of(failedCheck, thread));
+        when(refresher.applyChecks(changeSetId, PrChecksState.FAILED)).thenReturn(true);
+        when(refresher.claimNewReviewThreads(changeSetId, List.of(thread)))
+                .thenThrow(new RuntimeException("transient db error"));
+
+        poller.pollOpenPullRequests();
+
+        verify(ciAutomationService).handleDetectedFailures(changeSetId, List.of(failedCheck));
+        verify(ciAutomationService, never()).handleDetectedFeedback(any(), any(), any());
+    }
+
+    @Test
+    void combinesFailedChecksAndNewReviewThreadsIntoOneSteerCall() {
+        when(refresher.load(changeSetId)).thenReturn(Optional.of(target(PublishedPrStatus.OPEN, true)));
+        when(provider.getPullRequest(repository, auth, 42L))
+                .thenReturn(snapshot(PullRequestSnapshot.PullRequestState.OPEN));
+        PullRequestActivityItem failedCheck = failedCheckItem("check:1", "build");
+        PullRequestActivityItem thread = reviewThreadItem("thread:10", "reviewer", null, false);
+        when(provider.listPullRequestActivity(repository, auth, 42L, "sha", false))
+                .thenReturn(List.of(failedCheck, thread));
+        when(refresher.applyChecks(changeSetId, PrChecksState.FAILED)).thenReturn(true);
+        PrStatusRefresher.ThreadClaim claim =
+                new PrStatusRefresher.ThreadClaim(List.of(thread), null, "thread:10@1765188000000");
+        when(refresher.claimNewReviewThreads(changeSetId, List.of(thread))).thenReturn(Optional.of(claim));
+
+        poller.pollOpenPullRequests();
+
+        verify(ciAutomationService).handleDetectedFeedback(changeSetId, List.of(failedCheck), claim);
+        verify(ciAutomationService, never()).handleDetectedFailures(any(), any());
+    }
+
+    private static PullRequestActivityItem reviewThreadItem(
+            String id, String author, PullRequestActivityItem.State state, boolean outdated) {
+        return new PullRequestActivityItem(
+                id,
+                author,
+                Instant.parse("2026-12-08T10:00:00Z"),
+                Instant.parse("2026-12-08T10:00:00Z"),
+                state,
+                null,
+                "https://example.test/pr/42#discussion_r10",
+                "src/App.java",
+                12,
+                outdated,
+                new PullRequestActivityItem.ReplyTarget(null, "10", false),
+                0,
+                14,
+                "Please fix it",
+                "Please fix it",
+                List.of(),
+                List.of());
     }
 
     private static PullRequestActivityItem failedCheckItem(String id, String name) {
@@ -201,7 +284,11 @@ class PrStatusPollerTest {
     }
 
     private PrStatusRefresher.PollTarget target(PublishedPrStatus status) {
-        return new PrStatusRefresher.PollTarget(42L, status, repository, provider, auth);
+        return target(status, false);
+    }
+
+    private PrStatusRefresher.PollTarget target(PublishedPrStatus status, boolean autoSteerEnabled) {
+        return new PrStatusRefresher.PollTarget(42L, status, repository, provider, auth, autoSteerEnabled);
     }
 
     private PullRequestSnapshot snapshot(PullRequestSnapshot.PullRequestState state) {

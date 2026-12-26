@@ -19,8 +19,6 @@ import org.springframework.stereotype.Repository;
 public interface ChangeSetRepository extends JpaRepository<ChangeSet, UUID> {
     List<ChangeSet> findByExecutionIdOrderBySeqAsc(UUID executionId);
 
-    Optional<ChangeSet> findFirstByExecutionIdOrderBySeqDesc(UUID executionId);
-
     @Query("SELECT cs.id FROM ChangeSet cs WHERE cs.prNumber IS NOT NULL"
             + " AND (cs.prStatus IS NULL OR cs.prStatus = :open) AND cs.seq ="
             + " (SELECT MAX(latest.seq) FROM ChangeSet latest WHERE latest.execution = cs.execution"
@@ -60,6 +58,19 @@ public interface ChangeSetRepository extends JpaRepository<ChangeSet, UUID> {
     @Query("UPDATE ChangeSet cs SET cs.ciAutoSteerCount = CASE WHEN cs.ciAutoSteerCount > 0"
             + " THEN cs.ciAutoSteerCount - 1 ELSE 0 END WHERE cs.id = :id")
     int decrementCiAutoSteerCount(@Param("id") UUID id);
+
+    @Modifying
+    @Query("UPDATE ChangeSet cs SET cs.prSteeredThreadKeys = :nextKeys"
+            + " WHERE cs.id = :id AND ((:expectedKeys IS NULL AND cs.prSteeredThreadKeys IS NULL)"
+            + " OR cs.prSteeredThreadKeys = :expectedKeys)")
+    int claimPrSteeredThreadKeys(
+            @Param("id") UUID id, @Param("expectedKeys") String expectedKeys, @Param("nextKeys") String nextKeys);
+
+    @Modifying
+    @Query("UPDATE ChangeSet cs SET cs.prSteeredThreadKeys = :previousKeys"
+            + " WHERE cs.id = :id AND cs.prSteeredThreadKeys = :claimedKeys")
+    int restorePrSteeredThreadKeys(
+            @Param("id") UUID id, @Param("claimedKeys") String claimedKeys, @Param("previousKeys") String previousKeys);
 
     @Query("SELECT COUNT(cs) > 0 FROM ChangeSet cs WHERE cs.execution.environment.id = :environmentId"
             + " AND cs.prStatus = :open AND cs.prChecksState = :pending"

@@ -78,6 +78,9 @@ public class ChangeSet {
     @Column(name = "pr_checks_state", length = 32)
     private PrChecksState prChecksState;
 
+    @Column(name = "pr_steered_thread_keys", columnDefinition = "TEXT")
+    private String prSteeredThreadKeys;
+
     protected ChangeSet() {}
 
     public ChangeSet(
@@ -171,5 +174,13 @@ public class ChangeSet {
 
     public void setPrChecksState(PrChecksState prChecksState) {
         this.prChecksState = prChecksState;
+    }
+
+    public String getPrSteeredThreadKeys() {
+        return prSteeredThreadKeys;
+    }
+
+    public void setPrSteeredThreadKeys(String prSteeredThreadKeys) {
+        this.prSteeredThreadKeys = prSteeredThreadKeys;
     }
 }

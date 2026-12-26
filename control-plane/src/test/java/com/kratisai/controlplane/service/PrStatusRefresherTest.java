@@ -7,6 +7,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.kratisai.controlplane.git.provider.PullRequestActivityItem;
 import com.kratisai.controlplane.git.provider.RepoProviderRegistry;
 import com.kratisai.controlplane.model.ChangeSet;
 import com.kratisai.controlplane.model.ChatEntity;
@@ -17,6 +18,7 @@ import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.event.ExecutionStatusChangedEvent;
 import com.kratisai.controlplane.repository.ChangeSetRepository;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -95,6 +97,87 @@ class PrStatusRefresherTest {
         verify(changeSet).setPrChecksState(PrChecksState.PENDING);
         verify(changeSetRepository).save(changeSet);
         verify(eventPublisher).publishEvent(any(ExecutionStatusChangedEvent.class));
+    }
+
+    @Test
+    void claimNewReviewThreadsDedupesSeenKeys() {
+        UUID changeSetId = UUID.randomUUID();
+        ChangeSet changeSet = mockPollingChangeSet();
+        Instant firstTime = Instant.parse("2026-12-26T10:00:00Z");
+        Instant secondTime = Instant.parse("2026-12-26T10:05:00Z");
+        PullRequestActivityItem t1 = threadItem("thread:1", firstTime);
+        PullRequestActivityItem t2 = threadItem("thread:2", secondTime);
+
+        when(changeSetRepository.findWithPollingGraphById(changeSetId)).thenReturn(Optional.of(changeSet));
+        when(changeSet.getPrSteeredThreadKeys()).thenReturn(PrStatusRefresher.threadKey(t1));
+        String expectedNext = PrStatusRefresher.threadKey(t1) + "\n" + PrStatusRefresher.threadKey(t2);
+        when(changeSetRepository.claimPrSteeredThreadKeys(changeSetId, PrStatusRefresher.threadKey(t1), expectedNext))
+                .thenReturn(1);
+
+        Optional<PrStatusRefresher.ThreadClaim> claim = refresher.claimNewReviewThreads(changeSetId, List.of(t1, t2));
+
+        assertThat(claim).isPresent();
+        assertThat(claim.get().threads()).containsExactly(t2);
+        assertThat(claim.get().previousKeys()).isEqualTo(PrStatusRefresher.threadKey(t1));
+        assertThat(claim.get().claimedKeys()).isEqualTo(expectedNext);
+    }
+
+    @Test
+    void claimNewReviewThreadsPrunesSupersededTimestampsWhileRetainingResolvedThreads() {
+        UUID changeSetId = UUID.randomUUID();
+        ChangeSet changeSet = mockPollingChangeSet();
+        Instant oldTime = Instant.parse("2026-12-26T09:00:00Z");
+        Instant newTime = Instant.parse("2026-12-26T10:05:00Z");
+        PullRequestActivityItem updatedThread = threadItem("thread:1", newTime);
+        String resolvedKey = "thread:resolved@" + oldTime.toEpochMilli();
+        String previousKeys = "thread:1@" + oldTime.toEpochMilli() + "\n" + resolvedKey;
+        String expectedNext = PrStatusRefresher.threadKey(updatedThread) + "\n" + resolvedKey;
+
+        when(changeSetRepository.findWithPollingGraphById(changeSetId)).thenReturn(Optional.of(changeSet));
+        when(changeSet.getPrSteeredThreadKeys()).thenReturn(previousKeys);
+        when(changeSetRepository.claimPrSteeredThreadKeys(changeSetId, previousKeys, expectedNext))
+                .thenReturn(1);
+
+        Optional<PrStatusRefresher.ThreadClaim> claim =
+                refresher.claimNewReviewThreads(changeSetId, List.of(updatedThread));
+
+        assertThat(claim).isPresent();
+        assertThat(claim.get().threads()).containsExactly(updatedThread);
+        assertThat(claim.get().claimedKeys()).isEqualTo(expectedNext);
+    }
+
+    @Test
+    void claimNewReviewThreadsReturnsEmptyWhenCasLosesRace() {
+        UUID changeSetId = UUID.randomUUID();
+        ChangeSet changeSet = mockPollingChangeSet();
+        PullRequestActivityItem t1 = threadItem("thread:1", Instant.parse("2026-12-26T10:00:00Z"));
+        when(changeSetRepository.findWithPollingGraphById(changeSetId)).thenReturn(Optional.of(changeSet));
+        when(changeSet.getPrSteeredThreadKeys()).thenReturn(null);
+        when(changeSetRepository.claimPrSteeredThreadKeys(changeSetId, null, PrStatusRefresher.threadKey(t1)))
+                .thenReturn(0);
+
+        assertThat(refresher.claimNewReviewThreads(changeSetId, List.of(t1))).isEmpty();
+    }
+
+    private static PullRequestActivityItem threadItem(String id, Instant updatedAt) {
+        return new PullRequestActivityItem(
+                id,
+                "reviewer",
+                updatedAt,
+                updatedAt,
+                null,
+                null,
+                "https://example.test/pr/42",
+                "src/App.java",
+                10,
+                false,
+                new PullRequestActivityItem.ReplyTarget(null, id, false),
+                0,
+                5,
+                "hello",
+                "hello",
+                List.of(),
+                List.of());
     }
 
     private static ChangeSet mockPollingChangeSet() {

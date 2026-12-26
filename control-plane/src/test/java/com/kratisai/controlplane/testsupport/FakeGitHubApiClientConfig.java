@@ -2,6 +2,7 @@ package com.kratisai.controlplane.testsupport;
 
 import com.kratisai.controlplane.client.GitHubApiClient;
 import com.kratisai.controlplane.client.GitHubContentDto;
+import com.kratisai.controlplane.client.GitHubGraphQlClient;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Objects;
@@ -299,9 +300,24 @@ public class FakeGitHubApiClientConfig {
         }
     }
 
+    public static class FakeGitHubGraphQlClient implements GitHubGraphQlClient {
+
+        @Override
+        public ReviewThreadsPage getReviewThreads(
+                String owner, String repo, int pullNumber, String after, String authorization) {
+            return ReviewThreadsPage.empty();
+        }
+    }
+
     @Bean
     @Primary
     public FakeGitHubApiClient fakeGitHubApiClient() {
         return new FakeGitHubApiClient();
+    }
+
+    @Bean
+    @Primary
+    public FakeGitHubGraphQlClient fakeGitHubGraphQlClient() {
+        return new FakeGitHubGraphQlClient();
     }
 }

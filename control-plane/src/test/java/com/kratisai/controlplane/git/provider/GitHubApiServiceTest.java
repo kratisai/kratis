@@ -9,6 +9,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.kratisai.controlplane.api.restdto.RemoteRepositoryDto;
 import com.kratisai.controlplane.client.GitHubApiClient;
+import com.kratisai.controlplane.client.GitHubGraphQlClient;
 import com.kratisai.controlplane.config.GitHubAppConfig;
 import com.kratisai.controlplane.model.RepositoryVisibility;
 import java.net.UnknownHostException;
@@ -36,6 +37,8 @@ class GitHubApiServiceTest {
 
     private final GitHubApiClient gitHubApiClient = Mockito.mock(GitHubApiClient.class);
 
+    private final GitHubGraphQlClient gitHubGraphQlClient = Mockito.mock(GitHubGraphQlClient.class);
+
     private final GitHubAppConfig gitHubAppConfig = Mockito.mock(GitHubAppConfig.class);
 
     @TempDir
@@ -43,7 +46,8 @@ class GitHubApiServiceTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        gitHubApiService = new GitHubApiService(gitHubApiClient, gitHubAppConfig, new GitHubActionsLogFetcher());
+        gitHubApiService = new GitHubApiService(
+                gitHubApiClient, gitHubGraphQlClient, gitHubAppConfig, new GitHubActionsLogFetcher());
 
         // Generate a valid RSA private key dynamically for the test
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
@@ -309,5 +313,162 @@ class GitHubApiServiceTest {
                         () -> gitHubApiService.createRepository("fake-user", false, command, "tok")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("creation failed");
+    }
+
+    @Test
+    void listPullRequestActivity_marksResolvedThreadsFromGraphQl() {
+        String commentsJson = """
+                [
+                  {
+                    "id": 101,
+                    "user": {"login": "alice"},
+                    "body": "Resolved comment",
+                    "path": "src/A.java",
+                    "line": 10,
+                    "position": 1,
+                    "created_at": "2026-12-26T10:00:00Z",
+                    "updated_at": "2026-12-26T10:00:00Z",
+                    "html_url": "https://github.com/owner/repo/pull/42#discussion_r101"
+                  },
+                  {
+                    "id": 102,
+                    "user": {"login": "bob"},
+                    "body": "Open comment",
+                    "path": "src/B.java",
+                    "line": 20,
+                    "position": 1,
+                    "created_at": "2026-12-26T10:01:00Z",
+                    "updated_at": "2026-12-26T10:01:00Z",
+                    "html_url": "https://github.com/owner/repo/pull/42#discussion_r102"
+                  }
+                ]""";
+        Mockito.when(gitHubApiClient.listPullRequestReviewComments("owner", "repo", 42L, 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok(commentsJson));
+        Mockito.when(gitHubApiClient.listIssueComments("owner", "repo", 42L, 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok("[]"));
+        Mockito.when(gitHubApiClient.listPullRequestReviews("owner", "repo", 42L, 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok("[]"));
+        Mockito.when(gitHubApiClient.listCheckRuns("owner", "repo", "sha", 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok("{\"check_runs\": []}"));
+        Mockito.when(gitHubApiClient.getCombinedStatus("owner", "repo", "sha", 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok("{\"statuses\": []}"));
+        Mockito.when(gitHubGraphQlClient.getReviewThreads("owner", "repo", 42, null, "Bearer tok"))
+                .thenReturn(new GitHubGraphQlClient.ReviewThreadsPage(
+                        List.of(
+                                new GitHubGraphQlClient.ReviewThread(true, "101"),
+                                new GitHubGraphQlClient.ReviewThread(false, "102")),
+                        false,
+                        null));
+
+        List<PullRequestActivityItem> items =
+                gitHubApiService.listPullRequestActivity("owner", "repo", 42L, "sha", "tok", false);
+
+        assertThat(items)
+                .filteredOn(item -> item.id().equals("thread:101"))
+                .singleElement()
+                .extracting(PullRequestActivityItem::state)
+                .isEqualTo(PullRequestActivityItem.State.RESOLVED);
+        assertThat(items)
+                .filteredOn(item -> item.id().equals("thread:102"))
+                .singleElement()
+                .extracting(PullRequestActivityItem::state)
+                .isNull();
+    }
+
+    @Test
+    void listPullRequestActivity_fallsBackWhenGraphQlFails() {
+        String commentsJson = """
+                [
+                  {
+                    "id": 102,
+                    "user": {"login": "bob"},
+                    "body": "Open comment",
+                    "path": "src/B.java",
+                    "line": 20,
+                    "position": 1,
+                    "created_at": "2026-12-26T10:01:00Z",
+                    "updated_at": "2026-12-26T10:01:00Z",
+                    "html_url": "https://github.com/owner/repo/pull/42#discussion_r102"
+                  }
+                ]""";
+        Mockito.when(gitHubApiClient.listPullRequestReviewComments("owner", "repo", 42L, 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok(commentsJson));
+        Mockito.when(gitHubApiClient.listIssueComments("owner", "repo", 42L, 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok("[]"));
+        Mockito.when(gitHubApiClient.listPullRequestReviews("owner", "repo", 42L, 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok("[]"));
+        Mockito.when(gitHubApiClient.listCheckRuns("owner", "repo", "sha", 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok("{\"check_runs\": []}"));
+        Mockito.when(gitHubApiClient.getCombinedStatus("owner", "repo", "sha", 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok("{\"statuses\": []}"));
+        Mockito.when(gitHubGraphQlClient.getReviewThreads("owner", "repo", 42, null, "Bearer tok"))
+                .thenThrow(new RuntimeException("graphql unavailable"));
+
+        List<PullRequestActivityItem> items =
+                gitHubApiService.listPullRequestActivity("owner", "repo", 42L, "sha", "tok", false);
+
+        assertThat(items)
+                .filteredOn(item -> item.id().equals("thread:102"))
+                .singleElement()
+                .extracting(PullRequestActivityItem::state)
+                .isNull();
+    }
+
+    @Test
+    void listPullRequestActivity_keepsPartialResolvedThreadsWhenLaterGraphQlPageFails() {
+        String commentsJson = """
+                [
+                  {
+                    "id": 101,
+                    "user": {"login": "alice"},
+                    "body": "Resolved comment",
+                    "path": "src/A.java",
+                    "line": 10,
+                    "position": 1,
+                    "created_at": "2026-12-26T10:00:00Z",
+                    "updated_at": "2026-12-26T10:00:00Z",
+                    "html_url": "https://github.com/owner/repo/pull/42#discussion_r101"
+                  },
+                  {
+                    "id": 102,
+                    "user": {"login": "bob"},
+                    "body": "Second page comment",
+                    "path": "src/B.java",
+                    "line": 20,
+                    "position": 1,
+                    "created_at": "2026-12-26T10:01:00Z",
+                    "updated_at": "2026-12-26T10:01:00Z",
+                    "html_url": "https://github.com/owner/repo/pull/42#discussion_r102"
+                  }
+                ]""";
+        Mockito.when(gitHubApiClient.listPullRequestReviewComments("owner", "repo", 42L, 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok(commentsJson));
+        Mockito.when(gitHubApiClient.listIssueComments("owner", "repo", 42L, 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok("[]"));
+        Mockito.when(gitHubApiClient.listPullRequestReviews("owner", "repo", 42L, 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok("[]"));
+        Mockito.when(gitHubApiClient.listCheckRuns("owner", "repo", "sha", 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok("{\"check_runs\": []}"));
+        Mockito.when(gitHubApiClient.getCombinedStatus("owner", "repo", "sha", 100, 1, "Bearer tok"))
+                .thenReturn(ResponseEntity.ok("{\"statuses\": []}"));
+        Mockito.when(gitHubGraphQlClient.getReviewThreads("owner", "repo", 42, null, "Bearer tok"))
+                .thenReturn(new GitHubGraphQlClient.ReviewThreadsPage(
+                        List.of(new GitHubGraphQlClient.ReviewThread(true, "101")), true, "cursor-2"));
+        Mockito.when(gitHubGraphQlClient.getReviewThreads("owner", "repo", 42, "cursor-2", "Bearer tok"))
+                .thenThrow(new RuntimeException("graphql page 2 failed"));
+
+        List<PullRequestActivityItem> items =
+                gitHubApiService.listPullRequestActivity("owner", "repo", 42L, "sha", "tok", false);
+
+        assertThat(items)
+                .filteredOn(item -> item.id().equals("thread:101"))
+                .singleElement()
+                .extracting(PullRequestActivityItem::state)
+                .isEqualTo(PullRequestActivityItem.State.RESOLVED);
+        assertThat(items)
+                .filteredOn(item -> item.id().equals("thread:102"))
+                .singleElement()
+                .extracting(PullRequestActivityItem::state)
+                .isNull();
     }
 }
