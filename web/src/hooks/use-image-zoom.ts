@@ -42,15 +42,61 @@ export function useImageZoom({ enabled = true }: UseImageZoomOptions = {}) {
   const [zoom, setZoom] = useState(MIN_ZOOM)
   const [pan, setPan] = useState<PanOffset>({ x: 0, y: 0 })
   const [isDragging, setIsDragging] = useState(false)
-  const [viewportNode, setViewportNode] = useState<HTMLDivElement | null>(null)
+  const [viewportNodes, setViewportNodes] = useState<HTMLDivElement[]>([])
   const viewportRef = useRef<HTMLDivElement | null>(null)
+  const viewportNodesRef = useRef<Set<HTMLDivElement>>(new Set())
+  const imageNodesRef = useRef<Set<HTMLImageElement>>(new Set())
   const imageRef = useRef<HTMLImageElement>(null)
   const dragStateRef = useRef<DragState | null>(null)
   const panRef = useRef<PanOffset>({ x: 0, y: 0 })
 
   const setViewportElement = useCallback((node: HTMLDivElement | null) => {
+    const previous = viewportRef.current
+    if (previous && previous !== node) {
+      viewportNodesRef.current.delete(previous)
+    }
     viewportRef.current = node
-    setViewportNode(node)
+    if (node) {
+      viewportNodesRef.current.add(node)
+    }
+    setViewportNodes(Array.from(viewportNodesRef.current))
+  }, [])
+
+  // Callback-ref factories let a multi-pane viewer register each viewport and
+  // remove the exact node on unmount, since a bare null callback cannot say which one left.
+  const createViewportRef = useCallback(() => {
+    let nodeRef: HTMLDivElement | null = null
+    return (node: HTMLDivElement | null) => {
+      if (nodeRef) {
+        viewportNodesRef.current.delete(nodeRef)
+        if (viewportRef.current === nodeRef) {
+          viewportRef.current = null
+        }
+      }
+      nodeRef = node
+      if (node) {
+        viewportNodesRef.current.add(node)
+        if (!viewportRef.current) {
+          viewportRef.current = node
+        }
+      } else if (!viewportRef.current) {
+        viewportRef.current = viewportNodesRef.current.values().next().value ?? null
+      }
+      setViewportNodes(Array.from(viewportNodesRef.current))
+    }
+  }, [])
+
+  const createImageRef = useCallback(() => {
+    let nodeRef: HTMLImageElement | null = null
+    return (node: HTMLImageElement | null) => {
+      if (nodeRef) {
+        imageNodesRef.current.delete(nodeRef)
+      }
+      nodeRef = node
+      if (node) {
+        imageNodesRef.current.add(node)
+      }
+    }
   }, [])
 
   const resetView = useCallback(() => {
@@ -64,7 +110,16 @@ export function useImageZoom({ enabled = true }: UseImageZoomOptions = {}) {
   const clampPan = useCallback((nextPan: PanOffset, atZoom: number): PanOffset => {
     if (atZoom <= MIN_ZOOM) return { x: 0, y: 0 }
     const viewport = viewportRef.current
-    const image = imageRef.current
+    let image: HTMLImageElement | null = imageRef.current
+    if (!image || !image.isConnected) {
+      image = null
+      for (const candidate of imageNodesRef.current) {
+        if (candidate.isConnected) {
+          image = candidate
+          break
+        }
+      }
+    }
     if (!viewport || !image) return nextPan
     const maxX = Math.max(0, (image.clientWidth * atZoom - viewport.clientWidth) / 2)
     const maxY = Math.max(0, (image.clientHeight * atZoom - viewport.clientHeight) / 2)
@@ -82,17 +137,22 @@ export function useImageZoom({ enabled = true }: UseImageZoomOptions = {}) {
   }, [zoom, clampPan])
 
   useEffect(() => {
-    if (!enabled || !viewportNode) return
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault()
-      const deltaY = normalizeWheelDelta(event, viewportNode.clientHeight)
-      setZoom((currentZoom) => clampZoom(currentZoom * Math.exp(-deltaY * WHEEL_ZOOM_SENSITIVITY)))
-    }
-    viewportNode.addEventListener('wheel', onWheel, { passive: false })
+    if (!enabled || viewportNodes.length === 0) return
+    const cleanups = viewportNodes.map((node) => {
+      const onWheel = (event: WheelEvent) => {
+        event.preventDefault()
+        const deltaY = normalizeWheelDelta(event, node.clientHeight)
+        setZoom((currentZoom) =>
+          clampZoom(currentZoom * Math.exp(-deltaY * WHEEL_ZOOM_SENSITIVITY)),
+        )
+      }
+      node.addEventListener('wheel', onWheel, { passive: false })
+      return () => node.removeEventListener('wheel', onWheel)
+    })
     return () => {
-      viewportNode.removeEventListener('wheel', onWheel)
+      for (const cleanup of cleanups) cleanup()
     }
-  }, [enabled, viewportNode])
+  }, [enabled, viewportNodes])
 
   const zoomIn = useCallback(() => setZoom((currentZoom) => clampZoom(currentZoom + ZOOM_STEP)), [])
   const zoomOut = useCallback(
@@ -159,6 +219,8 @@ export function useImageZoom({ enabled = true }: UseImageZoomOptions = {}) {
 
   return {
     atDefault,
+    createImageRef,
+    createViewportRef,
     handleDoubleClick,
     handlePointerDown,
     handlePointerEnd,

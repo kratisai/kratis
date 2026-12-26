@@ -491,6 +491,8 @@ type GitDiffSummaryFile struct {
 	Additions            int           `json:"additions"`
 	Deletions            int           `json:"deletions"`
 	IsCollapsedByDefault bool          `json:"isCollapsedByDefault"`
+	IsImage              bool          `json:"isImage,omitempty"`
+	MimeType             string        `json:"mimeType,omitempty"`
 }
 
 // GitDiffSummaryResult is the internal summary used to build diff manifests.
@@ -511,6 +513,10 @@ type GitDiffManifestFile struct {
 	IsCollapsedByDefault bool          `json:"isCollapsedByDefault"`
 	Sha                  string        `json:"sha"`
 	Size                 int           `json:"size"`
+	IsImage              bool          `json:"isImage,omitempty"`
+	MimeType             string        `json:"mimeType,omitempty"`
+	OldImageSha          string        `json:"oldImageSha,omitempty"`
+	NewImageSha          string        `json:"newImageSha,omitempty"`
 }
 
 // DiffManifestParams is the parameters payload for env.diff_manifest.
@@ -548,6 +554,7 @@ type DiffSectionPart struct {
 	PartIndex int    `json:"partIndex"`
 	PartCount int    `json:"partCount"`
 	Data      string `json:"data"`
+	Encoding  string `json:"encoding,omitempty"`
 }
 
 // DiffSectionsParams is the parameters payload for env.diff_sections.

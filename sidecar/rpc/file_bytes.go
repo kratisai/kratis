@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -37,10 +38,29 @@ func (c *Client) ExecuteReadFileBytes(params ReadFileBytesParams, reqID interfac
 		c.sendErrorResponse(reqID, -32000, "State root is not resolvable", err.Error())
 		return
 	}
-	abs, err := filepath.Abs(params.Path)
-	if err != nil || !pathWithin(root, abs) {
-		c.sendErrorResponse(reqID, -32602, "Invalid path: outside state root", params.Path)
-		return
+	var abs string
+	if filepath.IsAbs(params.Path) {
+		abs, err = filepath.Abs(params.Path)
+		if err != nil || !pathWithin(root, abs) {
+			c.sendErrorResponse(reqID, -32602, "Invalid path: outside state root", params.Path)
+			return
+		}
+	} else {
+		clean := filepath.Clean(params.Path)
+		if params.ExecutionID == "" || clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
+			c.sendErrorResponse(reqID, -32602, "Invalid path: outside state root", params.Path)
+			return
+		}
+		workspace, err := filepath.Abs(c.resolveWorkspace())
+		if err != nil {
+			c.sendErrorResponse(reqID, -32000, "Workspace is not resolvable", err.Error())
+			return
+		}
+		abs = filepath.Join(workspace, clean)
+		if !pathWithin(workspace, abs) || !pathWithin(root, abs) {
+			c.sendErrorResponse(reqID, -32602, "Invalid path: outside state root", params.Path)
+			return
+		}
 	}
 	// Lstat, not Stat: a symlink is refused instead of followed, and only regular
 	// files are served — directories, FIFOs, and device nodes never reach a read.

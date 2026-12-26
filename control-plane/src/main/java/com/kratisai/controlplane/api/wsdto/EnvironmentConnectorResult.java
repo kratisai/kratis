@@ -102,7 +102,11 @@ public sealed interface EnvironmentConnectorResult {
             @JsonProperty("deletions") int deletions,
             @JsonProperty("isCollapsedByDefault") boolean isCollapsedByDefault,
             @JsonProperty("sha") String sha,
-            @JsonProperty("size") int size) {
+            @JsonProperty("size") int size,
+            @JsonProperty("isImage") boolean isImage,
+            @JsonProperty("mimeType") String mimeType,
+            @JsonProperty("oldImageSha") String oldImageSha,
+            @JsonProperty("newImageSha") String newImageSha) {
         public GitDiffManifestFile {
             Objects.requireNonNull(path, "path is required");
             Objects.requireNonNull(status, "status is required");
@@ -110,11 +114,13 @@ public sealed interface EnvironmentConnectorResult {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     record DiffSectionPart(
             @JsonProperty("sha") String sha,
             @JsonProperty("partIndex") int partIndex,
             @JsonProperty("partCount") int partCount,
-            @JsonProperty("data") String data) {
+            @JsonProperty("data") String data,
+            @JsonProperty("encoding") String encoding) {
         public DiffSectionPart {
             Objects.requireNonNull(sha, "sha is required");
             Objects.requireNonNull(data, "data is required");

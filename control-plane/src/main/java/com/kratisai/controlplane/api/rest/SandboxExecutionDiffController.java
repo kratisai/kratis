@@ -62,6 +62,25 @@ public class SandboxExecutionDiffController {
         return ResponseEntity.ok(diffService.getReadFileSlice(userId, chatId, executionId, path, startLine, endLine));
     }
 
+    @GetMapping("/image")
+    @Operation(
+            summary = "Get image file content",
+            description = "Serves binary image data for base (old) or head/workspace (new) revision")
+    public ResponseEntity<byte[]> getDiffImage(
+            @PathVariable UUID chatId,
+            @PathVariable UUID executionId,
+            @RequestParam String path,
+            @RequestParam(defaultValue = "new") String side) {
+        UUID userId = SecurityUtil.getCurrentUserId();
+        SandboxExecutionDiffService.DiffImageResult image =
+                diffService.getDiffImage(userId, chatId, executionId, path, side);
+        return ResponseEntity.ok()
+                .contentType(image.mediaType())
+                .header(HttpHeaders.CACHE_CONTROL, image.cacheable() ? "private, max-age=3600" : "private, no-cache")
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline")
+                .body(image.content());
+    }
+
     @GetMapping("/export")
     @Operation(
             summary = "Export unified diff patch",
