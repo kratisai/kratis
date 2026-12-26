@@ -6,6 +6,7 @@
 /*.tmp
 
 .env
+.kratis
 
 /data/
 /control-plane/data/

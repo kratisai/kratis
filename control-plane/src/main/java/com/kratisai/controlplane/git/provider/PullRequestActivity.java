@@ -58,6 +58,23 @@ public final class PullRequestActivity {
         return anyPassed ? PrChecksState.PASSED : PrChecksState.NONE;
     }
 
+    /**
+     * Returns unresolved, non-outdated, replyable review threads from the activity feed. Check runs,
+     * commit statuses, resolved threads, and top-level discussion/bot comments are excluded.
+     */
+    public static List<PullRequestActivityItem> actionableThreads(List<PullRequestActivityItem> items) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        return items.stream()
+                .filter(item -> item.state() == null
+                        && !item.outdated()
+                        && item.replyTarget() != null
+                        && item.id() != null
+                        && item.id().startsWith("thread:"))
+                .toList();
+    }
+
     public static String previewOf(String body) {
         if (body == null) {
             return "";

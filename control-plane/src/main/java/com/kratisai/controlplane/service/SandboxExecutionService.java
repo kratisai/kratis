@@ -706,7 +706,7 @@ public class SandboxExecutionService {
             autoPublish[0] = execution.getChat().isAutoSteerCiFailures();
         });
         List<CiSteeringPrompt.Failure> failedChecks = fetchFailedChecksBestEffort(executionId);
-        String prompt = CiSteeringPrompt.build(failedChecks, autoPublish[0]);
+        String prompt = CiSteeringPrompt.build(failedChecks, List.of(), autoPublish[0]);
         SteerOutcome outcome = steerOrWakeExecution(executionId, prompt);
         if (outcome == SteerOutcome.SKIPPED) {
             throw new ResponseStatusException(

@@ -69,15 +69,36 @@ public class PrStatusPoller {
             if (observed == PublishedPrStatus.OPEN
                     && snapshot.headSha() != null
                     && !snapshot.headSha().isBlank()) {
+                boolean checksOnly = !target.autoSteerEnabled();
                 List<PullRequestActivityItem> activity = target.provider()
                         .listPullRequestActivity(
-                                target.repository(), target.auth(), target.prNumber(), snapshot.headSha(), true);
+                                target.repository(), target.auth(), target.prNumber(), snapshot.headSha(), checksOnly);
                 PrChecksState overall = PullRequestActivity.checksState(activity);
                 boolean newlyFailed = refresher.applyChecks(changeSetId, overall);
-                if (newlyFailed) {
-                    List<PullRequestActivityItem> failedChecks = activity.stream()
-                            .filter(item -> item.state() == PullRequestActivityItem.State.FAILURE)
-                            .toList();
+                List<PullRequestActivityItem> failedChecks = newlyFailed
+                        ? activity.stream()
+                                .filter(item -> item.state() == PullRequestActivityItem.State.FAILURE)
+                                .toList()
+                        : List.of();
+                PrStatusRefresher.ThreadClaim threadClaim = null;
+                if (target.autoSteerEnabled()) {
+                    List<PullRequestActivityItem> actionableThreads = PullRequestActivity.actionableThreads(activity);
+                    try {
+                        threadClaim = refresher
+                                .claimNewReviewThreads(changeSetId, actionableThreads)
+                                .orElse(null);
+                    } catch (Exception e) {
+                        logger.warn(
+                                "Failed to claim review threads for changeSet {} (PR #{}): {}",
+                                changeSetId,
+                                target.prNumber(),
+                                e.getMessage(),
+                                e);
+                    }
+                }
+                if (threadClaim != null) {
+                    ciAutomationService.handleDetectedFeedback(changeSetId, failedChecks, threadClaim);
+                } else if (newlyFailed) {
                     ciAutomationService.handleDetectedFailures(changeSetId, failedChecks);
                 }
             }
