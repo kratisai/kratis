@@ -33,9 +33,15 @@ export interface DiffSummaryFileDto {
   additions: number
   deletions: number
   isCollapsedByDefault: boolean
+  isImage?: boolean
+  mimeType?: string
+  newImageSha?: string
+  oldImageSha?: string
   path: string
   status: GitDiffStatus
 }
+
+export type GitDiffStatus = 'ADDED' | 'DELETED' | 'MODIFIED' | 'RENAMED'
 
 export interface PublishCapabilities {
   canCreateRepository: boolean
@@ -123,8 +129,6 @@ interface ChangeSetSummaryDto {
   digest: string
   files: ChangeSetFileDto[]
 }
-
-type GitDiffStatus = 'ADDED' | 'DELETED' | 'MODIFIED' | 'RENAMED'
 
 interface PublishedPr {
   baseBranch: string

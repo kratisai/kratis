@@ -7,14 +7,19 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -22,6 +27,8 @@ import org.springframework.stereotype.Service;
 public class FileSystemBlobStorageService implements BlobStorageService {
 
     private static final Logger logger = LoggerFactory.getLogger(FileSystemBlobStorageService.class);
+    private static final Duration STALE_DIFF_PART_AGE = Duration.ofHours(24);
+    private static final Pattern DIFF_PART_FILE = Pattern.compile(".*\\.part\\d+$");
 
     private final Path rootDirectory;
 
@@ -129,6 +136,43 @@ public class FileSystemBlobStorageService implements BlobStorageService {
     public boolean exists(String path) {
         Path target = resolveSafePath(path);
         return Files.exists(target);
+    }
+
+    /**
+     * Removes abandoned multipart diff upload parts. Active assemblies finish within seconds, so
+     * parts older than {@link #STALE_DIFF_PART_AGE} can only belong to an aborted push.
+     */
+    @Scheduled(
+            fixedDelayString = "${kratis.storage.stale-diff-part-sweep-interval:1h}",
+            initialDelayString = "${kratis.storage.stale-diff-part-sweep-initial-delay:1h}")
+    public int purgeStaleDiffParts() {
+        Path diffsRoot = rootDirectory.resolve("diffs");
+        if (!Files.isDirectory(diffsRoot)) {
+            return 0;
+        }
+        Instant cutoff = Instant.now().minus(STALE_DIFF_PART_AGE);
+        int removed = 0;
+        try (Stream<Path> paths = Files.walk(diffsRoot)) {
+            for (Path path : paths.toList()) {
+                Path fileName = path.getFileName();
+                if (fileName == null
+                        || !Files.isRegularFile(path)
+                        || !DIFF_PART_FILE.matcher(fileName.toString()).matches()) {
+                    continue;
+                }
+                try {
+                    if (Files.getLastModifiedTime(path).toInstant().isBefore(cutoff)) {
+                        Files.deleteIfExists(path);
+                        removed++;
+                    }
+                } catch (IOException e) {
+                    logger.warn("Failed deleting stale diff section part {}", path, e);
+                }
+            }
+        } catch (IOException e) {
+            logger.warn("Failed scanning diff section parts under {}", diffsRoot, e);
+        }
+        return removed;
     }
 
     @Override

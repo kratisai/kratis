@@ -11,6 +11,17 @@ import { ApiError } from './auth-api'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || ''
 
+export async function fetchDiffImage(
+  chatId: string,
+  executionId: string,
+  path: string,
+  side: 'new' | 'old',
+  version?: string,
+): Promise<Blob> {
+  const response = await fetchWithAuth(getDiffImageUrl(chatId, executionId, path, side, version))
+  return response.blob()
+}
+
 export async function fetchDiffSummary(
   chatId: string,
   executionId: string,
@@ -51,6 +62,17 @@ export async function fetchFileSlice(
   return response.json()
 }
 
+export function getDiffImageUrl(
+  chatId: string,
+  executionId: string,
+  path: string,
+  side: 'new' | 'old',
+  version?: string,
+): string {
+  const versionParam = version ? `&version=${encodeURIComponent(version)}` : ''
+  return `/api/v1/chats/${chatId}/executions/${executionId}/diff/image?path=${encodeURIComponent(path)}&side=${side}${versionParam}`
+}
+
 export async function steerExecution(
   chatId: string,
   executionId: string,
@@ -66,8 +88,10 @@ async function fetchWithAuth(url: string, options: RequestInit = {}): Promise<Re
   const { accessToken } = useAuthStore.getState()
 
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     ...(options.headers as Record<string, string>),
+  }
+  if (options.body !== undefined && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json'
   }
 
   if (accessToken) {

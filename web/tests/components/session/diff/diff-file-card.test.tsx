@@ -18,6 +18,14 @@ describe('DiffFileCard', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn(() => 'blob:mock-image'),
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: vi.fn(),
+    })
     vi.mocked(useResumeEnvironment).mockReturnValue({
       isError: false,
       isPending: false,
@@ -187,5 +195,138 @@ describe('DiffFileCard', () => {
 
     fireEvent.click(screen.getByText('awake.ts'))
     expect(resumeMutateMock).not.toHaveBeenCalled()
+  })
+
+  it('renders image files with DiffImageViewer instead of fetching a text patch', async () => {
+    useDiffReviewStore.setState({
+      collapsedFiles: { 'assets/logo.png': false },
+    })
+    const fetchFileDiffSpy = vi.spyOn(diffApi, 'fetchFileDiff')
+    const fetchDiffImageSpy = vi
+      .spyOn(diffApi, 'fetchDiffImage')
+      .mockResolvedValue(new Blob(['png'], { type: 'image/png' }))
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DiffFileCard
+          chatId="chat-1"
+          executionId="exec-1"
+          file={{
+            additions: 0,
+            deletions: 0,
+            isCollapsedByDefault: false,
+            isImage: true,
+            mimeType: 'image/png',
+            newImageSha: 'new-logo-sha',
+            oldImageSha: 'old-logo-sha',
+            path: 'assets/logo.png',
+            status: 'MODIFIED',
+          }}
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByTestId('diff-image-viewer')).toBeInTheDocument()
+    expect(fetchFileDiffSpy).not.toHaveBeenCalled()
+    expect(fetchDiffImageSpy).toHaveBeenCalledWith(
+      'chat-1',
+      'exec-1',
+      'assets/logo.png',
+      'old',
+      'old-logo-sha',
+    )
+    expect(fetchDiffImageSpy).toHaveBeenCalledWith(
+      'chat-1',
+      'exec-1',
+      'assets/logo.png',
+      'new',
+      'new-logo-sha',
+    )
+  })
+
+  it('detects image files by extension when the summary omits isImage', async () => {
+    useDiffReviewStore.setState({
+      collapsedFiles: { 'img/photo.webp': false },
+    })
+    vi.spyOn(diffApi, 'fetchFileDiff')
+    const fetchDiffImageSpy = vi
+      .spyOn(diffApi, 'fetchDiffImage')
+      .mockResolvedValue(new Blob(['webp'], { type: 'image/webp' }))
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DiffFileCard
+          chatId="chat-1"
+          executionId="exec-1"
+          file={{
+            additions: 0,
+            deletions: 0,
+            isCollapsedByDefault: false,
+            newImageSha: 'new-photo-sha',
+            path: 'img/photo.webp',
+            status: 'ADDED',
+          }}
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByTestId('diff-image-viewer')).toBeInTheDocument()
+    expect(fetchDiffImageSpy).toHaveBeenCalledTimes(1)
+    expect(fetchDiffImageSpy).toHaveBeenCalledWith(
+      'chat-1',
+      'exec-1',
+      'img/photo.webp',
+      'new',
+      'new-photo-sha',
+    )
+  })
+
+  it('toggles SVG cards between visual and source diff without collapsing', async () => {
+    useDiffReviewStore.setState({
+      collapsedFiles: { 'assets/vector.svg': false },
+    })
+    vi.spyOn(diffApi, 'fetchDiffImage').mockResolvedValue(
+      new Blob(['<svg></svg>'], { type: 'image/svg+xml' }),
+    )
+    const fetchFileDiffSpy = vi.spyOn(diffApi, 'fetchFileDiff').mockResolvedValue({
+      additions: 1,
+      deletions: 1,
+      patch: '@@ -1,1 +1,1 @@\n-<svg/>\n+<svg></svg>',
+      path: 'assets/vector.svg',
+      totalLines: 1,
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DiffFileCard
+          chatId="chat-1"
+          executionId="exec-1"
+          file={{
+            additions: 1,
+            deletions: 1,
+            isCollapsedByDefault: false,
+            isImage: true,
+            mimeType: 'image/svg+xml',
+            path: 'assets/vector.svg',
+            status: 'MODIFIED',
+          }}
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByTestId('diff-image-viewer')).toBeInTheDocument()
+    expect(screen.getByTestId('svg-view-visual')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('svg-view-source')).toHaveAttribute('aria-pressed', 'false')
+    expect(fetchFileDiffSpy).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId('svg-view-source'))
+    expect(await screen.findByTestId('diff-hunk-viewer')).toBeInTheDocument()
+    expect(fetchFileDiffSpy).toHaveBeenCalledWith('chat-1', 'exec-1', 'assets/vector.svg')
+    expect(useDiffReviewStore.getState().collapsedFiles['assets/vector.svg']).toBe(false)
+
+    fireEvent.click(screen.getByTestId('svg-view-visual'))
+    expect(await screen.findByTestId('diff-image-viewer')).toBeInTheDocument()
+    expect(screen.queryByTestId('diff-hunk-viewer')).not.toBeInTheDocument()
+    expect(useDiffReviewStore.getState().collapsedFiles['assets/vector.svg']).toBe(false)
   })
 })

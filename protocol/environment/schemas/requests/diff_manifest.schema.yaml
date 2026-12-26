@@ -57,5 +57,13 @@ properties:
           type: string
         size:
           type: integer
+        isImage:
+          type: boolean
+        mimeType:
+          type: string
+        oldImageSha:
+          type: string
+        newImageSha:
+          type: string
       additionalProperties: false
 additionalProperties: false

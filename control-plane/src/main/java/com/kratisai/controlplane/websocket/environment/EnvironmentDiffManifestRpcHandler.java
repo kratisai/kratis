@@ -14,10 +14,11 @@ import com.kratisai.controlplane.repository.ChatRepository;
 import com.kratisai.controlplane.repository.ExecutionDiffSnapshotRepository;
 import com.kratisai.controlplane.service.BlobStorageService;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
@@ -92,16 +93,20 @@ public class EnvironmentDiffManifestRpcHandler
             return Flux.just(new DiffManifestResult(DiffManifestStatus.COMMITTED, List.of()));
         }
 
-        List<String> missing = new ArrayList<>();
+        Set<String> missing = new LinkedHashSet<>();
         for (EnvironmentConnectorResult.GitDiffManifestFile file : params.files()) {
-            String blobPath = "diffs/" + execId + "/" + file.sha();
-            if (!blobStorageService.exists(blobPath)) {
+            String sectionPath = "diffs/" + execId + "/" + file.sha();
+            if (!blobStorageService.exists(sectionPath)) {
                 missing.add(file.sha());
+            }
+            if (file.isImage()) {
+                addMissingImageBlob(missing, execId, file.oldImageSha());
+                addMissingImageBlob(missing, execId, file.newImageSha());
             }
         }
 
         if (!missing.isEmpty()) {
-            return Flux.just(new DiffManifestResult(DiffManifestStatus.INCOMPLETE, missing));
+            return Flux.just(new DiffManifestResult(DiffManifestStatus.INCOMPLETE, List.copyOf(missing)));
         }
 
         String summaryJson;
@@ -139,5 +144,15 @@ public class EnvironmentDiffManifestRpcHandler
         eventPublisher.publishEvent(new SandboxExecutionDiffChangedEvent(teamId, chatId, execId));
 
         return Flux.just(new DiffManifestResult(DiffManifestStatus.COMMITTED, List.of()));
+    }
+
+    private void addMissingImageBlob(Set<String> missing, UUID execId, String sha) {
+        if (sha == null || sha.isBlank()) {
+            return;
+        }
+        String blobPath = "diffs/" + execId + "/images/" + sha;
+        if (!blobStorageService.exists(blobPath)) {
+            missing.add(sha);
+        }
     }
 }

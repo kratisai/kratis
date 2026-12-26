@@ -8,6 +8,7 @@ import com.kratisai.controlplane.api.restdto.DiffSummaryDto;
 import com.kratisai.controlplane.api.restdto.ReadFileSliceDto;
 import com.kratisai.controlplane.api.wsdto.EnvironmentConnectorResult;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
+import com.kratisai.controlplane.api.wsdto.GitDiffStatus;
 import com.kratisai.controlplane.model.ChatEntity;
 import com.kratisai.controlplane.model.EnvironmentStatus;
 import com.kratisai.controlplane.model.ExecutionDiffSnapshot;
@@ -16,8 +17,13 @@ import com.kratisai.controlplane.model.SandboxExecution;
 import com.kratisai.controlplane.repository.ChatRepository;
 import com.kratisai.controlplane.repository.ExecutionDiffSnapshotRepository;
 import com.kratisai.controlplane.repository.SandboxExecutionRepository;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -25,6 +31,8 @@ import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.InvalidMediaTypeException;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -38,6 +46,10 @@ public class SandboxExecutionDiffService {
     private static final Logger logger = LoggerFactory.getLogger(SandboxExecutionDiffService.class);
 
     private static final long SLICE_TIMEOUT_SECONDS = 30;
+
+    private static final long MAX_IMAGE_BYTES = 8L * 1024 * 1024;
+
+    private static final Map<String, String> IMAGE_MIME_TYPES = imageMimeTypes();
 
     private final SandboxExecutionRepository sandboxExecutionRepository;
     private final ChatRepository chatRepository;
@@ -63,6 +75,8 @@ public class SandboxExecutionDiffService {
         this.objectMapper = objectMapper;
         this.executionEnvironmentService = executionEnvironmentService;
     }
+
+    public record DiffImageResult(byte[] content, MediaType mediaType, boolean cacheable) {}
 
     @Transactional(readOnly = true)
     public DiffSummaryDto getDiffSummary(UUID userId, UUID chatId, UUID executionId) {
@@ -116,6 +130,183 @@ public class SandboxExecutionDiffService {
     }
 
     @Transactional(readOnly = true)
+    public DiffImageResult getDiffImage(UUID userId, UUID chatId, UUID executionId, String path, String side) {
+        Objects.requireNonNull(path, "path is required");
+        if (!"old".equals(side) && !"new".equals(side)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "side must be old or new");
+        }
+        SandboxExecution execution = validateAndGetExecution(userId, chatId, executionId);
+        touchIfConnected(execution);
+
+        EnvironmentConnectorResult.GitDiffManifestFile file = manifestFiles(executionId).stream()
+                .filter(candidate -> candidate.path().equals(path))
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "File not found in diff"));
+        if (!file.isImage() && !isImagePath(path)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "File is not an image");
+        }
+        if ("old".equals(side) && file.status() == GitDiffStatus.ADDED) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No base image for added file");
+        }
+        if ("new".equals(side) && file.status() == GitDiffStatus.DELETED) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No head image for deleted file");
+        }
+
+        String sha = "old".equals(side) ? file.oldImageSha() : file.newImageSha();
+        byte[] bytes = null;
+        boolean cacheable = false;
+        if (sha != null && !sha.isBlank()) {
+            bytes = readStoredImage("diffs/" + executionId + "/images/" + sha);
+            cacheable = bytes != null;
+        }
+        if (bytes == null && "new".equals(side)) {
+            bytes = readLiveWorkspaceImage(execution, executionId, path);
+        }
+        if (bytes == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.NOT_FOUND, "Image content not available for " + side + " revision");
+        }
+        MediaType mediaType = resolveImageMediaType(path, file.mimeType(), bytes);
+        return new DiffImageResult(bytes, mediaType, cacheable);
+    }
+
+    private byte[] readStoredImage(String blobPath) {
+        InputStream stream = blobStorageService.getObject(blobPath);
+        if (stream == null) {
+            return null;
+        }
+        try (stream) {
+            byte[] bytes = stream.readNBytes((int) MAX_IMAGE_BYTES + 1);
+            if (bytes.length > MAX_IMAGE_BYTES) {
+                throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Stored image exceeds maximum size");
+            }
+            return bytes;
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Failed to read stored image", e);
+        }
+    }
+
+    private byte[] readLiveWorkspaceImage(SandboxExecution execution, UUID executionId, String path) {
+        ExecutionEnvironment env = execution.getEnvironment();
+        if (env == null || env.getStatus() != EnvironmentStatus.CONNECTED) {
+            return null;
+        }
+        try {
+            EnvironmentConnectorResult.ReadFileBytes result = environmentRpcClient.request(
+                    env.getId(),
+                    new EnvironmentRpcPayload.ReadFileBytes(path, MAX_IMAGE_BYTES, executionId.toString(), false),
+                    SLICE_TIMEOUT_SECONDS,
+                    TimeUnit.SECONDS);
+            if (result == null) {
+                return null;
+            }
+            byte[] bytes = Base64.getDecoder().decode(result.data());
+            if (bytes.length > MAX_IMAGE_BYTES) {
+                throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Live image exceeds maximum size");
+            }
+            return bytes;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Image request interrupted", e);
+        } catch (TimeoutException e) {
+            throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "Timed out fetching image from sandbox", e);
+        } catch (EnvironmentRpcClient.EnvironmentRpcException e) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY, "Failed to read image from sandbox: " + e.getMessage(), e);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Sandbox returned invalid image data", e);
+        }
+    }
+
+    private static boolean isImagePath(String path) {
+        String lower = path.toLowerCase();
+        int dot = lower.lastIndexOf('.');
+        return dot >= 0 && IMAGE_MIME_TYPES.containsKey(lower.substring(dot));
+    }
+
+    private static MediaType resolveImageMediaType(String path, String manifestMimeType, byte[] bytes) {
+        String lower = path.toLowerCase();
+        int dot = lower.lastIndexOf('.');
+        if (dot >= 0) {
+            String mime = IMAGE_MIME_TYPES.get(lower.substring(dot));
+            if (mime != null) {
+                return MediaType.parseMediaType(mime);
+            }
+        }
+        if (manifestMimeType != null && !manifestMimeType.isBlank() && manifestMimeType.startsWith("image/")) {
+            try {
+                return MediaType.parseMediaType(manifestMimeType);
+            } catch (InvalidMediaTypeException ignored) {
+                // Fall through to content probing when the manifest declares a malformed type.
+            }
+        }
+        String probed = probeImageMediaType(bytes);
+        return probed != null ? MediaType.parseMediaType(probed) : MediaType.APPLICATION_OCTET_STREAM;
+    }
+
+    private static String probeImageMediaType(byte[] bytes) {
+        if (bytes == null || bytes.length < 4) {
+            return null;
+        }
+        if ((bytes[0] & 0xFF) == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) {
+            return "image/png";
+        }
+        if ((bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xD8 && (bytes[2] & 0xFF) == 0xFF) {
+            return "image/jpeg";
+        }
+        if (bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8') {
+            return "image/gif";
+        }
+        if (bytes.length >= 12
+                && bytes[0] == 'R'
+                && bytes[1] == 'I'
+                && bytes[2] == 'F'
+                && bytes[3] == 'F'
+                && bytes[8] == 'W'
+                && bytes[9] == 'E'
+                && bytes[10] == 'B'
+                && bytes[11] == 'P') {
+            return "image/webp";
+        }
+        if (bytes[0] == 'B' && bytes[1] == 'M') {
+            return "image/bmp";
+        }
+        if (bytes[0] == 0 && bytes[1] == 0 && (bytes[2] == 1 || bytes[2] == 2) && bytes[3] == 0) {
+            return "image/x-icon";
+        }
+        String head = new String(bytes, 0, Math.min(bytes.length, 256), StandardCharsets.UTF_8)
+                .trim()
+                .toLowerCase();
+        if (head.startsWith("<svg") || (head.startsWith("<?xml") && head.contains("<svg"))) {
+            return "image/svg+xml";
+        }
+        if (bytes.length >= 12 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p') {
+            String brand = new String(bytes, 8, 4, StandardCharsets.US_ASCII);
+            if ("avif".equals(brand) || "avis".equals(brand)) {
+                return "image/avif";
+            }
+        }
+        return null;
+    }
+
+    private static Map<String, String> imageMimeTypes() {
+        Map<String, String> types = new LinkedHashMap<>();
+        types.put(".png", "image/png");
+        types.put(".apng", "image/apng");
+        types.put(".jpg", "image/jpeg");
+        types.put(".jpeg", "image/jpeg");
+        types.put(".jpe", "image/jpeg");
+        types.put(".webp", "image/webp");
+        types.put(".svg", "image/svg+xml");
+        types.put(".gif", "image/gif");
+        types.put(".avif", "image/avif");
+        types.put(".ico", "image/x-icon");
+        types.put(".cur", "image/x-icon");
+        types.put(".bmp", "image/bmp");
+        return Map.copyOf(types);
+    }
+
+    @Transactional(readOnly = true)
     public String exportPatch(UUID userId, UUID chatId, UUID executionId) {
         SandboxExecution execution = validateAndGetExecution(userId, chatId, executionId);
         touchIfConnected(execution);
@@ -149,7 +340,15 @@ public class SandboxExecutionDiffService {
                         snapshot.getTotalDeletions(),
                         readManifest(snapshot).stream()
                                 .map(f -> new DiffSummaryDto.DiffSummaryFileDto(
-                                        f.path(), f.status(), f.additions(), f.deletions(), f.isCollapsedByDefault()))
+                                        f.path(),
+                                        f.status(),
+                                        f.additions(),
+                                        f.deletions(),
+                                        f.isCollapsedByDefault(),
+                                        f.isImage(),
+                                        f.mimeType(),
+                                        f.oldImageSha(),
+                                        f.newImageSha()))
                                 .toList()))
                 .orElse(new DiffSummaryDto("", "", 0, 0, List.of()));
     }

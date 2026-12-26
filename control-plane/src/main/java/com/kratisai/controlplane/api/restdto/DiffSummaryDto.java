@@ -8,7 +8,15 @@ public record DiffSummaryDto(
         String baseCommit, String headCommit, int totalAdditions, int totalDeletions, List<DiffSummaryFileDto> files) {
 
     public record DiffSummaryFileDto(
-            String path, GitDiffStatus status, int additions, int deletions, boolean isCollapsedByDefault) {
+            String path,
+            GitDiffStatus status,
+            int additions,
+            int deletions,
+            boolean isCollapsedByDefault,
+            boolean isImage,
+            String mimeType,
+            String oldImageSha,
+            String newImageSha) {
         public DiffSummaryFileDto {
             Objects.requireNonNull(path, "path is required");
             Objects.requireNonNull(status, "status is required");

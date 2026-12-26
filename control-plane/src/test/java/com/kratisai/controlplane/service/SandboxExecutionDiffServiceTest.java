@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -30,8 +31,13 @@ import com.kratisai.controlplane.model.User;
 import com.kratisai.controlplane.repository.ChatRepository;
 import com.kratisai.controlplane.repository.ExecutionDiffSnapshotRepository;
 import com.kratisai.controlplane.repository.SandboxExecutionRepository;
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -40,6 +46,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.web.server.ResponseStatusException;
 
 @ExtendWith(MockitoExtension.class)
@@ -122,6 +130,22 @@ class SandboxExecutionDiffServiceTest {
         return "{\"path\":\"" + path + "\",\"status\":\"MODIFIED\",\"additions\":" + additions
                 + ",\"deletions\":" + deletions + ",\"isCollapsedByDefault\":false,\"sha\":\"" + sha
                 + "\",\"size\":10}";
+    }
+
+    private static String imageManifestEntry(
+            String path, GitDiffStatus status, String sha, String mimeType, String oldImageSha, String newImageSha) {
+        return "{\"path\":\"" + path + "\",\"status\":\"" + status + "\",\"additions\":0,\"deletions\":0,"
+                + "\"isCollapsedByDefault\":false,\"sha\":\"" + sha + "\",\"size\":10,\"isImage\":true,"
+                + "\"mimeType\":" + jsonString(mimeType) + ",\"oldImageSha\":" + jsonString(oldImageSha)
+                + ",\"newImageSha\":" + jsonString(newImageSha) + "}";
+    }
+
+    private static String jsonString(String value) {
+        return value == null ? "null" : "\"" + value + "\"";
+    }
+
+    private static byte[] pngBytes() {
+        return new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3};
     }
 
     private ExecutionDiffSnapshot snapshot(String manifestJson) {
@@ -332,4 +356,256 @@ class SandboxExecutionDiffServiceTest {
 
         verifyNoInteractions(executionEnvironmentService);
     }
+
+    @Test
+    void getDiffSummary_includesImageMetadata() {
+        givenSnapshot("["
+                + imageManifestEntry("assets/logo.png", GitDiffStatus.MODIFIED, "sec-1", "image/png", "old-1", "new-1")
+                + "]");
+
+        DiffSummaryDto result = service.getDiffSummary(userId, chatId, executionId);
+
+        assertThat(result.files()).hasSize(1);
+        assertThat(result.files().getFirst().isImage()).isTrue();
+        assertThat(result.files().getFirst().mimeType()).isEqualTo("image/png");
+        assertThat(result.files().getFirst().oldImageSha()).isEqualTo("old-1");
+        assertThat(result.files().getFirst().newImageSha()).isEqualTo("new-1");
+    }
+
+    @Test
+    void getDiffImage_servesStoredOldBlobWithContentType() {
+        byte[] bytes = pngBytes();
+        givenSnapshot("["
+                + imageManifestEntry("assets/logo.png", GitDiffStatus.MODIFIED, "sec-1", "image/png", "old-1", "new-1")
+                + "]");
+        when(blobStorageService.getObject("diffs/" + executionId + "/images/old-1"))
+                .thenReturn(new ByteArrayInputStream(bytes));
+
+        SandboxExecutionDiffService.DiffImageResult result =
+                service.getDiffImage(userId, chatId, executionId, "assets/logo.png", "old");
+
+        assertThat(result.content()).isEqualTo(bytes);
+        assertThat(result.mediaType()).isEqualTo(MediaType.IMAGE_PNG);
+        verifyNoInteractions(environmentRpcClient);
+        verify(executionEnvironmentService).touchActiveEnvironment(envId);
+    }
+
+    @Test
+    void getDiffImage_servesStoredNewBlobWhileEnvironmentSleeping() {
+        byte[] bytes = new byte[] {1, 2, 3, 4};
+        execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
+        givenSnapshot("["
+                + imageManifestEntry("assets/logo.png", GitDiffStatus.MODIFIED, "sec-1", "image/png", "old-1", "new-1")
+                + "]");
+        when(blobStorageService.getObject("diffs/" + executionId + "/images/new-1"))
+                .thenReturn(new ByteArrayInputStream(bytes));
+
+        SandboxExecutionDiffService.DiffImageResult result =
+                service.getDiffImage(userId, chatId, executionId, "assets/logo.png", "new");
+
+        assertThat(result.content()).isEqualTo(bytes);
+        assertThat(result.mediaType()).isEqualTo(MediaType.IMAGE_PNG);
+        verifyNoInteractions(environmentRpcClient);
+        verify(executionEnvironmentService, never()).touchActiveEnvironment(any());
+    }
+
+    @Test
+    void getDiffImage_fallsBackToLiveWorkspaceReadWhenConnectedAndNewBlobMissing() throws Exception {
+        byte[] fallback = pngBytes();
+        givenSnapshot("["
+                + imageManifestEntry("assets/logo.png", GitDiffStatus.MODIFIED, "sec-1", "image/png", "old-1", "new-1")
+                + "]");
+        when(blobStorageService.getObject("diffs/" + executionId + "/images/new-1"))
+                .thenReturn(null);
+        when(environmentRpcClient.<EnvironmentConnectorResult.ReadFileBytes>request(
+                        eq(envId),
+                        argThat(payload -> payload instanceof EnvironmentRpcPayload.ReadFileBytes read
+                                && "assets/logo.png".equals(read.path())
+                                && read.maxBytes() == 8L * 1024 * 1024
+                                && executionId.toString().equals(read.executionId())
+                                && !read.deleteAfterRead()),
+                        anyLong(),
+                        eq(TimeUnit.SECONDS)))
+                .thenReturn(new EnvironmentConnectorResult.ReadFileBytes(
+                        "assets/logo.png",
+                        fallback.length,
+                        "base64",
+                        Base64.getEncoder().encodeToString(fallback)));
+
+        SandboxExecutionDiffService.DiffImageResult result =
+                service.getDiffImage(userId, chatId, executionId, "assets/logo.png", "new");
+
+        assertThat(result.content()).isEqualTo(fallback);
+        assertThat(result.mediaType()).isEqualTo(MediaType.IMAGE_PNG);
+        verify(executionEnvironmentService).touchActiveEnvironment(envId);
+    }
+
+    @Test
+    void getDiffImage_missingNewBlobWhenNotConnectedReturnsNotFound() {
+        execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
+        givenSnapshot("["
+                + imageManifestEntry("assets/logo.png", GitDiffStatus.MODIFIED, "sec-1", "image/png", "old-1", "new-1")
+                + "]");
+        when(blobStorageService.getObject("diffs/" + executionId + "/images/new-1"))
+                .thenReturn(null);
+
+        assertThatThrownBy(() -> service.getDiffImage(userId, chatId, executionId, "assets/logo.png", "new"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("not available");
+        verifyNoInteractions(environmentRpcClient);
+    }
+
+    @Test
+    void getDiffImage_mapsLiveReadFailuresToBadGateway() throws Exception {
+        givenSnapshot("["
+                + imageManifestEntry("assets/logo.png", GitDiffStatus.MODIFIED, "sec-1", "image/png", "old-1", "new-1")
+                + "]");
+        when(blobStorageService.getObject("diffs/" + executionId + "/images/new-1"))
+                .thenReturn(null);
+        when(environmentRpcClient.request(eq(envId), any(), anyLong(), eq(TimeUnit.SECONDS)))
+                .thenThrow(new EnvironmentRpcClient.EnvironmentRpcException(-32000, "boom"));
+
+        assertThatThrownBy(() -> service.getDiffImage(userId, chatId, executionId, "assets/logo.png", "new"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Failed to read image from sandbox");
+    }
+
+    @Test
+    void getDiffImage_rejectsStoredImageOverSizeCapWithoutLiveFallback() {
+        byte[] oversized = new byte[(int) (8L * 1024 * 1024) + 1];
+        givenSnapshot("["
+                + imageManifestEntry("assets/logo.png", GitDiffStatus.MODIFIED, "sec-1", "image/png", "old-1", "new-1")
+                + "]");
+        when(blobStorageService.getObject("diffs/" + executionId + "/images/new-1"))
+                .thenReturn(new ByteArrayInputStream(oversized));
+
+        assertThatThrownBy(() -> service.getDiffImage(userId, chatId, executionId, "assets/logo.png", "new"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE);
+                    assertThat(e.getReason()).contains("maximum size");
+                });
+        verifyNoInteractions(environmentRpcClient);
+    }
+
+    @Test
+    void getDiffImage_rejectsLiveImageOverSizeCap() throws Exception {
+        byte[] oversized = new byte[(int) (8L * 1024 * 1024) + 1];
+        givenSnapshot("["
+                + imageManifestEntry("assets/logo.png", GitDiffStatus.MODIFIED, "sec-1", "image/png", "old-1", "new-1")
+                + "]");
+        when(blobStorageService.getObject("diffs/" + executionId + "/images/new-1"))
+                .thenReturn(null);
+        when(environmentRpcClient.<EnvironmentConnectorResult.ReadFileBytes>request(
+                        eq(envId), any(EnvironmentRpcPayload.ReadFileBytes.class), anyLong(), eq(TimeUnit.SECONDS)))
+                .thenReturn(new EnvironmentConnectorResult.ReadFileBytes(
+                        "assets/logo.png",
+                        oversized.length,
+                        "base64",
+                        Base64.getEncoder().encodeToString(oversized)));
+
+        assertThatThrownBy(() -> service.getDiffImage(userId, chatId, executionId, "assets/logo.png", "new"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE);
+                    assertThat(e.getReason()).contains("maximum size");
+                });
+    }
+
+    @Test
+    void getDiffImage_rejectsInvalidSideNonImageAndUnavailableSides() {
+        assertThatThrownBy(() -> service.getDiffImage(userId, chatId, executionId, "assets/logo.png", "sideways"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("side must be old or new");
+
+        givenSnapshot("[" + manifestEntry("src/App.tsx", 1, 0, "sha") + "]");
+        assertThatThrownBy(() -> service.getDiffImage(userId, chatId, executionId, "src/App.tsx", "new"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("not an image");
+
+        givenSnapshot("["
+                + imageManifestEntry("assets/new.png", GitDiffStatus.ADDED, "sec-a", "image/png", null, "new-a") + "]");
+        assertThatThrownBy(() -> service.getDiffImage(userId, chatId, executionId, "assets/new.png", "old"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("No base image");
+
+        givenSnapshot(
+                "[" + imageManifestEntry("assets/gone.png", GitDiffStatus.DELETED, "sec-d", "image/png", "old-d", null)
+                        + "]");
+        assertThatThrownBy(() -> service.getDiffImage(userId, chatId, executionId, "assets/gone.png", "new"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("No head image");
+
+        assertThatThrownBy(() -> service.getDiffImage(userId, chatId, executionId, "assets/missing.png", "new"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("File not found in diff");
+    }
+
+    @Test
+    void getDiffImage_resolvesImageMediaTypesByExtensionManifestAndProbe() {
+        List<ImageCase> cases = List.of(
+                new ImageCase("assets/a.png", null, new byte[] {1}, "image/png"),
+                new ImageCase("assets/a.apng", null, new byte[] {1}, "image/apng"),
+                new ImageCase("assets/a.jpg", null, new byte[] {1}, "image/jpeg"),
+                new ImageCase("assets/a.jpeg", null, new byte[] {1}, "image/jpeg"),
+                new ImageCase("assets/a.jpe", null, new byte[] {1}, "image/jpeg"),
+                new ImageCase("assets/a.webp", null, new byte[] {1}, "image/webp"),
+                new ImageCase("assets/a.svg", null, new byte[] {1}, "image/svg+xml"),
+                new ImageCase("assets/a.gif", null, new byte[] {1}, "image/gif"),
+                new ImageCase("assets/a.avif", null, new byte[] {1}, "image/avif"),
+                new ImageCase("assets/a.ico", null, new byte[] {1}, "image/x-icon"),
+                new ImageCase("assets/a.cur", null, new byte[] {1}, "image/x-icon"),
+                new ImageCase("assets/a.bmp", null, new byte[] {1}, "image/bmp"),
+                new ImageCase("assets/manifest-only.unknown", "image/apng", new byte[] {1}, "image/apng"),
+                new ImageCase("assets/probe-png", null, new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47}, "image/png"),
+                new ImageCase(
+                        "assets/probe-jpeg", null, new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0}, "image/jpeg"),
+                new ImageCase("assets/probe-gif", null, new byte[] {'G', 'I', 'F', '8'}, "image/gif"),
+                new ImageCase(
+                        "assets/probe-webp",
+                        null,
+                        new byte[] {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'},
+                        "image/webp"),
+                new ImageCase("assets/probe-bmp", null, new byte[] {'B', 'M', 0, 0}, "image/bmp"),
+                new ImageCase("assets/probe-ico", null, new byte[] {0, 0, 1, 0}, "image/x-icon"),
+                new ImageCase(
+                        "assets/probe-svg",
+                        null,
+                        "<svg viewBox=\"0 0 1 1\"/>".getBytes(StandardCharsets.UTF_8),
+                        "image/svg+xml"),
+                new ImageCase(
+                        "assets/probe-xml-svg",
+                        null,
+                        "<?xml version=\"1.0\"?><svg><g/></svg>".getBytes(StandardCharsets.UTF_8),
+                        "image/svg+xml"),
+                new ImageCase(
+                        "assets/probe-avif",
+                        null,
+                        new byte[] {0, 0, 0, 0, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f'},
+                        "image/avif"),
+                new ImageCase("assets/probe-unknown", null, new byte[] {1, 2, 3, 4}, "application/octet-stream"));
+
+        List<String> manifestEntries = new ArrayList<>();
+        Map<String, byte[]> blobs = new LinkedHashMap<>();
+        for (int i = 0; i < cases.size(); i++) {
+            ImageCase imageCase = cases.get(i);
+            String newSha = "probe-new-" + i;
+            manifestEntries.add(imageManifestEntry(
+                    imageCase.path(), GitDiffStatus.MODIFIED, "probe-sec-" + i, imageCase.mimeType(), null, newSha));
+            blobs.put("diffs/" + executionId + "/images/" + newSha, imageCase.bytes());
+        }
+        givenSnapshot("[" + String.join(",", manifestEntries) + "]");
+        for (Map.Entry<String, byte[]> entry : blobs.entrySet()) {
+            when(blobStorageService.getObject(entry.getKey())).thenReturn(new ByteArrayInputStream(entry.getValue()));
+        }
+
+        for (int i = 0; i < cases.size(); i++) {
+            ImageCase imageCase = cases.get(i);
+            SandboxExecutionDiffService.DiffImageResult result =
+                    service.getDiffImage(userId, chatId, executionId, imageCase.path(), "new");
+            assertThat(result.mediaType().toString())
+                    .as("media type for %s", imageCase.path())
+                    .isEqualTo(imageCase.expectedMime());
+        }
+    }
+
+    private record ImageCase(String path, String mimeType, byte[] bytes, String expectedMime) {}
 }

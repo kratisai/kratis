@@ -6,7 +6,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
+import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -66,6 +70,33 @@ class FileSystemBlobStorageServiceTest {
 
         storageService.deleteObject("to-delete.txt");
         assertThat(storageService.exists("to-delete.txt")).isFalse();
+    }
+
+    @Test
+    void purgeStaleDiffParts_removesOldPartsAndKeepsFreshOrFinalBlobs() throws Exception {
+        FileTime old = FileTime.from(Instant.now().minus(Duration.ofHours(25)));
+        FileTime fresh = FileTime.from(Instant.now());
+        storageService.putText("diffs/exec/images/sha.part0", "stale");
+        storageService.putText("diffs/exec/images/sha.part1", "fresh");
+        storageService.putText("diffs/exec/images/sha", "final");
+        storageService.putText("diffs/exec/other.txt", "other");
+        Files.setLastModifiedTime(tempDir.resolve("diffs/exec/images/sha.part0"), old);
+        Files.setLastModifiedTime(tempDir.resolve("diffs/exec/images/sha.part1"), fresh);
+        Files.setLastModifiedTime(tempDir.resolve("diffs/exec/images/sha"), old);
+        Files.setLastModifiedTime(tempDir.resolve("diffs/exec/other.txt"), old);
+
+        int removed = storageService.purgeStaleDiffParts();
+
+        assertThat(removed).isEqualTo(1);
+        assertThat(storageService.exists("diffs/exec/images/sha.part0")).isFalse();
+        assertThat(storageService.exists("diffs/exec/images/sha.part1")).isTrue();
+        assertThat(storageService.exists("diffs/exec/images/sha")).isTrue();
+        assertThat(storageService.exists("diffs/exec/other.txt")).isTrue();
+    }
+
+    @Test
+    void purgeStaleDiffParts_noDiffsDirectory_returnsZero() {
+        assertThat(storageService.purgeStaleDiffParts()).isZero();
     }
 
     @Test

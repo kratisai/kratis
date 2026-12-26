@@ -17,7 +17,8 @@
         "deletions": 2,
         "isCollapsedByDefault": false,
         "sha": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
-        "size": 128
+        "size": 128,
+        "isImage": false
       }
     ]
   }

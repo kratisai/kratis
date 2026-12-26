@@ -7,7 +7,7 @@ required:
 properties:
   path:
     type: string
-    description: Absolute path of the file to read. The connector only serves paths inside its state root.
+    description: Absolute path of the file to read, or a workspace-relative path when executionId is set. The connector only serves paths inside its state root or workspace.
   maxBytes:
     type: integer
     minimum: 1

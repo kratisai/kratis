@@ -1,7 +1,9 @@
 package rpc
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -548,8 +550,37 @@ func rootCommit(workspace string) (string, error) {
 	return sha, nil
 }
 
+var imageMimeTypes = map[string]string{
+	".png":  "image/png",
+	".apng": "image/apng",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".jpe":  "image/jpeg",
+	".webp": "image/webp",
+	".svg":  "image/svg+xml",
+	".gif":  "image/gif",
+	".avif": "image/avif",
+	".ico":  "image/x-icon",
+	".cur":  "image/x-icon",
+	".bmp":  "image/bmp",
+}
+
+// isImageFile reports whether the path has a browser-renderable image extension.
+func isImageFile(path string) bool {
+	_, ok := imageMimeType(path)
+	return ok
+}
+
+func imageMimeType(path string) (string, bool) {
+	mime, ok := imageMimeTypes[strings.ToLower(filepath.Ext(path))]
+	return mime, ok
+}
+
 func isGeneratedOrLarge(path string, additions, deletions int) bool {
 	if additions+deletions > 1000 {
+		return true
+	}
+	if isImageFile(path) {
 		return true
 	}
 	base := filepath.Base(path)
@@ -559,7 +590,7 @@ func isGeneratedOrLarge(path string, additions, deletions int) bool {
 	}
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
-	case ".min.js", ".min.css", ".map", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".wasm", ".pdf":
+	case ".min.js", ".min.css", ".map", ".wasm", ".pdf":
 		return true
 	}
 	normalized := filepath.ToSlash(path)
@@ -596,7 +627,7 @@ func (c *Client) buildGitDiffSummary(baseBranch string) (GitDiffSummaryResult, e
 	}
 
 	statusMap := make(map[string]GitDiffStatus)
-	nameStatusCmd := exec.Command("git", "diff", "--name-status", baseCommit) //nolint:gosec
+	nameStatusCmd := exec.Command("git", "diff", "--no-renames", "--name-status", baseCommit) //nolint:gosec
 	nameStatusCmd.Dir = workspace
 	if nsOut, err := nameStatusCmd.Output(); err == nil {
 		for _, line := range strings.Split(string(nsOut), "\n") {
@@ -626,7 +657,7 @@ func (c *Client) buildGitDiffSummary(baseBranch string) (GitDiffSummaryResult, e
 	totalAdds := 0
 	totalDels := 0
 
-	numstatCmd := exec.Command("git", "diff", "--numstat", baseCommit) //nolint:gosec
+	numstatCmd := exec.Command("git", "diff", "--no-renames", "--numstat", baseCommit) //nolint:gosec
 	numstatCmd.Dir = workspace
 	if numOut, err := numstatCmd.Output(); err == nil {
 		for _, line := range strings.Split(string(numOut), "\n") {
@@ -648,12 +679,15 @@ func (c *Client) buildGitDiffSummary(baseBranch string) (GitDiffSummaryResult, e
 					status = GitDiffModified
 				}
 
+				mimeType, isImage := imageMimeType(filePath)
 				filesMap[filePath] = GitDiffSummaryFile{
 					Path:                 filePath,
 					Status:               status,
 					Additions:            adds,
 					Deletions:            dels,
 					IsCollapsedByDefault: isGeneratedOrLarge(filePath, adds, dels),
+					IsImage:              isImage,
+					MimeType:             mimeType,
 				}
 				totalAdds += adds
 				totalDels += dels
@@ -675,12 +709,22 @@ func (c *Client) buildGitDiffSummary(baseBranch string) (GitDiffSummaryResult, e
 			}
 			if statusCode == "??" {
 				if _, exists := filesMap[filePath]; !exists {
+					mimeType, isImage := imageMimeType(filePath)
 					lineCount := 0
-					if content, err := os.ReadFile(filepath.Join(workspace, filePath)); err == nil { //nolint:gosec
-						rawContent := strings.TrimSuffix(string(content), "\r\n")
-						rawContent = strings.TrimSuffix(rawContent, "\n")
-						if len(rawContent) > 0 {
-							lineCount = len(strings.Split(rawContent, "\n"))
+					oversized := false
+					if !isImage {
+						fullPath := filepath.Join(workspace, filePath)
+						info, statErr := os.Stat(fullPath)
+						if statErr == nil && info.Mode().IsRegular() {
+							if info.Size() > maxDiffTextBytes {
+								oversized = true
+							} else if content, err := os.ReadFile(fullPath); err == nil { //nolint:gosec
+								if len(content) > maxDiffTextBytes {
+									oversized = true
+								} else {
+									lineCount = countFileLines(content)
+								}
+							}
 						}
 					}
 					filesMap[filePath] = GitDiffSummaryFile{
@@ -688,7 +732,9 @@ func (c *Client) buildGitDiffSummary(baseBranch string) (GitDiffSummaryResult, e
 						Status:               GitDiffAdded,
 						Additions:            lineCount,
 						Deletions:            0,
-						IsCollapsedByDefault: isGeneratedOrLarge(filePath, lineCount, 0),
+						IsCollapsedByDefault: oversized || isGeneratedOrLarge(filePath, lineCount, 0),
+						IsImage:              isImage,
+						MimeType:             mimeType,
 					}
 					totalAdds += lineCount
 				}
@@ -939,6 +985,102 @@ func (c *Client) flushDiffOnRegister() {
 	c.pushDiffManifest()
 }
 
+func diffSectionEncodings(manifest DiffManifestParams) map[string]string {
+	encodings := make(map[string]string)
+	for _, file := range manifest.Files {
+		if !file.IsImage {
+			continue
+		}
+		if file.OldImageSha != "" {
+			encodings[file.OldImageSha] = "base64"
+		}
+		if file.NewImageSha != "" {
+			encodings[file.NewImageSha] = "base64"
+		}
+	}
+	return encodings
+}
+
+func hashBytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+const maxDiffImageBytes = maxReadFileBytesBytes
+
+const (
+	maxDiffTextBytes        = maxReadFileBytesBytes
+	maxDiffTextSectionBytes = 16 * 1024 * 1024
+)
+
+func countFileLines(content []byte) int {
+	rawContent := bytes.TrimSuffix(content, []byte("\r\n"))
+	rawContent = bytes.TrimSuffix(rawContent, []byte("\n"))
+	if len(rawContent) == 0 {
+		return 0
+	}
+	return bytes.Count(rawContent, []byte("\n")) + 1
+}
+
+func addImageSection(sections map[string]string, data []byte) string {
+	if len(data) > maxDiffImageBytes {
+		return ""
+	}
+	sha := hashBytes(data)
+	sections[sha] = base64.StdEncoding.EncodeToString(data)
+	return sha
+}
+
+func gitBlobBytes(workspace, rev, path string) ([]byte, bool) {
+	if rev == "" {
+		return nil, false
+	}
+	sizeCmd := exec.Command("git", "cat-file", "-s", rev+":"+path) //nolint:gosec // G204: revision and path come from the workspace diff
+	sizeCmd.Dir = workspace
+	sizeOut, err := sizeCmd.Output()
+	if err != nil {
+		return nil, false
+	}
+	size, err := strconv.ParseInt(strings.TrimSpace(string(sizeOut)), 10, 64)
+	if err != nil || size > maxDiffImageBytes {
+		return nil, false
+	}
+	cmd := exec.Command("git", "cat-file", "-p", rev+":"+path) //nolint:gosec // G204: revision and path come from the workspace diff
+	cmd.Dir = workspace
+	out, err := cmd.Output()
+	if err != nil || len(out) > maxDiffImageBytes {
+		return nil, false
+	}
+	return out, true
+}
+
+func readDiffBaseImage(workspace, baseCommit, path string, status GitDiffStatus) ([]byte, bool) {
+	if status == GitDiffAdded {
+		return nil, false
+	}
+	return gitBlobBytes(workspace, baseCommit, path)
+}
+
+func readDiffHeadImage(workspace, path string, status GitDiffStatus) ([]byte, bool) {
+	if status == GitDiffDeleted {
+		return nil, false
+	}
+	fullPath := filepath.Join(workspace, filepath.FromSlash(path))
+	info, statErr := os.Stat(fullPath)
+	if statErr == nil {
+		if !info.Mode().IsRegular() || info.Size() > maxDiffImageBytes {
+			return nil, false
+		}
+		if data, err := os.ReadFile(fullPath); err == nil { //nolint:gosec // G304: path comes from git status in the workspace
+			if len(data) > maxDiffImageBytes {
+				return nil, false
+			}
+			return data, true
+		}
+	}
+	return gitBlobBytes(workspace, "HEAD", path)
+}
+
 // buildDiffSections splits the git diff across files, produces individual file sections,
 // computes their sha256 digests, and generates the manifest digest.
 func (c *Client) buildDiffSections(baseBranch string) (GitDiffSummaryResult, DiffManifestParams, map[string]string, error) {
@@ -951,7 +1093,7 @@ func (c *Client) buildDiffSections(baseBranch string) (GitDiffSummaryResult, Dif
 	sections := make(map[string]string) // filePath -> diff section text
 
 	if summary.BaseCommit != "" {
-		diffCmd := exec.Command("git", "diff", "-U3", summary.BaseCommit) //nolint:gosec
+		diffCmd := exec.Command("git", "diff", "--no-renames", "-U3", summary.BaseCommit) //nolint:gosec
 		diffCmd.Dir = workspace
 		if out, err := diffCmd.Output(); err == nil && len(out) > 0 {
 			// Split diff output on "diff --git "
@@ -986,16 +1128,41 @@ func (c *Client) buildDiffSections(baseBranch string) (GitDiffSummaryResult, Dif
 					continue
 				}
 				fullPath := filepath.Join(workspace, filePath)
-				content, err := os.ReadFile(fullPath) //nolint:gosec
-				if err != nil {
-					continue
+				var content []byte
+				oversized := false
+				if !isImageFile(filePath) {
+					info, statErr := os.Stat(fullPath)
+					if statErr != nil || !info.Mode().IsRegular() {
+						continue
+					}
+					if info.Size() > maxDiffTextBytes {
+						oversized = true
+					} else {
+						var err error
+						content, err = os.ReadFile(fullPath) //nolint:gosec
+						if err != nil {
+							continue
+						}
+						if len(content) > maxDiffTextBytes {
+							oversized = true
+						}
+					}
 				}
 				var sb strings.Builder
 				fmt.Fprintf(&sb, "diff --git a/%s b/%s\n", filePath, filePath)
 				sb.WriteString("new file mode 100644\n")
 				sb.WriteString("--- /dev/null\n")
 				fmt.Fprintf(&sb, "+++ b/%s\n", filePath)
-				sb.WriteString(syntheticNewFilePatch(content))
+				if isImageFile(filePath) || oversized {
+					fmt.Fprintf(&sb, "Binary files /dev/null and b/%s differ\n", filePath)
+				} else {
+					patch := syntheticNewFilePatch(content)
+					if sb.Len()+len(patch) > maxDiffTextSectionBytes {
+						fmt.Fprintf(&sb, "Binary files /dev/null and b/%s differ\n", filePath)
+					} else {
+						sb.WriteString(patch)
+					}
+				}
 				if !strings.HasSuffix(sb.String(), "\n") {
 					sb.WriteString("\n")
 				}
@@ -1014,6 +1181,17 @@ func (c *Client) buildDiffSections(baseBranch string) (GitDiffSummaryResult, Dif
 		secSha := hex.EncodeToString(h[:])
 		shaToSection[secSha] = secText
 
+		oldImageSha := ""
+		newImageSha := ""
+		if file.IsImage {
+			if oldBytes, ok := readDiffBaseImage(workspace, summary.BaseCommit, file.Path, file.Status); ok {
+				oldImageSha = addImageSection(shaToSection, oldBytes)
+			}
+			if newBytes, ok := readDiffHeadImage(workspace, file.Path, file.Status); ok {
+				newImageSha = addImageSection(shaToSection, newBytes)
+			}
+		}
+
 		manifestFiles = append(manifestFiles, GitDiffManifestFile{
 			Path:                 file.Path,
 			Status:               file.Status,
@@ -1022,6 +1200,10 @@ func (c *Client) buildDiffSections(baseBranch string) (GitDiffSummaryResult, Dif
 			IsCollapsedByDefault: file.IsCollapsedByDefault,
 			Sha:                  secSha,
 			Size:                 len(secBytes),
+			IsImage:              file.IsImage,
+			MimeType:             file.MimeType,
+			OldImageSha:          oldImageSha,
+			NewImageSha:          newImageSha,
 		})
 	}
 
@@ -1039,6 +1221,10 @@ func (c *Client) buildDiffSections(baseBranch string) (GitDiffSummaryResult, Dif
 		mdBuilder.WriteString(string(f.Status))
 		mdBuilder.WriteString("\x00")
 		mdBuilder.WriteString(f.Sha)
+		mdBuilder.WriteString("\x00")
+		mdBuilder.WriteString(f.OldImageSha)
+		mdBuilder.WriteString("\x00")
+		mdBuilder.WriteString(f.NewImageSha)
 		mdBuilder.WriteString("\n")
 	}
 	mHash := sha256.Sum256([]byte(mdBuilder.String()))
@@ -1096,6 +1282,7 @@ func (c *Client) syncDiffSections(manifest DiffManifestParams, sections map[stri
 	}
 
 	// Send missing sections in chunks
+	encodings := diffSectionEncodings(manifest)
 	var partsToSend []DiffSectionPart
 	for _, sha := range mResult.Missing {
 		data, ok := sections[sha]
@@ -1109,6 +1296,7 @@ func (c *Client) syncDiffSections(manifest DiffManifestParams, sections map[stri
 				PartIndex: idx,
 				PartCount: len(chunks),
 				Data:      chunk,
+				Encoding:  encodings[sha],
 			})
 		}
 	}
@@ -1241,14 +1429,25 @@ func (c *Client) pushDiffManifestSync() {
 func syntheticNewFilePatch(content []byte) string {
 	rawContent := strings.TrimSuffix(string(content), "\r\n")
 	rawContent = strings.TrimSuffix(rawContent, "\n")
-	var lines []string
-	if len(rawContent) > 0 {
-		lines = strings.Split(rawContent, "\n")
-	}
 	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "@@ -0,0 +1,%d @@\n", len(lines))
-	for _, line := range lines {
+	lineCount := 0
+	if len(rawContent) > 0 {
+		lineCount = strings.Count(rawContent, "\n") + 1
+	}
+	_, _ = fmt.Fprintf(&b, "@@ -0,0 +1,%d @@\n", lineCount)
+	if lineCount == 0 {
+		return b.String()
+	}
+	start := 0
+	for {
+		idx := strings.IndexByte(rawContent[start:], '\n')
+		if idx < 0 {
+			b.WriteString("+" + strings.TrimSuffix(rawContent[start:], "\r") + "\n")
+			break
+		}
+		line := rawContent[start : start+idx]
 		b.WriteString("+" + strings.TrimSuffix(line, "\r") + "\n")
+		start += idx + 1
 	}
 	return b.String()
 }

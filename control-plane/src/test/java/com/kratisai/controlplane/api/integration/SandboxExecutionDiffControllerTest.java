@@ -3,6 +3,8 @@ package com.kratisai.controlplane.api.integration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -36,6 +38,7 @@ import com.kratisai.controlplane.testsupport.TestDataFactory;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,6 +55,9 @@ import org.springframework.web.socket.WebSocketSession;
 
 @SpringIntegrationTest
 class SandboxExecutionDiffControllerTest {
+
+    private static final byte[] LIVE_IMAGE_BYTES =
+            new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 7, 8, 9};
 
     private MockMvc mockMvc;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -154,6 +160,16 @@ class SandboxExecutionDiffControllerTest {
                                 lines.add("line 2 content");
                                 environmentRpcClient.completeResponse(response);
                             }
+                            case "env.read_file_bytes" -> {
+                                ObjectNode result = response.putObject("result");
+                                result.put(
+                                        "path",
+                                        envelope.path("params").path("path").asText("assets/logo.png"));
+                                result.put("sizeBytes", LIVE_IMAGE_BYTES.length);
+                                result.put("encoding", "base64");
+                                result.put("data", Base64.getEncoder().encodeToString(LIVE_IMAGE_BYTES));
+                                environmentRpcClient.completeResponse(response);
+                            }
                             case "env.acp_prompt" -> {
                                 ObjectNode result = response.putObject("result");
                                 result.put("status", "completed");
@@ -195,6 +211,142 @@ class SandboxExecutionDiffControllerTest {
                 + "\",\"size\":" + section.length() + "}]";
         executionDiffSnapshotRepository.save(new ExecutionDiffSnapshot(
                 execution.getId(), "1111111", "2222222", additions, deletions, manifestJson, "digest-" + sha, true));
+    }
+
+    private void seedImageSnapshot(byte[] oldBytes, byte[] newBytes, boolean storeNewBlob) {
+        String oldSha = "old-image-sha";
+        String newSha = "new-image-sha";
+        String secSha = "section-" + UUID.randomUUID();
+        blobStorageService.putObject(
+                "diffs/" + execution.getId() + "/" + secSha,
+                "Binary files differ".getBytes(StandardCharsets.UTF_8),
+                "text/plain");
+        if (oldBytes != null) {
+            blobStorageService.putObject(
+                    "diffs/" + execution.getId() + "/images/" + oldSha, oldBytes, "application/octet-stream");
+        }
+        if (newBytes != null && storeNewBlob) {
+            blobStorageService.putObject(
+                    "diffs/" + execution.getId() + "/images/" + newSha, newBytes, "application/octet-stream");
+        }
+        String manifestJson = "[{\"path\":\"assets/logo.png\",\"status\":\"MODIFIED\",\"additions\":0,"
+                + "\"deletions\":0,\"isCollapsedByDefault\":false,\"sha\":\""
+                + secSha
+                + "\",\"size\":20,\"isImage\":true,\"mimeType\":\"image/png\","
+                + "\"oldImageSha\":"
+                + (oldBytes == null ? "null" : "\"" + oldSha + "\"")
+                + ",\"newImageSha\":"
+                + (newBytes == null ? "null" : "\"" + newSha + "\"")
+                + "}]";
+        executionDiffSnapshotRepository.save(new ExecutionDiffSnapshot(
+                execution.getId(), "1111111", "2222222", 0, 0, manifestJson, "digest-image", true));
+    }
+
+    @Test
+    void getDiffImage_servesStoredBlobWithCacheAndInlineHeadersWhileSleeping() throws Exception {
+        byte[] oldBytes = new byte[] {1, 2, 3};
+        byte[] newBytes = new byte[] {4, 5, 6, 7};
+        seedImageSnapshot(oldBytes, newBytes, true);
+        environment.setStatus(EnvironmentStatus.SLEEPING);
+        executionEnvironmentRepository.save(environment);
+
+        mockMvc.perform(get(
+                                "/api/v1/chats/{chatId}/executions/{executionId}/diff/image",
+                                chat.getId(),
+                                execution.getId())
+                        .param("path", "assets/logo.png")
+                        .param("side", "new")
+                        .header("Authorization", "Bearer " + authToken))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("image/png"))
+                .andExpect(header().string("Cache-Control", "private, max-age=3600"))
+                .andExpect(header().string("Content-Disposition", "inline"))
+                .andExpect(content().bytes(newBytes));
+
+        mockMvc.perform(get(
+                                "/api/v1/chats/{chatId}/executions/{executionId}/diff/image",
+                                chat.getId(),
+                                execution.getId())
+                        .param("path", "assets/logo.png")
+                        .param("side", "old")
+                        .header("Authorization", "Bearer " + authToken))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(oldBytes));
+    }
+
+    @Test
+    void getDiffSummary_includesImageFlags() throws Exception {
+        seedImageSnapshot(new byte[] {1}, new byte[] {2}, true);
+
+        mockMvc.perform(get(
+                                "/api/v1/chats/{chatId}/executions/{executionId}/diff/summary",
+                                chat.getId(),
+                                execution.getId())
+                        .header("Authorization", "Bearer " + authToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.files[0].isImage").value(true))
+                .andExpect(jsonPath("$.files[0].mimeType").value("image/png"))
+                .andExpect(jsonPath("$.files[0].oldImageSha").value("old-image-sha"))
+                .andExpect(jsonPath("$.files[0].newImageSha").value("new-image-sha"));
+    }
+
+    @Test
+    void getDiffImage_fallsBackToLiveWorkspaceReadWhenConnectedAndBlobMissing() throws Exception {
+        seedImageSnapshot(new byte[] {1, 2}, new byte[] {9, 9}, false);
+
+        mockMvc.perform(get(
+                                "/api/v1/chats/{chatId}/executions/{executionId}/diff/image",
+                                chat.getId(),
+                                execution.getId())
+                        .param("path", "assets/logo.png")
+                        .param("side", "new")
+                        .header("Authorization", "Bearer " + authToken))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("image/png"))
+                .andExpect(header().string("Cache-Control", "private, no-cache"))
+                .andExpect(content().bytes(LIVE_IMAGE_BYTES));
+    }
+
+    @Test
+    void getDiffImage_marksShaLessLiveFallbackAsNoCache() throws Exception {
+        seedImageSnapshot(new byte[] {1, 2}, null, false);
+
+        mockMvc.perform(get(
+                                "/api/v1/chats/{chatId}/executions/{executionId}/diff/image",
+                                chat.getId(),
+                                execution.getId())
+                        .param("path", "assets/logo.png")
+                        .param("side", "new")
+                        .header("Authorization", "Bearer " + authToken))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("image/png"))
+                .andExpect(header().string("Cache-Control", "private, no-cache"))
+                .andExpect(content().bytes(LIVE_IMAGE_BYTES));
+    }
+
+    @Test
+    void getDiffImage_rejectsInvalidSideAndMissingBlobWhileSleeping() throws Exception {
+        seedImageSnapshot(new byte[] {1, 2}, new byte[] {9, 9}, false);
+        environment.setStatus(EnvironmentStatus.SLEEPING);
+        executionEnvironmentRepository.save(environment);
+
+        mockMvc.perform(get(
+                                "/api/v1/chats/{chatId}/executions/{executionId}/diff/image",
+                                chat.getId(),
+                                execution.getId())
+                        .param("path", "assets/logo.png")
+                        .param("side", "bogus")
+                        .header("Authorization", "Bearer " + authToken))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get(
+                                "/api/v1/chats/{chatId}/executions/{executionId}/diff/image",
+                                chat.getId(),
+                                execution.getId())
+                        .param("path", "assets/logo.png")
+                        .param("side", "new")
+                        .header("Authorization", "Bearer " + authToken))
+                .andExpect(status().isNotFound());
     }
 
     @Test

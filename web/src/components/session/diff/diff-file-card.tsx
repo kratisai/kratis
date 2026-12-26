@@ -7,6 +7,7 @@ import {
   FilePlus,
   Loader2,
 } from 'lucide-react'
+import { useState } from 'react'
 
 import type { DiffCommentDraft, DiffSummaryFileDto } from '@/types/diff-types'
 import type { EnvironmentStatus } from '@/types/websocket-types'
@@ -14,10 +15,12 @@ import type { EnvironmentStatus } from '@/types/websocket-types'
 import { Button } from '@/components/ui/button'
 import { useFileDiff } from '@/hooks/use-diff'
 import { useResumeEnvironment } from '@/hooks/use-environments'
+import { getImageMimeType, isImageFilePath } from '@/lib/diff-image'
 import { cn } from '@/lib/utils'
 import { useDiffReviewStore } from '@/store/diff-review-store'
 
 import { DiffHunkViewer } from './diff-hunk-viewer'
+import { DiffImageViewer } from './diff-image-viewer'
 
 const EMPTY_COMMENTS: DiffCommentDraft[] = []
 
@@ -45,12 +48,19 @@ export function DiffFileCard({
     (state) => state.draftComments[executionId] ?? EMPTY_COMMENTS,
   )
   const fileComments = draftComments.filter((c) => c.path === file.path)
+  const [svgViewMode, setSvgViewMode] = useState<'source' | 'visual'>('visual')
+
+  const isImage = Boolean(file.isImage || isImageFilePath(file.path))
+  const isSvg =
+    isImage &&
+    (file.mimeType === 'image/svg+xml' || getImageMimeType(file.path) === 'image/svg+xml')
+  const showSourceDiff = !isImage || (isSvg && svgViewMode === 'source')
 
   const {
     data: fileDiff,
     isError,
     isLoading,
-  } = useFileDiff(chatId, executionId, file.path, !isCollapsed)
+  } = useFileDiff(chatId, executionId, file.path, !isCollapsed && showSourceDiff)
 
   const handleToggle = () => {
     if (isCollapsed && environmentStatus === 'SLEEPING' && environmentId) {
@@ -126,6 +136,44 @@ export function DiffFileCard({
           )}
         </div>
 
+        {isSvg && (
+          <div
+            aria-label="SVG diff view"
+            className="bg-muted mr-1.5 flex shrink-0 items-center gap-0.5 rounded-md p-0.5 text-[10px]"
+            onClick={(event) => event.stopPropagation()}
+            role="group"
+          >
+            <button
+              aria-pressed={svgViewMode === 'visual'}
+              className={cn(
+                'rounded px-1.5 py-0.5 font-medium transition-colors',
+                svgViewMode === 'visual'
+                  ? 'bg-background text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+              data-testid="svg-view-visual"
+              onClick={() => setSvgViewMode('visual')}
+              type="button"
+            >
+              Visual Diff
+            </button>
+            <button
+              aria-pressed={svgViewMode === 'source'}
+              className={cn(
+                'rounded px-1.5 py-0.5 font-medium transition-colors',
+                svgViewMode === 'source'
+                  ? 'bg-background text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+              data-testid="svg-view-source"
+              onClick={() => setSvgViewMode('source')}
+              type="button"
+            >
+              Source Diff
+            </button>
+          </div>
+        )}
+
         {/* Change stats */}
         <div className="flex shrink-0 items-center gap-1.5 px-1 font-mono text-[9px] font-medium">
           {file.additions > 0 && (
@@ -140,28 +188,34 @@ export function DiffFileCard({
       {/* File Diff Body */}
       {!isCollapsed && (
         <div className="border-border/40 bg-card border-t">
-          {isLoading && (
-            <div className="text-muted-foreground flex items-center justify-center gap-2 py-6 text-xs">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>Loading file diff...</span>
-            </div>
-          )}
+          {isImage && !(isSvg && svgViewMode === 'source') ? (
+            <DiffImageViewer chatId={chatId} executionId={executionId} file={file} />
+          ) : (
+            <>
+              {isLoading && (
+                <div className="text-muted-foreground flex items-center justify-center gap-2 py-6 text-xs">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>Loading file diff...</span>
+                </div>
+              )}
 
-          {isError && (
-            <div className="text-destructive py-4 text-center text-xs">
-              Failed to load diff for this file.
-            </div>
-          )}
+              {isError && (
+                <div className="text-destructive py-4 text-center text-xs">
+                  Failed to load diff for this file.
+                </div>
+              )}
 
-          {fileDiff && (
-            <DiffHunkViewer
-              chatId={chatId}
-              comments={fileComments}
-              executionId={executionId}
-              patch={fileDiff.patch}
-              path={file.path}
-              totalLines={fileDiff.totalLines}
-            />
+              {fileDiff && (
+                <DiffHunkViewer
+                  chatId={chatId}
+                  comments={fileComments}
+                  executionId={executionId}
+                  patch={fileDiff.patch}
+                  path={file.path}
+                  totalLines={fileDiff.totalLines}
+                />
+              )}
+            </>
           )}
         </div>
       )}
