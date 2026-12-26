@@ -376,4 +376,122 @@ describe('WebSocket Token Refresh', () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(allInstances.length).toBe(instanceCount)
   })
+
+  it('keeps isConnected false until auth confirms and resubscribes when initial auth fails with -32001', async () => {
+    mockRefreshToken(false)
+    useAuthStore.getState().login(USER, 'expired-token', 'valid-refresh-token', 3600)
+    useAuthStore.getState().setCurrentTeamId('team-1')
+    useExecutionStore.setState({ subscriberCounts: { 'exec-1': 1 } })
+
+    const { connect } = useWebSocketStore.getState()
+    connect()
+    const ws = getLatestInstance()
+    if (!ws) throw new Error('WebSocket instance not created')
+
+    act(() => {
+      ws.onopen?.()
+    })
+    expect(useWebSocketStore.getState().isConnected).toBe(false)
+
+    act(() => {
+      ws.onmessage?.({
+        data: JSON.stringify({
+          error: { code: -32001, message: 'Invalid token' },
+          id: 1,
+          jsonrpc: '2.0',
+        }),
+      })
+    })
+
+    await waitFor(() => {
+      expect(sentMethods(ws).some((m) => m.params.token === 'new-access-token')).toBe(true)
+    })
+    ws.send.mockClear()
+
+    act(() => {
+      ws.onmessage?.(authResult())
+    })
+
+    await waitFor(() => {
+      expect(useWebSocketStore.getState().isConnected).toBe(true)
+      const methods = sentMethods(ws).map((m) => m.method)
+      expect(methods).toContain('subscribe')
+      expect(methods).toContain('execution.subscribe')
+    })
+  })
+
+  it('closes a stale socket immediately on visibilitychange after a missed heartbeat deadline', () => {
+    vi.useFakeTimers()
+    useAuthStore.getState().login(USER, 'token-1', 'refresh-1', 3600)
+    const ws = setupConnected()
+
+    // Trigger a ping so a pong deadline is active, then jump wall clock past the deadline
+    // without running the throttled pongTimeoutTimer.
+    act(() => {
+      vi.advanceTimersByTime(5 * 60_000)
+    })
+    vi.setSystemTime(Date.now() + 60_000)
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    })
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+
+    expect(ws.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries only the rejected subscription without wiping accumulated activities', async () => {
+    useAuthStore.getState().login(USER, 'token-1', 'refresh-1', 3600)
+    useAuthStore.getState().setCurrentTeamId('team-1')
+    useExecutionStore.setState({ subscriberCounts: { 'exec-1': 1 } })
+
+    const { connect } = useWebSocketStore.getState()
+    connect()
+    const ws = getLatestInstance()
+    if (!ws) throw new Error('WebSocket instance not created')
+
+    act(() => {
+      ws.onopen?.()
+      ws.onmessage?.(authResult())
+    })
+
+    await waitFor(() => {
+      expect(sentRequests(ws).some((r) => r.method === 'subscribe')).toBe(true)
+    })
+    const activity: Activity = {
+      collapsed: false,
+      executionId: 'exec-1',
+      id: 'activity-1',
+      startedAt: '2026-10-20T17:32:12.672Z',
+      state: 'completed',
+      thought: 'Already loaded',
+      type: 'thinking',
+    }
+    useActivityStore.setState({ activitiesByExecution: { 'exec-1': [activity] } })
+
+    const rejected = sentRequests(ws).find((r) => r.method === 'subscribe')!
+    ws.send.mockClear()
+
+    act(() => {
+      ws.onmessage?.({
+        data: JSON.stringify({
+          error: { code: -32000, message: 'Temporary error' },
+          id: rejected.id,
+          jsonrpc: '2.0',
+        }),
+      })
+    })
+
+    await waitFor(
+      () => {
+        expect(sentRequests(ws).map((r) => r.method)).toContain('subscribe')
+      },
+      { timeout: 3000 },
+    )
+    expect(useActivityStore.getState().activitiesByExecution['exec-1']).toEqual([activity])
+    expect(sentRequests(ws).map((r) => r.method)).not.toContain('execution.subscribe')
+  })
 })

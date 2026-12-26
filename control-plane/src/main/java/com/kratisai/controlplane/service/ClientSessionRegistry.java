@@ -2,6 +2,7 @@ package com.kratisai.controlplane.service;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -139,9 +140,14 @@ public class ClientSessionRegistry {
         pendingAuthSessions.clear();
     }
 
-    /** Clean up stale pending sessions that have exceeded the authentication timeout. */
-    public void cleanupStaleSessions() {
-        pendingAuthSessions.forEach(this::closeIfElapsed);
+    /** Clean up stale pending and closed authenticated sessions; returns removed session IDs. */
+    public List<String> cleanupStaleSessions() {
+        List<String> removedSessionIds = new ArrayList<>();
+        pendingAuthSessions.forEach((sessionId, pendingSession) -> {
+            if (closeIfElapsed(sessionId, pendingSession)) {
+                removedSessionIds.add(sessionId);
+            }
+        });
 
         // Defensive cleanup: remove any authenticated sessions that have been closed unexpectedly
         // (e.g., due to network drops where afterConnectionClosed was not triggered)
@@ -155,13 +161,15 @@ public class ClientSessionRegistry {
                         teamId);
                 sessionUserIds.remove(sessionId);
                 subscriptionRegistry.removeSession(sessionId);
+                removedSessionIds.add(sessionId);
                 return true;
             }
             return false;
         });
+        return removedSessionIds;
     }
 
-    private void closeIfElapsed(String sessionId, PendingSession pendingSession) {
+    private boolean closeIfElapsed(String sessionId, PendingSession pendingSession) {
         Instant now = Instant.now();
         long elapsedSeconds =
                 now.getEpochSecond() - pendingSession.connectedAt().getEpochSecond();
@@ -173,6 +181,8 @@ public class ClientSessionRegistry {
             } catch (IOException e) {
                 logger.warn("Failed to close stale client session {}: {}", sessionId, e.getMessage());
             }
+            return true;
         }
+        return false;
     }
 }

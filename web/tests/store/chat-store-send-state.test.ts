@@ -141,4 +141,105 @@ describe('chat-store send-in-flight state', () => {
     useChatStore.getState().clearChats()
     expect(useChatStore.getState().sendingChatIds.size).toBe(0)
   })
+
+  it('completing a background chat without chatId resolves its owner by messageId and leaves the active chat intact', async () => {
+    const ws = setupConnected()
+    const { subscribeChat } = useChatStore.getState()
+
+    subscribeChat('chat-a')
+    useChatStore.getState().sendMessage('chat-a', 'Hello A')
+    emitFrame(ws, {
+      attempt: 1,
+      chatId: 'chat-a',
+      content: 'Tail from A',
+      messageId: 'msg-a',
+      role: 'assistant',
+      timestamp: new Date().toISOString(),
+      type: 'message_chunk',
+    })
+    await vi.advanceTimersByTimeAsync(1)
+
+    subscribeChat('chat-b')
+    useChatStore.getState().sendMessage('chat-b', 'Hello B')
+    emitFrame(ws, {
+      attempt: 1,
+      chatId: 'chat-b',
+      content: 'Chunk from B',
+      messageId: 'msg-b',
+      role: 'assistant',
+      timestamp: new Date().toISOString(),
+      type: 'message_chunk',
+    })
+    await vi.advanceTimersByTimeAsync(1)
+
+    // Complete A without chatId while B is the visible tab
+    emitFrame(ws, {
+      messageCount: 0,
+      messageId: 'msg-a',
+      type: 'complete',
+    })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(useChatStore.getState().sendingChatIds.has('chat-a')).toBe(false)
+    expect(useChatStore.getState().sendingChatIds.has('chat-b')).toBe(true)
+    const msgA = useChatStore.getState().messages['chat-a'].find((m) => m.id === 'msg-a')
+    const msgB = useChatStore.getState().messages['chat-b'].find((m) => m.id === 'msg-b')
+    expect(msgA && 'content' in msgA ? msgA.content : undefined).toBe('Tail from A')
+    expect(msgB && 'content' in msgB ? msgB.content : undefined).toBe('Chunk from B')
+  })
+
+  it('replay complete marker for a background chat does not hijack currentChatId', async () => {
+    const ws = setupConnected()
+    const { subscribeChat } = useChatStore.getState()
+
+    subscribeChat('chat-a')
+    subscribeChat('chat-b')
+    expect(useChatStore.getState().currentChatId).toBe('chat-b')
+
+    emitFrame(ws, {
+      chatId: 'chat-a',
+      messageCount: 0,
+      type: 'complete',
+    })
+    await vi.advanceTimersByTimeAsync(50)
+
+    expect(useChatStore.getState().currentChatId).toBe('chat-b')
+  })
+
+  it('routes an RPC error to the failing background chat without clearing other streaming chats', async () => {
+    const ws = setupConnected()
+    const { subscribeChat } = useChatStore.getState()
+
+    subscribeChat('chat-a')
+    useChatStore.getState().sendMessage('chat-a', 'Hello A')
+    subscribeChat('chat-b')
+    useChatStore.getState().sendMessage('chat-b', 'Hello B')
+    emitFrame(ws, {
+      attempt: 1,
+      chatId: 'chat-b',
+      content: 'Streaming B',
+      messageId: 'msg-b',
+      role: 'assistant',
+      timestamp: new Date().toISOString(),
+      type: 'message_chunk',
+    })
+    await vi.advanceTimersByTimeAsync(1)
+
+    ws.onmessage?.({
+      data: JSON.stringify({
+        error: { code: -32000, data: { chatId: 'chat-a' }, message: 'Turn A failed' },
+        id: 99,
+        jsonrpc: '2.0',
+      }),
+    })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(useChatStore.getState().sendingChatIds.has('chat-a')).toBe(false)
+    expect(useChatStore.getState().sendingChatIds.has('chat-b')).toBe(true)
+    expect(
+      useChatStore.getState().messages['chat-a'].some((m) => m.role === 'assistant' && m.isError),
+    ).toBe(true)
+    const msgB = useChatStore.getState().messages['chat-b'].find((m) => m.id === 'msg-b')
+    expect(msgB && 'content' in msgB ? msgB.content : undefined).toBe('Streaming B')
+  })
 })

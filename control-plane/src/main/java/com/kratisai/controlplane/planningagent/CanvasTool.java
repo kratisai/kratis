@@ -18,7 +18,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
-import reactor.core.publisher.Sinks;
 
 @Component
 public class CanvasTool {
@@ -235,13 +234,11 @@ public class CanvasTool {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private void emitSyncEvent(ToolContext toolContext, CanvasEvent event) {
         try {
-            var sink = (Sinks.Many<ClientPayload.ChatStreamPayload>)
-                    toolContext.getContext().get("sink");
-            if (sink != null) {
-                sink.tryEmitNext(new ClientPayload.CanvasResult(event));
+            PlanningStream stream = PlanningStream.from(toolContext);
+            if (stream != null) {
+                stream.emitNext(new ClientPayload.CanvasResult(event));
             }
         } catch (Exception e) {
             log.warn("Failed to emit canvas sync event", e);

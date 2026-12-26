@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -228,6 +229,91 @@ class EnvironmentWebSocketHandlerTest {
         handler.afterConnectionClosed(session, CloseStatus.NORMAL);
 
         assertThat(sessionRegistry.getEnvironmentSessionCount()).isEqualTo(0);
+    }
+
+    @Test
+    void afterConnectionClosed_dropsQueuedRequestsInsteadOfProcessingAgainstClosedSession() throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            CountDownLatch release = new CountDownLatch(1);
+            CountDownLatch started = new CountDownLatch(1);
+            List<String> processed = new CopyOnWriteArrayList<>();
+            EnvironmentRpcHandler<
+                            EnvironmentRpcPayload.Heartbeat, EnvironmentResponsePayload.EnvironmentHeartbeatResult>
+                    mockRpcHandler = mock(EnvironmentHeartbeatRpcHandler.class);
+            when(mockRpcHandler.getMethodName()).thenReturn("env.test");
+            when(mockRpcHandler.getPayloadType()).thenReturn(EnvironmentRpcPayload.Heartbeat.class);
+            when(mockRpcHandler.handle(any(), any(), any())).thenAnswer(invocation -> {
+                started.countDown();
+                if (!release.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Release latch timed out");
+                }
+                processed.add(String.valueOf((Object) invocation.getArgument(1)));
+                return Flux.empty();
+            });
+            EnvironmentWebSocketHandler asyncHandler = new EnvironmentWebSocketHandler(
+                    List.of(mockRpcHandler),
+                    sessionRegistry,
+                    environmentRpcClient,
+                    dispatch,
+                    objectMapper,
+                    worker,
+                    cleanupScheduler);
+
+            WebSocketSession session = mockSession();
+            asyncHandler.afterConnectionEstablished(session);
+            sessionRegistry.registerEnvironmentSession(session, UUID.randomUUID());
+            JsonRpcInboundRequest request = new JsonRpcInboundRequest("2.0", "env.test", null, 1);
+            String payload = objectMapper.writeValueAsString(request);
+            asyncHandler.handleTextMessage(session, new TextMessage(payload));
+
+            // Wait until request 1 is being processed, then queue request 2 behind it.
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            JsonRpcInboundRequest queued = new JsonRpcInboundRequest("2.0", "env.test", null, 2);
+            asyncHandler.handleTextMessage(session, new TextMessage(objectMapper.writeValueAsString(queued)));
+
+            // While request 1 is still running, the session closes: the queued request 2
+            // must be dropped rather than processed against the removed session.
+            asyncHandler.afterConnectionClosed(session, CloseStatus.NORMAL);
+            release.countDown();
+
+            org.awaitility.Awaitility.await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(processed)
+                    .containsExactly("1"));
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    @Test
+    void afterConnectionClosed_disposesActiveDispatchStreams() throws Exception {
+        AtomicBoolean streamCancelled = new AtomicBoolean(false);
+        EnvironmentRpcHandler<EnvironmentRpcPayload.Heartbeat, EnvironmentResponsePayload.EnvironmentHeartbeatResult>
+                mockRpcHandler = mock(EnvironmentHeartbeatRpcHandler.class);
+        when(mockRpcHandler.getMethodName()).thenReturn("env.test");
+        when(mockRpcHandler.getPayloadType()).thenReturn(EnvironmentRpcPayload.Heartbeat.class);
+        when(mockRpcHandler.handle(any(), any(), any()))
+                .thenAnswer(invocation -> Flux.never().doOnCancel(() -> streamCancelled.set(true)));
+        EnvironmentWebSocketHandler handlerWithMock = new EnvironmentWebSocketHandler(
+                List.of(mockRpcHandler),
+                sessionRegistry,
+                environmentRpcClient,
+                dispatch,
+                objectMapper,
+                Runnable::run,
+                cleanupScheduler);
+
+        WebSocketSession session = mockSession();
+        handlerWithMock.afterConnectionEstablished(session);
+        JsonRpcInboundRequest request = new JsonRpcInboundRequest("2.0", "env.test", null, 1);
+        String payload = objectMapper.writeValueAsString(request);
+
+        handlerWithMock.handleTextMessage(session, new TextMessage(payload));
+
+        handlerWithMock.afterConnectionClosed(session, CloseStatus.NORMAL);
+
+        org.awaitility.Awaitility.await()
+                .atMost(5, TimeUnit.SECONDS)
+                .untilAsserted(() -> assertThat(streamCancelled.get()).isTrue());
     }
 
     @Test

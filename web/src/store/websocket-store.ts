@@ -109,6 +109,8 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
   let subscribedTeamId: null | string = null
   let heartbeatTimer: null | ReturnType<typeof setInterval> = null
   let pongTimeoutTimer: null | ReturnType<typeof setTimeout> = null
+  let pongDeadline: null | number = null
+  let lastPingSentAt = 0
   let lastInboundAt = 0
   let lastAuthToken: null | string = null
   let hasConnectedOnce = false
@@ -119,7 +121,11 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
   const pendingActivityResults: ExecutionActivityResult[] = []
   let activityFlushTimer: null | ReturnType<typeof setTimeout> = null
   let reauthenticatingInPlace = false
-  const pendingSubscriptionIds = new Set<number>()
+  const pendingSubscriptions = new Map<
+    number,
+    { method: string; params: Record<string, unknown> }
+  >()
+  const retrySubscriptionQueue: { method: string; params: Record<string, unknown> }[] = []
   let subscriptionRetries = 0
   let subscriptionRetryTimer: null | ReturnType<typeof setTimeout> = null
   let isRefreshing = false
@@ -263,15 +269,18 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
         ws?.close()
         return
       }
-      if (typeof response.id === 'number' && pendingSubscriptionIds.delete(response.id)) {
-        scheduleSubscriptionRetry()
+      if (typeof response.id === 'number') {
+        const failedSubscription = pendingSubscriptions.get(response.id)
+        if (failedSubscription) {
+          pendingSubscriptions.delete(response.id)
+          scheduleSubscriptionRetry(failedSubscription)
+        }
       }
       const errorData = response.error.data as Record<string, unknown> | undefined
       const errorChatId = errorData?.chatId as string | undefined
-      const currentChatId = useChatStore.getState().currentChatId
 
-      if (errorChatId && errorChatId === currentChatId) {
-        useChatStore.getState().handleErrorResponse(response.error)
+      if (errorChatId) {
+        useChatStore.getState().handleErrorResponse(response.error, errorChatId)
       } else {
         toast.error(response.error.message)
       }
@@ -280,10 +289,15 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
 
     if (response.result?.type) {
       const { type } = response.result
+      // Any RPC result bearing our request id is the ack for a pending subscription
+      // request, regardless of which result type the server chose to send first.
+      if (typeof response.id === 'number') {
+        confirmSubscription(response.id)
+      }
       switch (type) {
         case 'auth': {
           authenticated = true
-          set({ isConnected: true })
+          set({ error: null, isConnected: true, isConnecting: false })
           const wasInPlaceReauth = reauthenticatingInPlace
           reauthenticatingInPlace = false
           // The socket is only usable once the server confirms the session: flush messages
@@ -302,7 +316,6 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
           handleChatErrorResult(response.result)
           break
         case 'chat_subscription':
-          confirmSubscription(response.id)
           break
         case 'chat_usage_changed':
           handleChatUsageChangedResult(response.result)
@@ -326,7 +339,6 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
           handleExecutionStatusChangedResult(response.result)
           break
         case 'execution_subscription':
-          confirmSubscription(response.id)
           break
         case 'ingestion':
           handleIngestionResult(response.result)
@@ -346,7 +358,6 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
           handlePlanningStatusResult(response.result)
           break
         case 'subscription':
-          confirmSubscription(response.id)
           break
         case 'team_entity_changed':
           handleTeamEntityChangedResult(response.result)
@@ -412,20 +423,28 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
   function sendSubscription(teamId: string, method: 'subscribe' | 'unsubscribe') {
     if (!ws || ws.readyState !== WebSocket.OPEN || !authenticated) return
     const requestId = ++messageIdCounter
+    const params = { teamId }
     if (method === 'subscribe') {
-      pendingSubscriptionIds.add(requestId)
+      pendingSubscriptions.set(requestId, { method, params })
     }
     ws.send(
       JSON.stringify({
         id: requestId,
         jsonrpc: '2.0',
         method,
-        params: { teamId },
+        params,
       }),
     )
   }
 
-  function sendSubscriptions() {
+  function sendSubscriptionFrame(method: string, params: Record<string, unknown>) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    const requestId = ++messageIdCounter
+    pendingSubscriptions.set(requestId, { method, params })
+    ws.send(JSON.stringify({ id: requestId, jsonrpc: '2.0', method, params }))
+  }
+
+  function sendSubscriptions(clearActivities: boolean) {
     if (!ws || ws.readyState !== WebSocket.OPEN) return
 
     if (subscribedTeamId) {
@@ -435,30 +454,19 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
     const { subscribedChatIds } = useChatStore.getState()
     const currentTeamId = useAuthStore.getState().currentTeamId
     for (const chatId of subscribedChatIds) {
-      const requestId = ++messageIdCounter
-      pendingSubscriptionIds.add(requestId)
-      ws.send(
-        JSON.stringify({
-          id: requestId,
-          jsonrpc: '2.0',
-          method: 'chat.subscribe',
-          params: { chatId, teamId: currentTeamId || undefined },
-        }),
-      )
+      sendSubscriptionFrame('chat.subscribe', {
+        chatId,
+        teamId: currentTeamId || undefined,
+      })
     }
 
     for (const executionId of Object.keys(useExecutionStore.getState().subscriberCounts)) {
-      useActivityStore.getState().clearActivities(executionId)
-      const requestId = ++messageIdCounter
-      pendingSubscriptionIds.add(requestId)
-      ws.send(
-        JSON.stringify({
-          id: requestId,
-          jsonrpc: '2.0',
-          method: 'execution.subscribe',
-          params: { executionId },
-        }),
-      )
+      // Only wipe local activity state when establishing a fresh server session, where
+      // the server replays persisted activities. Retries must not wipe already-loaded logs.
+      if (clearActivities) {
+        useActivityStore.getState().clearActivities(executionId)
+      }
+      sendSubscriptionFrame('execution.subscribe', { executionId })
     }
   }
 
@@ -470,24 +478,39 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
    */
   function resubscribe() {
     subscriptionRetries = 0
-    sendSubscriptions()
+    retrySubscriptionQueue.length = 0
+    if (subscriptionRetryTimer !== null) {
+      clearTimeout(subscriptionRetryTimer)
+      subscriptionRetryTimer = null
+    }
+    sendSubscriptions(true)
   }
 
   function confirmSubscription(id: unknown) {
-    if (typeof id === 'number') {
-      pendingSubscriptionIds.delete(id)
+    if (typeof id === 'number' && pendingSubscriptions.delete(id)) {
+      subscriptionRetries = 0
     }
-    subscriptionRetries = 0
   }
 
-  function scheduleSubscriptionRetry() {
+  function scheduleSubscriptionRetry(subscription: {
+    method: string
+    params: Record<string, unknown>
+  }) {
+    retrySubscriptionQueue.push(subscription)
     if (subscriptionRetries >= MAX_SUBSCRIPTION_RETRIES || subscriptionRetryTimer !== null) {
       return
     }
     subscriptionRetries++
     subscriptionRetryTimer = setTimeout(() => {
       subscriptionRetryTimer = null
-      sendSubscriptions()
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        retrySubscriptionQueue.length = 0
+        return
+      }
+      const batch = retrySubscriptionQueue.splice(0, retrySubscriptionQueue.length)
+      for (const entry of batch) {
+        sendSubscriptionFrame(entry.method, entry.params)
+      }
     }, 1000 * subscriptionRetries)
   }
 
@@ -496,7 +519,10 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
       reauthenticatingInPlace = false
       return
     }
-    reauthenticatingInPlace = true
+    // Only skip resubscribe() when this socket has already authenticated once.
+    // If initial auth failed (e.g., expired token on reconnect) or hasn't finished yet,
+    // the server session holds no subscriptions and must resubscribe on confirmation.
+    reauthenticatingInPlace = authenticated
     const requestId = ++messageIdCounter
     ws.send(
       JSON.stringify({
@@ -509,43 +535,52 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
   }
 
   function clearPongTimeout() {
+    pongDeadline = null
     if (pongTimeoutTimer !== null) {
       clearTimeout(pongTimeoutTimer)
       pongTimeoutTimer = null
     }
   }
 
+  function sendPing() {
+    if (!ws || ws.readyState !== WebSocket.OPEN || pongTimeoutTimer !== null) return
+    const requestId = ++messageIdCounter
+    const sentAt = Date.now()
+    lastPingSentAt = sentAt
+    pongDeadline = sentAt + PONG_TIMEOUT_MS
+    try {
+      ws.send(
+        JSON.stringify({
+          id: requestId,
+          jsonrpc: '2.0',
+          method: 'ping',
+          params: {},
+        }),
+      )
+    } catch (error) {
+      console.warn('WebSocket heartbeat send failed; forcing reconnect', error)
+      clearPongTimeout()
+      ws.close()
+      return
+    }
+
+    // A half-open socket keeps ws.OPEN while the server has already dropped the
+    // session, so detect a missed pong and reconnect.
+    pongTimeoutTimer = setTimeout(() => {
+      pongTimeoutTimer = null
+      const deadlineMissed = pongDeadline !== null && lastInboundAt <= lastPingSentAt
+      pongDeadline = null
+      if (deadlineMissed) {
+        console.warn('WebSocket heartbeat timed out; forcing reconnect')
+        ws?.close()
+      }
+    }, PONG_TIMEOUT_MS)
+  }
+
   function startHeartbeat() {
     if (heartbeatTimer !== null) return
     heartbeatTimer = setInterval(() => {
-      if (!ws || ws.readyState !== WebSocket.OPEN) return
-      const requestId = ++messageIdCounter
-      const sentAt = Date.now()
-      try {
-        ws.send(
-          JSON.stringify({
-            id: requestId,
-            jsonrpc: '2.0',
-            method: 'ping',
-            params: {},
-          }),
-        )
-      } catch (error) {
-        console.warn('WebSocket heartbeat send failed; forcing reconnect', error)
-        ws.close()
-        return
-      }
-
-      // A half-open socket keeps ws.OPEN while the server has already dropped the
-      // session, so detect a missed pong and reconnect.
-      clearPongTimeout()
-      pongTimeoutTimer = setTimeout(() => {
-        pongTimeoutTimer = null
-        if (lastInboundAt <= sentAt) {
-          console.warn('WebSocket heartbeat timed out; forcing reconnect')
-          ws?.close()
-        }
-      }, PONG_TIMEOUT_MS)
+      sendPing()
     }, HEARTBEAT_INTERVAL_MS)
   }
 
@@ -557,7 +592,53 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
     clearPongTimeout()
   }
 
+  function handleResume() {
+    if (!useAuthStore.getState().isAuthenticated) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+      connect()
+      return
+    }
+    if (ws.readyState !== WebSocket.OPEN) return
+    if (pongDeadline !== null && Date.now() >= pongDeadline && lastInboundAt <= lastPingSentAt) {
+      console.warn('WebSocket heartbeat deadline missed while hidden; forcing reconnect')
+      clearPongTimeout()
+      ws.close()
+      return
+    }
+    if (pongDeadline === null && Date.now() - lastInboundAt >= HEARTBEAT_INTERVAL_MS) {
+      sendPing()
+    }
+  }
+
+  let resumeListenersBound = false
+
+  function bindResumeListeners() {
+    // Re-registered on each connect() and detached in cleanup(), so the only alive
+    // store instance ever holds these listeners (no orphaned closures after HMR
+    // or test module resets).
+    if (resumeListenersBound) return
+    resumeListenersBound = true
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleResume)
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pageshow', handleResume)
+      window.addEventListener('online', handleResume)
+    }
+  }
+
   function cleanup() {
+    if (resumeListenersBound) {
+      resumeListenersBound = false
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleResume)
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pageshow', handleResume)
+        window.removeEventListener('online', handleResume)
+      }
+    }
     if (ws) {
       ws.onopen = null
       ws.onmessage = null
@@ -577,7 +658,9 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
       clearTimeout(subscriptionRetryTimer)
       subscriptionRetryTimer = null
     }
-    pendingSubscriptionIds.clear()
+    pendingSubscriptions.clear()
+    retrySubscriptionQueue.length = 0
+    subscriptionRetries = 0
     if (flushTimer !== null) {
       if (typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(flushTimer)
@@ -615,6 +698,7 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
       clearTimeout(reconnectTimer)
       reconnectTimer = null
     }
+    bindResumeListeners()
 
     set({ isConnecting: true })
 
@@ -627,7 +711,9 @@ export const useWebSocketStore = create<WebSocketState>((set, _get) => {
 
       ws.onopen = () => {
         authenticated = false
-        set({ error: null, isConnected: true, isConnecting: false })
+        // Stay not-connected until the server confirms auth so the UI does not report
+        // a usable session before subscriptions can be established.
+        set({ error: null, isConnected: false, isConnecting: true })
         reconnectAttempts = 0
         lastInboundAt = Date.now()
         clearPongTimeout()

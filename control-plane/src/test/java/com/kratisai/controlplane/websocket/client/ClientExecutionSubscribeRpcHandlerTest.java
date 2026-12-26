@@ -78,6 +78,14 @@ class ClientExecutionSubscribeRpcHandlerTest {
 
         StepVerifier.create(handler.handle("ws-1", 1, new ClientRpcPayload.ExecutionSubscribe(executionId.toString())))
                 .assertNext(payload -> {
+                    // The ack result precedes the replay so the client can confirm the
+                    // subscription by request id before any activity frames arrive.
+                    assertThat(payload).isInstanceOf(ClientPayload.ExecutionSubscriptionResult.class);
+                    ClientPayload.ExecutionSubscriptionResult ack = (ClientPayload.ExecutionSubscriptionResult) payload;
+                    assertThat(ack.status()).isEqualTo("subscribed");
+                    assertThat(ack.executionId()).isEqualTo(executionId);
+                })
+                .assertNext(payload -> {
                     assertThat(payload).isInstanceOf(ClientPayload.ExecutionActivityResult.class);
                     ClientPayload.ExecutionActivityResult result = (ClientPayload.ExecutionActivityResult) payload;
                     assertThat(result.executionId()).isEqualTo(executionId);
@@ -106,6 +114,8 @@ class ClientExecutionSubscribeRpcHandlerTest {
         when(activityPersistenceService.detailOf(any())).thenReturn(null);
 
         StepVerifier.create(handler.handle("ws-1", 1, new ClientRpcPayload.ExecutionSubscribe(executionId.toString())))
+                .assertNext(
+                        payload -> assertThat(payload).isInstanceOf(ClientPayload.ExecutionSubscriptionResult.class))
                 .assertNext(payload -> {
                     ClientPayload.ExecutionActivityResult result = (ClientPayload.ExecutionActivityResult) payload;
                     assertThat(result.activityType()).isEqualTo(ActivityType.SLEEP);

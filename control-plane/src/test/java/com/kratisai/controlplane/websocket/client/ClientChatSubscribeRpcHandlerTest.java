@@ -138,14 +138,17 @@ class ClientChatSubscribeRpcHandlerTest {
     }
 
     @Test
-    void handle_noLiveFlux_sendsCompleteResult() {
+    void handle_noLiveFlux_sendsAckThenCompleteResult() {
         ClientRpcPayload.ChatSubscribe params =
                 new ClientRpcPayload.ChatSubscribe(chatId.toString(), teamId.toString());
 
         List<ClientPayload> sent = collectComplete(handler.handle("ws-1", 101, params));
 
-        assertThat(sent).singleElement().isInstanceOf(ClientPayload.CompleteResult.class);
-        ClientPayload.CompleteResult result = (ClientPayload.CompleteResult) sent.getFirst();
+        assertThat(sent).hasSize(2);
+        ClientPayload.ChatSubscriptionResult ack = (ClientPayload.ChatSubscriptionResult) sent.get(0);
+        assertThat(ack.status()).isEqualTo("subscribed");
+        assertThat(ack.chatId()).isEqualTo(chatId);
+        ClientPayload.CompleteResult result = (ClientPayload.CompleteResult) sent.get(1);
         assertThat(result.chatId()).isEqualTo(chatId);
         assertThat(result.messageCount()).isZero();
     }
@@ -162,13 +165,14 @@ class ClientChatSubscribeRpcHandlerTest {
 
         sink.tryEmitNext(new ClientPayload.MessageChunkResult(chatId, "msg-1", 1, "Token 1"));
         sink.tryEmitNext(new ClientPayload.MessageChunkResult(chatId, "msg-1", 1, "Token 2"));
-        sink.tryEmitNext(new ClientPayload.CompleteResult("msg-1"));
+        sink.tryEmitNext(new ClientPayload.CompleteResult(chatId, "msg-1"));
         sink.tryEmitComplete();
 
-        assertThat(sent.get(0)).isInstanceOf(ClientPayload.CompleteResult.class);
-        assertThat(((ClientPayload.MessageChunkResult) sent.get(1)).content()).isEqualTo("Token 1");
-        assertThat(((ClientPayload.MessageChunkResult) sent.get(2)).content()).isEqualTo("Token 2");
-        assertThat(sent.get(3)).isInstanceOf(ClientPayload.CompleteResult.class);
+        assertThat(sent.get(0)).isInstanceOf(ClientPayload.ChatSubscriptionResult.class);
+        assertThat(sent.get(1)).isInstanceOf(ClientPayload.CompleteResult.class);
+        assertThat(((ClientPayload.MessageChunkResult) sent.get(2)).content()).isEqualTo("Token 1");
+        assertThat(((ClientPayload.MessageChunkResult) sent.get(3)).content()).isEqualTo("Token 2");
+        assertThat(sent.get(4)).isInstanceOf(ClientPayload.CompleteResult.class);
     }
 
     @Test
@@ -186,13 +190,15 @@ class ClientChatSubscribeRpcHandlerTest {
         List<ClientPayload> sent2 = collect(handler.handle("ws-2", 202, params));
 
         sink.tryEmitNext(new ClientPayload.MessageChunkResult(chatId, "msg-1", 1, "Token 1"));
-        sink.tryEmitNext(new ClientPayload.CompleteResult("msg-1"));
+        sink.tryEmitNext(new ClientPayload.CompleteResult(chatId, "msg-1"));
         sink.tryEmitComplete();
 
-        assertThat(sent1.get(0)).isInstanceOf(ClientPayload.CompleteResult.class);
-        assertThat(((ClientPayload.MessageChunkResult) sent1.get(1)).content()).isEqualTo("Token 0");
-        assertThat(sent2.get(0)).isInstanceOf(ClientPayload.CompleteResult.class);
-        assertThat(((ClientPayload.MessageChunkResult) sent2.get(1)).content()).isEqualTo("Token 0");
+        assertThat(sent1.get(0)).isInstanceOf(ClientPayload.ChatSubscriptionResult.class);
+        assertThat(sent1.get(1)).isInstanceOf(ClientPayload.CompleteResult.class);
+        assertThat(((ClientPayload.MessageChunkResult) sent1.get(2)).content()).isEqualTo("Token 0");
+        assertThat(sent2.get(0)).isInstanceOf(ClientPayload.ChatSubscriptionResult.class);
+        assertThat(sent2.get(1)).isInstanceOf(ClientPayload.CompleteResult.class);
+        assertThat(((ClientPayload.MessageChunkResult) sent2.get(2)).content()).isEqualTo("Token 0");
     }
 
     @Test

@@ -139,7 +139,7 @@ class PlanningAgentServiceTest {
         flux.subscribe(list1::add);
 
         // Emit item 3
-        sink.tryEmitNext(new ClientPayload.CompleteResult("m1"));
+        sink.tryEmitNext(new ClientPayload.CompleteResult(chatId, "m1"));
         sink.tryEmitComplete();
 
         // Second late subscriber (subscribes after completion)
@@ -184,11 +184,11 @@ class PlanningAgentServiceTest {
 
         PlanningAgentLoop mockLoop = mock(PlanningAgentLoop.class);
         org.mockito.Mockito.doAnswer(invocation -> {
-                    Sinks.Many<ClientPayload.ChatStreamPayload> loopSink = invocation.getArgument(2);
-                    loopSink.tryEmitNext(new ClientPayload.MessageChunkResult(chatId, "msg-1", 1, "Chunk 1 "));
+                    PlanningStream stream = invocation.getArgument(2);
+                    stream.emitNext(new ClientPayload.MessageChunkResult(chatId, "msg-1", 1, "Chunk 1 "));
                     agentStarted.countDown();
                     assertThat(releaseAgent.await(3, TimeUnit.SECONDS)).isTrue();
-                    loopSink.tryEmitNext(new ClientPayload.MessageChunkResult(chatId, "msg-1", 1, "Chunk 2"));
+                    stream.emitNext(new ClientPayload.MessageChunkResult(chatId, "msg-1", 1, "Chunk 2"));
                     return null;
                 })
                 .when(mockLoop)
@@ -222,7 +222,9 @@ class PlanningAgentServiceTest {
         assertThat(reconnected)
                 .anyMatch(p -> p instanceof ClientPayload.MessageChunkResult chunk
                         && chunk.content().equals("Chunk 2"));
-        assertThat(reconnected.getLast()).isInstanceOf(ClientPayload.CompleteResult.class);
+        assertThat(reconnected.getLast())
+                .isInstanceOfSatisfying(ClientPayload.CompleteResult.class, complete -> assertThat(complete.chatId())
+                        .isEqualTo(chatId));
 
         verify(chatUsageSessionService, timeout(5000)).syncUsage(chatId, "vk-123");
         verify(chatService, never()).saveAssistantErrorMessage(any(), anyString(), anyInt());

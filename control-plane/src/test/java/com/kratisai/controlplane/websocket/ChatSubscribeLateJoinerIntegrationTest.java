@@ -96,7 +96,7 @@ class ChatSubscribeLateJoinerIntegrationTest {
         handler.handle(session2.getId(), 2, params).subscribe(payloads2::add);
 
         sink.tryEmitNext(new ClientPayload.MessageChunkResult(chatId, "msg-assistant", 1, "Chunk 3"));
-        sink.tryEmitNext(new ClientPayload.CompleteResult("msg-assistant"));
+        sink.tryEmitNext(new ClientPayload.CompleteResult(chatId, "msg-assistant"));
         sink.tryEmitComplete();
 
         assertThat(payloads1)

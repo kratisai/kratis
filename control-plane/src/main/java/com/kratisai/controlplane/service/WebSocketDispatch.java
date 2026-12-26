@@ -25,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import reactor.core.Disposable;
@@ -132,17 +133,27 @@ public class WebSocketDispatch {
     }
 
     private void broadcastToSession(WebSocketSession session, JsonRpcResponse<?> notification) {
-        clientBroadcastExecutors
-                .computeIfAbsent(session.getId(), id -> new SerialExecutor(broadcastExecutor))
-                .execute(() -> {
-                    try {
-                        writeAndSend(session, notification);
-                    } catch (Exception e) {
-                        logger.error(
-                                "Failed to broadcast notification to session {}: {}", session.getId(), e.toString());
-                        clientBroadcastExecutors.remove(session.getId());
-                    }
-                });
+        String sessionId = session.getId();
+        SerialExecutor executor =
+                clientBroadcastExecutors.computeIfAbsent(sessionId, id -> new SerialExecutor(broadcastExecutor));
+        executor.execute(() -> {
+            if (!session.isOpen()) {
+                return;
+            }
+            try {
+                writeAndSend(session, notification);
+            } catch (Exception e) {
+                logger.error(
+                        "Failed to broadcast notification to session {}; closing session: {}", sessionId, e.toString());
+                clientBroadcastExecutors.remove(sessionId, executor);
+                clientSessionRegistry.removeSession(sessionId);
+                try {
+                    session.close(CloseStatus.SESSION_NOT_RELIABLE);
+                } catch (IOException closeError) {
+                    logger.debug("Failed to close failed broadcast session {}: {}", sessionId, closeError.toString());
+                }
+            }
+        });
     }
 
     <P extends EnvironmentRpcPayload.OutboundRequestPayload<?>> void sendRequest(
@@ -205,10 +216,23 @@ public class WebSocketDispatch {
                         }
                         sendError(to, requestId, JsonRpcError.InternalError(error));
                     } catch (RuntimeException sendFailure) {
-                        logger.warn(
-                                "Failed to send stream error to session {}; dropping subscription",
-                                sessionId,
-                                sendFailure);
+                        // The client may have disconnected between receiving the error and sending the
+                        // frame; that is an expected disconnect race, not a server fault. A send
+                        // failure on an open session is a real transport/serialization problem.
+                        if (to.isOpen()) {
+                            logger.warn(
+                                    "Failed to send stream error to session {}; dropping subscription",
+                                    sessionId,
+                                    sendFailure);
+                        } else {
+                            logger.debug(
+                                    "Session {} closed before stream error could be sent: {} (upstream: {})",
+                                    sessionId,
+                                    sendFailure,
+                                    error instanceof RpcErrorException rpcError
+                                            ? rpcError.error().message()
+                                            : error.toString());
+                        }
                     }
                 },
                 () -> disposeAndUnregister(disposableRef.get(), sessionId, subscriptions));

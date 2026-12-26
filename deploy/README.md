@@ -170,6 +170,12 @@ Harness definitions (`FILENAME.json` plus each harness's bundled files) are bake
 `KRATIS_HARNESSES_DIRECTORY` or `KRATIS_SKILLS_DIRECTORY` at a mounted directory to use your own
 catalogue instead — the directory is the single source, so a mount replaces the built-in set.
 
+## Logs
+
+```bash
+docker logs kratis-kratis-1 -f
+```
+
 ## Database access
 
 No port needs to be published. Talk to the database over the compose network with `docker compose exec`:

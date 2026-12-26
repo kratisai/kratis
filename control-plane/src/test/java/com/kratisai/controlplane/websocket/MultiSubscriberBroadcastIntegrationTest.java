@@ -88,7 +88,7 @@ class MultiSubscriberBroadcastIntegrationTest {
         sink.tryEmitNext(new ClientPayload.TelemetryResult(
                 chatId, 1, new TelemetryEvent.ToolStart("call-1", "execute_command", "Running bash tool")));
         sink.tryEmitNext(new ClientPayload.MessageChunkResult(chatId, "msg-123", 1, "Task completed."));
-        sink.tryEmitNext(new ClientPayload.CompleteResult("msg-123"));
+        sink.tryEmitNext(new ClientPayload.CompleteResult(chatId, "msg-123"));
         sink.tryEmitComplete();
 
         assertThat(payloads1)
