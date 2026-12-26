@@ -32,6 +32,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import reactor.core.publisher.Flux;
@@ -103,14 +104,15 @@ class WebSocketDispatchTest {
     void streamClientResponses_sendFailureDropsSubscriptionWithoutPropagating() throws Exception {
         doThrow(new IOException("Broken pipe")).when(mockSession).sendMessage(any());
         Sinks.Many<ClientPayload> sink = Sinks.many().replay().all();
-        sink.tryEmitNext(new ClientPayload.CompleteResult("msg-1"));
+        UUID chatId = UUID.randomUUID();
+        sink.tryEmitNext(new ClientPayload.CompleteResult(chatId, "msg-1"));
 
         assertThatCode(() -> dispatch.streamClientResponses(mockSession, 1, sink.asFlux()))
                 .doesNotThrowAnyException();
 
         assertThat(dispatch.getSessionSubscriptionCount("session-1")).isZero();
 
-        sink.tryEmitNext(new ClientPayload.CompleteResult("msg-2"));
+        sink.tryEmitNext(new ClientPayload.CompleteResult(chatId, "msg-2"));
 
         verify(mockSession, times(1)).sendMessage(any(TextMessage.class));
     }
@@ -125,12 +127,13 @@ class WebSocketDispatchTest {
         when(healthySession.getId()).thenReturn("sess-ok");
 
         Sinks.Many<ClientPayload> sink = Sinks.many().replay().all();
-        sink.tryEmitNext(new ClientPayload.CompleteResult("msg-1"));
+        UUID chatId = UUID.randomUUID();
+        sink.tryEmitNext(new ClientPayload.CompleteResult(chatId, "msg-1"));
 
         dispatch.streamClientResponses(failingSession, 1, sink.asFlux());
         dispatch.streamClientResponses(healthySession, 2, sink.asFlux());
 
-        sink.tryEmitNext(new ClientPayload.CompleteResult("msg-2"));
+        sink.tryEmitNext(new ClientPayload.CompleteResult(chatId, "msg-2"));
 
         ArgumentCaptor<TextMessage> captor = ArgumentCaptor.forClass(TextMessage.class);
         verify(healthySession, times(2)).sendMessage(captor.capture());
@@ -197,8 +200,10 @@ class WebSocketDispatchTest {
                 teamId, new ClientPayload.TeamEntityChangedResult(teamId, TeamEntityType.CHATS));
 
         verify(mockSession).sendMessage(any(TextMessage.class));
-        // The failed session's serial executor is pruned so it is not retried forever.
+        // The failed session's serial executor is pruned and the session is torn down so the client reconnects.
         assertThat(dispatch.getBroadcastExecutorCount()).isZero();
+        verify(sessionRegistry).removeSession(failingSessionId);
+        verify(mockSession).close(CloseStatus.SESSION_NOT_RELIABLE);
     }
 
     @Test

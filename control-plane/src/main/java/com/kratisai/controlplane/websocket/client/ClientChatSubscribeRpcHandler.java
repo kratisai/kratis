@@ -109,7 +109,12 @@ public class ClientChatSubscribeRpcHandler implements ClientRpcHandler<ClientRpc
                 return live != null ? live.cast(ClientPayload.class) : Flux.empty();
             });
 
-            return Flux.concat(history, canvasFlux, complete, liveFlux);
+            return Flux.concat(
+                    Flux.just(new ClientPayload.ChatSubscriptionResult("subscribed", chatId)),
+                    history,
+                    canvasFlux,
+                    complete,
+                    liveFlux);
         } catch (IllegalArgumentException e) {
             throw new RpcErrorException(JsonRpcError.InvalidParams(e.getMessage()));
         } catch (ResponseStatusException e) {

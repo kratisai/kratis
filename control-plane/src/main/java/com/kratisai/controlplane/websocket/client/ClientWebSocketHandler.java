@@ -71,9 +71,16 @@ public class ClientWebSocketHandler extends TextWebSocketHandler {
         }
 
         this.cleanupTask = cleanupScheduler.scheduleAtFixedRate(
-                sessionRegistry::cleanupStaleSessions,
+                this::cleanupStaleSessions,
                 Instant.now().plusSeconds(CLEANUP_INTERVAL_SECONDS),
                 Duration.ofSeconds(CLEANUP_INTERVAL_SECONDS));
+    }
+
+    private void cleanupStaleSessions() {
+        for (String sessionId : sessionRegistry.cleanupStaleSessions()) {
+            dispatch.removeSession(sessionId);
+            chatSubscriptionRegistry.removeSession(sessionId);
+        }
     }
 
     @PreDestroy

@@ -142,8 +142,9 @@ class ClientSessionRegistryTest {
         when(session.isOpen()).thenReturn(false);
         registry.authenticateSession(session, "user-1");
 
-        registry.cleanupStaleSessions();
+        List<String> removed = registry.cleanupStaleSessions();
 
+        assertThat(removed).containsExactly("ws-1");
         assertThat(registry.getAuthenticatedSessionCount()).isEqualTo(0);
     }
 

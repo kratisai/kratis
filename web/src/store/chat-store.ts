@@ -60,7 +60,7 @@ interface ChatState {
   handleCompleteResult: (completeResult: CompleteResult) => void
 
   handleDisconnect: () => void
-  handleErrorResponse: (error: JsonRpcError) => void
+  handleErrorResponse: (error: JsonRpcError, chatId?: string) => void
   handleMessageChunkResult: (messageChunkResult: MessageChunkResult) => void
   handleMessageResult: (messageResult: MessageResult) => void
   handleMessageRetractResult: (messageRetractResult: MessageRetractResult) => void
@@ -91,6 +91,21 @@ const streamingSegments = new Map<string, Map<number, string>>()
 const pendingFlushTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const pendingMessageIds = new Set<string>()
 const finalizedMessageIds = new Set<string>()
+const messageChatIds = new Map<string, string>()
+
+function findChatIdForMessage(
+  messages: Record<string, ChatMessage[]>,
+  messageId: string,
+): string | undefined {
+  const mapped = messageChatIds.get(messageId)
+  if (mapped) return mapped
+  for (const [chatId, chatMessages] of Object.entries(messages)) {
+    if (chatMessages.some((m) => m.id === messageId)) {
+      return chatId
+    }
+  }
+  return undefined
+}
 
 // Returns a new Set with chatId removed (same reference when it is absent).
 function withoutChatId(chatIds: Set<string>, chatId: string): Set<string> {
@@ -237,6 +252,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     streamingSegments.clear()
     pendingMessageIds.clear()
     finalizedMessageIds.clear()
+    messageChatIds.clear()
     thoughtCounter = 0
 
     for (const timer of pendingFlushTimers.values()) {
@@ -349,6 +365,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     streamingSegments.delete(messageId)
     pendingMessageIds.delete(messageId)
+    messageChatIds.delete(messageId)
     finalizedMessageIds.add(messageId)
 
     get().addMessage(activeChatId, {
@@ -367,11 +384,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const { chatId, messageId } = completeResult
 
     if (messageId) {
-      // Chat stream complete - flush pending content and close out the working block
-      const activeChatId = chatId || get().currentChatId
-      if (activeChatId) {
-        get().finishWorking(activeChatId)
-        set((state) => ({ sendingChatIds: withoutChatId(state.sendingChatIds, activeChatId) }))
+      const targetChatId = chatId || findChatIdForMessage(get().messages, messageId)
+      if (targetChatId) {
+        get().finishWorking(targetChatId)
+        set((state) => ({ sendingChatIds: withoutChatId(state.sendingChatIds, targetChatId) }))
       }
 
       const pendingTimer = pendingFlushTimers.get(messageId)
@@ -383,13 +399,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (streamingSegments.has(messageId)) {
         const completeContent = streamingContentFor(messageId)
 
-        if (activeChatId) {
+        if (targetChatId) {
           set((state) => {
-            const chatMessages = state.messages[activeChatId] ?? []
+            const chatMessages = state.messages[targetChatId] ?? []
             return {
               messages: {
                 ...state.messages,
-                [activeChatId]: updateMessageContent(chatMessages, messageId, completeContent),
+                [targetChatId]: updateMessageContent(chatMessages, messageId, completeContent),
               },
             }
           })
@@ -397,6 +413,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         streamingSegments.delete(messageId)
       }
       pendingMessageIds.delete(messageId)
+      messageChatIds.delete(messageId)
     }
 
     if (chatId && !messageId) {
@@ -438,7 +455,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
 
         return {
-          currentChatId: chatId,
           messages: {
             ...state.messages,
             [chatId]: updatedMessages,
@@ -448,7 +464,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
       })
     } else if (chatId) {
       set((state) => ({
-        currentChatId: chatId,
         messages: {
           ...state.messages,
           [chatId]: state.messages[chatId] ?? [],
@@ -485,35 +500,48 @@ export const useChatStore = create<ChatState>((set, get) => ({
     streamingSegments.clear()
     pendingMessageIds.clear()
     finalizedMessageIds.clear()
+    messageChatIds.clear()
 
     // Clear canvas
     useCanvasStore.getState().clearCanvases()
   },
 
-  handleErrorResponse: (error: JsonRpcError) => {
-    const currentChatId = get().currentChatId
-    if (!currentChatId) return
+  handleErrorResponse: (error: JsonRpcError, chatId?: string) => {
+    const targetChatId = chatId || get().currentChatId
+    if (!targetChatId) return
 
-    // Flush any pending streaming content first
-    for (const [messageId, timer] of pendingFlushTimers.entries()) {
-      clearTimeout(timer)
-      pendingFlushTimers.delete(messageId)
-      const accumulatedContent = streamingContentFor(messageId)
-      if (accumulatedContent) {
-        set((state) => {
-          const chatMessages = state.messages[currentChatId] ?? []
-          return {
-            messages: {
-              ...state.messages,
-              [currentChatId]: updateMessageContent(chatMessages, messageId, accumulatedContent),
-            },
-          }
-        })
+    for (const [messageId, ownerChatId] of messageChatIds.entries()) {
+      if (ownerChatId !== targetChatId) continue
+      // Only tear down in-flight turns: finalized messages keep no mapping, so this
+      // must not unfinalize completed messages of other turns in the same chat.
+      if (
+        !pendingFlushTimers.has(messageId) &&
+        !streamingSegments.has(messageId) &&
+        !pendingMessageIds.has(messageId)
+      ) {
+        continue
       }
+      const timer = pendingFlushTimers.get(messageId)
+      if (timer) {
+        clearTimeout(timer)
+        pendingFlushTimers.delete(messageId)
+        const accumulatedContent = streamingContentFor(messageId)
+        if (accumulatedContent) {
+          set((state) => {
+            const chatMessages = state.messages[targetChatId] ?? []
+            return {
+              messages: {
+                ...state.messages,
+                [targetChatId]: updateMessageContent(chatMessages, messageId, accumulatedContent),
+              },
+            }
+          })
+        }
+      }
+      streamingSegments.delete(messageId)
+      pendingMessageIds.delete(messageId)
+      messageChatIds.delete(messageId)
     }
-    streamingSegments.clear()
-    pendingMessageIds.clear()
-    finalizedMessageIds.clear()
 
     // Add error message to chat
     const errorMessage: ChatMessage = {
@@ -523,11 +551,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       role: 'assistant' as const,
       timestamp: new Date(),
     }
-    get().addMessage(currentChatId, errorMessage)
+    get().addMessage(targetChatId, errorMessage)
 
-    // Clear active operations and close out the working block, if any
-    set({ sendingChatIds: new Set<string>() })
-    get().finishWorking(currentChatId)
+    // Clear active operation only for this chat and close out its working block
+    set((state) => ({ sendingChatIds: withoutChatId(state.sendingChatIds, targetChatId) }))
+    get().finishWorking(targetChatId)
   },
 
   handleMessageChunkResult: (messageChunkResult: MessageChunkResult) => {
@@ -537,6 +565,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (finalizedMessageIds.has(messageId)) return
 
     appendStreamingSegment(messageId, attempt, content)
+    messageChatIds.set(messageId, activeChatId)
     const newContent = streamingContentFor(messageId)
 
     if (!pendingMessageIds.has(messageId)) {
@@ -597,6 +626,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     streamingSegments.delete(messageId)
     pendingMessageIds.delete(messageId)
+    // Remove the owner mapping: the message is final and must never be torn down again
+    // (and a duplicate chunk with this id is already rejected via finalizedMessageIds).
+    messageChatIds.delete(messageId)
     finalizedMessageIds.add(messageId)
 
     const msg: ChatMessage = {

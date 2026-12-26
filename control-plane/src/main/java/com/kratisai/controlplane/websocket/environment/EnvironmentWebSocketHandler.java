@@ -108,12 +108,19 @@ public class EnvironmentWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionClosed(@NonNull WebSocketSession session, @NonNull CloseStatus status) {
-        sessionExecutors.remove(session.getId());
+        String sessionId = session.getId();
+        // Cancel queued work before registry cleanup so an in-flight executor task never
+        // starts (or keeps) processing requests against the removed session.
+        SerialExecutor executor = sessionExecutors.remove(sessionId);
+        if (executor != null) {
+            executor.cancel();
+        }
         // Pending HITL activities stay PENDING across a socket drop. The sidecar's reconnect
         // registration reconciles them once it reports which requests are still live.
-        environmentRpcClient.failAll(session.getId(), "Environment WebSocket session closed: " + session.getId());
-        sessionRegistry.removeSession(session.getId());
-        logger.info("Environment WebSocket connection closed: {} with status {}", session.getId(), status);
+        environmentRpcClient.failAll(sessionId, "Environment WebSocket session closed: " + sessionId);
+        sessionRegistry.removeSession(sessionId);
+        dispatch.removeSession(sessionId);
+        logger.info("Environment WebSocket connection closed: {} with status {}", sessionId, status);
     }
 
     @Override
@@ -147,6 +154,11 @@ public class EnvironmentWebSocketHandler extends TextWebSocketHandler {
     }
 
     private void processRequest(WebSocketSession session, JsonNode envelope) {
+        if (!session.isOpen()) {
+            // The session closed while this request was queued; drop it instead of
+            // streaming a response into the closed socket.
+            return;
+        }
         try {
             JsonRpcInboundRequest request =
                     objectMapper.treeToValue(envelope, new TypeReference<JsonRpcInboundRequest>() {});
@@ -199,6 +211,7 @@ public class EnvironmentWebSocketHandler extends TextWebSocketHandler {
         private final Queue<Runnable> tasks = new ArrayDeque<>();
         private final Executor delegate;
         private boolean running;
+        private boolean cancelled;
 
         private SerialExecutor(Executor delegate) {
             this.delegate = delegate;
@@ -206,6 +219,9 @@ public class EnvironmentWebSocketHandler extends TextWebSocketHandler {
 
         @Override
         public synchronized void execute(@NonNull Runnable command) {
+            if (cancelled) {
+                return;
+            }
             tasks.add(() -> {
                 try {
                     command.run();
@@ -217,6 +233,12 @@ public class EnvironmentWebSocketHandler extends TextWebSocketHandler {
                 running = true;
                 scheduleNext();
             }
+        }
+
+        /** Drop all queued tasks; a task already handed to the delegate still runs. */
+        private synchronized void cancel() {
+            cancelled = true;
+            tasks.clear();
         }
 
         private synchronized void scheduleNext() {

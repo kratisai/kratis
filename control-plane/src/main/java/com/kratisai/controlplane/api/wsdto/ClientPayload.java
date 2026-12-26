@@ -132,8 +132,12 @@ public sealed interface ClientPayload {
             Objects.requireNonNull(type, "type is required");
         }
 
-        public CompleteResult(String messageId) {
-            this(ClientPayloadType.COMPLETE, messageId, null, 0);
+        public CompleteResult(UUID chatId, String messageId) {
+            this(
+                    ClientPayloadType.COMPLETE,
+                    Objects.requireNonNull(messageId, "messageId is required"),
+                    Objects.requireNonNull(chatId, "chatId is required"),
+                    0);
         }
 
         public CompleteResult(UUID chatId, int messageCount) {

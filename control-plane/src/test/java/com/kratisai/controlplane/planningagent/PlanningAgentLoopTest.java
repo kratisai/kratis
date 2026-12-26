@@ -54,7 +54,7 @@ class PlanningAgentLoopTest {
     private ChatClient chatClient;
     private PlanningContext context;
     private List<ClientPayload.ChatStreamPayload> emissions;
-    private Sinks.Many<ClientPayload.ChatStreamPayload> sink;
+    private PlanningStream stream;
     private UUID chatId;
     private AgentActivityListener activityListener;
     private List<UUID> activityChats;
@@ -67,9 +67,9 @@ class PlanningAgentLoopTest {
         chatId = UUID.randomUUID();
         when(chatMemory.get(chatId.toString())).thenReturn(List.of());
         context = PlanningContext.user(UUID.randomUUID(), chatId, 25);
-        sink = Sinks.many().replay().all();
+        stream = new PlanningStream(Sinks.many().replay().all());
         emissions = new ArrayList<>();
-        sink.asFlux().subscribe(emissions::add);
+        stream.flux().subscribe(emissions::add);
         activityChats = new ArrayList<>();
         activityListener = activityChats::add;
     }
@@ -91,7 +91,7 @@ class PlanningAgentLoopTest {
                 PromptMatcher.builder().response("answer").maxMatches(1).build());
         PlanningAgentLoop loop = loop(new ToolCallback[] {tool}, PlanningTestStubs.emptyScratchpad(), activityListener);
 
-        loop.run(chatClient, context, sink);
+        loop.run(chatClient, context, stream);
 
         assertThat(activityChats).isNotEmpty().containsOnly(chatId);
         assertThat(activityChats).hasSize((int) emissions.stream()
@@ -105,7 +105,7 @@ class PlanningAgentLoopTest {
     void absentActivityListenerDoesNotInterruptLoop() {
         fakeChatModel.addMatcher(
                 PromptMatcher.builder().response("answer").maxMatches(1).build());
-        loop(noTools(), PlanningTestStubs.emptyScratchpad(), null).run(chatClient, context, sink);
+        loop(noTools(), PlanningTestStubs.emptyScratchpad(), null).run(chatClient, context, stream);
         assertThat(emissions).anyMatch(ClientPayload.MessageChunkResult.class::isInstance);
     }
 
@@ -117,7 +117,7 @@ class PlanningAgentLoopTest {
             throw new IllegalStateException("scheduler unavailable");
         };
 
-        loop(noTools(), PlanningTestStubs.emptyScratchpad(), failingListener).run(chatClient, context, sink);
+        loop(noTools(), PlanningTestStubs.emptyScratchpad(), failingListener).run(chatClient, context, stream);
 
         assertThat(emissions)
                 .anyMatch(payload ->
@@ -138,7 +138,7 @@ class PlanningAgentLoopTest {
                 .maxMatches(1)
                 .build());
 
-        loop(noTools()).run(chatClient, context, sink);
+        loop(noTools()).run(chatClient, context, stream);
 
         assertThat(firstPrompt.get()).contains("previous answer");
         assertThat(emissions)
@@ -151,7 +151,7 @@ class PlanningAgentLoopTest {
     void nullAssistantResponse_skipsMemoryAndEmitsNothing() {
         fakeChatModel.addMatcher(
                 PromptMatcher.builder().responses(p -> List.of()).maxMatches(1).build());
-        loop(noTools()).run(chatClient, context, sink);
+        loop(noTools()).run(chatClient, context, stream);
         verify(chatMemory, never()).add(any(), (Message) any());
         verify(chatMemory, never()).add(any(), anyList());
         assertThat(emissions).isEmpty();
@@ -170,7 +170,7 @@ class PlanningAgentLoopTest {
         fakeChatModel.addMatcher(
                 PromptMatcher.builder().response("final answer").maxMatches(1).build());
 
-        loop(new ToolCallback[] {tool}).run(chatClient, context, sink);
+        loop(new ToolCallback[] {tool}).run(chatClient, context, stream);
 
         List<TelemetryEvent> events = telemetryEvents();
         assertThat(events).hasSize(2);
@@ -197,7 +197,7 @@ class PlanningAgentLoopTest {
         fakeChatModel.addMatcher(
                 PromptMatcher.builder().response("recovered").maxMatches(1).build());
 
-        loop(new ToolCallback[] {tool}).run(chatClient, context, sink);
+        loop(new ToolCallback[] {tool}).run(chatClient, context, stream);
 
         List<TelemetryEvent> events = telemetryEvents();
         assertThat(events).hasSize(2);
@@ -220,7 +220,7 @@ class PlanningAgentLoopTest {
                 .maxMatches(1)
                 .build());
 
-        loop(noTools()).run(chatClient, context, sink);
+        loop(noTools()).run(chatClient, context, stream);
 
         List<TelemetryEvent> thoughts = telemetryEvents().stream()
                 .filter(TelemetryEvent.Thought.class::isInstance)
@@ -245,7 +245,7 @@ class PlanningAgentLoopTest {
                 .run(
                         chatClient,
                         PlanningContext.continuation(context.teamId(), chatId, "build on existing findings", 25),
-                        sink);
+                        stream);
 
         assertThat(prompt.get()).contains("build on existing findings");
         assertThat(emissions)
@@ -265,7 +265,7 @@ class PlanningAgentLoopTest {
                 .build());
         PlanningContext budgetOne = PlanningContext.user(context.teamId(), chatId, 1);
 
-        assertThatThrownBy(() -> loop(new ToolCallback[] {tool}).run(chatClient, budgetOne, sink))
+        assertThatThrownBy(() -> loop(new ToolCallback[] {tool}).run(chatClient, budgetOne, stream))
                 .isInstanceOf(ReActLoopExhaustedException.class)
                 .satisfies(ex -> assertThat(((ReActLoopExhaustedException) ex).maxIterations())
                         .isEqualTo(1));
@@ -284,7 +284,7 @@ class PlanningAgentLoopTest {
                 new MermaidDiagramRepairer(new MermaidNormalizer()),
                 activityListener);
 
-        loop.run(ChatClient.builder(new FlakyStreamingChatModel()).build(), context, sink);
+        loop.run(ChatClient.builder(new FlakyStreamingChatModel()).build(), context, stream);
 
         assertThat(emissions)
                 .filteredOn(ClientPayload.MessageRetractResult.class::isInstance)
@@ -313,7 +313,7 @@ class PlanningAgentLoopTest {
                 ```""";
         ChatClient client =
                 ChatClient.builder(new MermaidRepairChatModel(streamed, null)).build();
-        loop(noTools()).run(client, context, sink);
+        loop(noTools()).run(client, context, stream);
         String expected = """
                 Here is the flow:
                 ```mermaid
@@ -349,7 +349,7 @@ class PlanningAgentLoopTest {
                 ```""";
         ChatClient client = ChatClient.builder(new MermaidRepairChatModel(streamed, repaired))
                 .build();
-        loop(noTools()).run(client, context, sink);
+        loop(noTools()).run(client, context, stream);
         String expected = """
                 Architecture:
                 ```mermaid
@@ -379,7 +379,7 @@ class PlanningAgentLoopTest {
                 })
                 .maxMatches(1)
                 .build());
-        loop(noTools(), scratchpad).run(chatClient, context, sink);
+        loop(noTools(), scratchpad).run(chatClient, context, stream);
         assertThat(countOccurrences(firstPrompt.get(), "<scratchpad>")).isEqualTo(1);
         assertThat(firstPrompt.get()).contains("- write the API page");
     }
@@ -395,7 +395,7 @@ class PlanningAgentLoopTest {
                 .maxMatches(1)
                 .build());
 
-        loop(noTools()).run(chatClient, context, sink);
+        loop(noTools()).run(chatClient, context, stream);
 
         assertThat(firstPrompt.get())
                 .contains("UI Screenshot and Visual Verification Rules for SPEC Canvases")
@@ -429,7 +429,7 @@ class PlanningAgentLoopTest {
                 })
                 .maxMatches(1)
                 .build());
-        loop(new ToolCallback[] {saveTool}, scratchpad).run(chatClient, context, sink);
+        loop(new ToolCallback[] {saveTool}, scratchpad).run(chatClient, context, stream);
         assertThat(prompts).hasSize(2);
         assertThat(prompts.getFirst()).doesNotContain("<scratchpad>");
         assertThat(prompts.getLast()).contains("<scratchpad>").contains("- step one done");
@@ -541,7 +541,7 @@ class PlanningAgentLoopTest {
     private static ToolCallback tool() {
         return new ToolCallback() {
             @Override
-            public ToolDefinition getToolDefinition() {
+            public @NonNull ToolDefinition getToolDefinition() {
                 return ToolDefinition.builder()
                         .name("list_repositories")
                         .description("list repositories")
@@ -550,7 +550,7 @@ class PlanningAgentLoopTest {
             }
 
             @Override
-            public String call(String input) {
+            public @NonNull String call(@NonNull String input) {
                 return "[]";
             }
         };
@@ -559,7 +559,7 @@ class PlanningAgentLoopTest {
     private static ToolCallback failingTool() {
         return new ToolCallback() {
             @Override
-            public ToolDefinition getToolDefinition() {
+            public @NonNull ToolDefinition getToolDefinition() {
                 return ToolDefinition.builder()
                         .name("list_repositories")
                         .description("list repositories")
@@ -568,7 +568,7 @@ class PlanningAgentLoopTest {
             }
 
             @Override
-            public String call(String input) {
+            public @NonNull String call(@NonNull String input) {
                 throw new IllegalStateException("boom");
             }
         };

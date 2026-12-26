@@ -100,14 +100,16 @@ public class ClientExecutionSubscribeRpcHandler
                 executionId,
                 sessionId);
 
-        return Flux.fromIterable(activities)
-                .map(activity -> new ClientPayload.ExecutionActivityResult(
-                        executionId,
-                        activity.getActivityType(),
-                        activity.getDescription(),
-                        activity.getActionId(),
-                        activity.getStatus(),
-                        activityPersistenceService.detailOf(activity),
-                        activity.getCreatedAt().toString()));
+        return Flux.concat(
+                Flux.just(new ClientPayload.ExecutionSubscriptionResult("subscribed", executionId)),
+                Flux.fromIterable(activities)
+                        .map(activity -> new ClientPayload.ExecutionActivityResult(
+                                executionId,
+                                activity.getActivityType(),
+                                activity.getDescription(),
+                                activity.getActionId(),
+                                activity.getStatus(),
+                                activityPersistenceService.detailOf(activity),
+                                activity.getCreatedAt().toString())));
     }
 }

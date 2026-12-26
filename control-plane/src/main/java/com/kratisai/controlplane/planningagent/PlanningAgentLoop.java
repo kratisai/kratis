@@ -30,14 +30,12 @@ import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
-import reactor.core.publisher.Sinks;
 
 /** Orchestrates the planning-agent ReAct loop, delegating to {@link ReActLoop}. */
 public class PlanningAgentLoop {
 
     private static final Logger log = LoggerFactory.getLogger(PlanningAgentLoop.class);
 
-    private final Object sinkLock = new Object();
     private final ChatMemory chatMemory;
     private final ScratchpadService scratchpadService;
     private final ToolCallback[] toolCallbacks;
@@ -69,8 +67,8 @@ public class PlanningAgentLoop {
         this.agentActivityListener = agentActivityListener;
     }
 
-    /** Run the ReAct loop for a chat. Emits chat stream payload chunks to a sink. */
-    public void run(ChatClient chatClient, PlanningContext context, Sinks.Many<ClientPayload.ChatStreamPayload> sink) {
+    /** Run the ReAct loop for a chat. Emits chat stream payload chunks to the turn's stream. */
+    public void run(ChatClient chatClient, PlanningContext context, PlanningStream stream) {
         List<Message> history = new ArrayList<>();
         history.add(new SystemMessage(systemPrompt()));
 
@@ -84,7 +82,7 @@ public class PlanningAgentLoop {
         }
 
         Map<String, Object> contextMap = new HashMap<>(context.toToolContext().getContext());
-        contextMap.put("sink", sink);
+        contextMap.put(PlanningStream.TOOL_CONTEXT_KEY, stream);
         ToolContext toolContext = new ToolContext(contextMap);
 
         String output = ReActLoop.text(chatClient, toolCallbacks)
@@ -92,15 +90,15 @@ public class PlanningAgentLoop {
                 .executor(toolExecutor)
                 .turnFeedbackSupplier(() -> scratchpadFeedback(context.chatId()))
                 .onThought((attempt, text) ->
-                        emitTelemetry(sink, context.chatId(), attempt, new TelemetryEvent.Thought(text)))
+                        emitTelemetry(stream, context.chatId(), attempt, new TelemetryEvent.Thought(text)))
                 .onAnswerChunk((attempt, text) -> emitToSink(
-                        sink,
+                        stream,
                         context.chatId(),
                         new ClientPayload.MessageChunkResult(context.chatId(), context.messageId(), attempt, text)))
                 .onToolEvent((attempt, taskId, toolName, phase, detail) ->
-                        emitToolEvent(sink, context.chatId(), attempt, taskId, toolName, phase, detail))
+                        emitToolEvent(stream, context.chatId(), attempt, taskId, toolName, phase, detail))
                 .onAttemptAborted(attempt -> emitToSink(
-                        sink,
+                        stream,
                         context.chatId(),
                         new ClientPayload.MessageRetractResult(context.chatId(), context.messageId(), attempt)))
                 .run(history, toolContext);
@@ -112,7 +110,7 @@ public class PlanningAgentLoop {
         String finalOutput = finalizeMermaidOutput(chatClient, output);
         if (!finalOutput.equals(output)) {
             emitToSink(
-                    sink,
+                    stream,
                     context.chatId(),
                     new ClientPayload.MessageResult(
                             ClientPayloadType.MESSAGE,
@@ -158,7 +156,7 @@ public class PlanningAgentLoop {
     }
 
     private void emitToolEvent(
-            Sinks.Many<ClientPayload.ChatStreamPayload> sink,
+            PlanningStream stream,
             UUID chatId,
             int attempt,
             String taskId,
@@ -171,19 +169,15 @@ public class PlanningAgentLoop {
                     case COMPLETE -> new TelemetryEvent.ToolComplete(taskId, detail);
                     case ERROR -> new TelemetryEvent.ToolError(taskId, detail);
                 };
-        emitTelemetry(sink, chatId, attempt, event);
+        emitTelemetry(stream, chatId, attempt, event);
     }
 
-    private void emitTelemetry(
-            Sinks.Many<ClientPayload.ChatStreamPayload> sink, UUID chatId, int attempt, TelemetryEvent event) {
-        emitToSink(sink, chatId, new ClientPayload.TelemetryResult(chatId, attempt, event));
+    private void emitTelemetry(PlanningStream stream, UUID chatId, int attempt, TelemetryEvent event) {
+        emitToSink(stream, chatId, new ClientPayload.TelemetryResult(chatId, attempt, event));
     }
 
-    private void emitToSink(
-            Sinks.Many<ClientPayload.ChatStreamPayload> sink, UUID chatId, ClientPayload.ChatStreamPayload result) {
-        synchronized (sinkLock) {
-            sink.tryEmitNext(result);
-        }
+    private void emitToSink(PlanningStream stream, UUID chatId, ClientPayload.ChatStreamPayload result) {
+        stream.emitNext(result);
         if (agentActivityListener != null) {
             try {
                 agentActivityListener.onAgentActivity(chatId);

@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -37,6 +38,7 @@ import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Sinks;
 
 @ExtendWith(MockitoExtension.class)
 class ClientWebSocketHandlerTest {
@@ -77,16 +79,25 @@ class ClientWebSocketHandlerTest {
     @Test
     void constructor_schedulesPeriodicCleanupOnSharedScheduler() {
         WebSocketSession session = mockSession();
+        UUID chatId = UUID.randomUUID();
+        AtomicBoolean streamCancelled = new AtomicBoolean(false);
+        Sinks.Many<ClientPayload> sink = Sinks.many().unicast().onBackpressureBuffer();
         sessionRegistry.authenticateSession(session, "user-1");
+        chatSubscriptionRegistry.subscribeChat("ws-1", chatId);
+        dispatch.streamClientResponses(session, 1, sink.asFlux().doOnCancel(() -> streamCancelled.set(true)));
         when(session.isOpen()).thenReturn(false);
 
         ArgumentCaptor<Runnable> scheduled = ArgumentCaptor.forClass(Runnable.class);
         verify(cleanupScheduler).scheduleAtFixedRate(scheduled.capture(), any(Instant.class), any(Duration.class));
 
-        // The scheduled task is the registry cleanup, running inline on the shared scheduler.
+        // The scheduled task cleans up the session registry, chat subscriptions, and active streams.
         assertThat(sessionRegistry.getAuthenticatedSessionCount()).isEqualTo(1);
+        assertThat(chatSubscriptionRegistry.isChatSubscribed("ws-1", chatId)).isTrue();
+        assertThat(streamCancelled.get()).isFalse();
         scheduled.getValue().run();
         assertThat(sessionRegistry.getAuthenticatedSessionCount()).isEqualTo(0);
+        assertThat(chatSubscriptionRegistry.isChatSubscribed("ws-1", chatId)).isFalse();
+        assertThat(streamCancelled.get()).isTrue();
     }
 
     @Test
