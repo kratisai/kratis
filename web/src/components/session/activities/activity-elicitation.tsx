@@ -1,5 +1,5 @@
 import { HelpCircle, MessageSquareReply } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import type {
@@ -24,9 +24,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useDraft } from '@/hooks/use-draft'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import { useActivityStore } from '@/store/activity-store'
+import { draftKeys, useDraftStore } from '@/store/draft-store'
 
 interface ActivityElicitationProps {
   activity: ElicitationActivity
@@ -65,6 +67,7 @@ export function ActivityElicitation({ activity, executionId }: ActivityElicitati
   const resolveHitl = useActivityStore((s) => s.resolveHitl)
   const questions = activity.questions ?? []
   const hasStructuredQuestions = questions.length > 0
+  const actionId = activity.actionId ?? ''
 
   const [answers, setAnswers] = useState<Partial<Record<string, QuestionAnswerState>>>(() =>
     initialAnswersFor(questions),
@@ -78,7 +81,20 @@ export function ActivityElicitation({ activity, executionId }: ActivityElicitati
     return initial
   })
   const showFeedback = !hasCustomEscapeHatch(questions)
-  const [feedback, setFeedback] = useState('')
+  const feedbackKey = draftKeys.hitlFeedback(executionId, elicitationFeedbackIdentity(activity))
+  const [feedback, setFeedback] = useDraft(feedbackKey)
+  const previousFeedbackKeyRef = useRef(feedbackKey)
+  useEffect(() => {
+    const previousKey = previousFeedbackKeyRef.current
+    if (previousKey === feedbackKey) return
+    previousFeedbackKeyRef.current = feedbackKey
+    const store = useDraftStore.getState()
+    const previousValue = store.drafts[previousKey]
+    if (previousValue && !store.drafts[feedbackKey]) {
+      store.setDraft(feedbackKey, previousValue)
+    }
+    store.setDraft(previousKey, '')
+  }, [feedbackKey])
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [step, setStep] = useState(0)
 
@@ -129,15 +145,8 @@ export function ActivityElicitation({ activity, executionId }: ActivityElicitati
     try {
       const content =
         response === 'answered' ? (hasStructuredQuestions ? { answers } : values) : undefined
-      await resolveHitl(
-        executionId,
-        activity.actionId ?? '',
-        response,
-        undefined,
-        content,
-        undefined,
-        feedback,
-      )
+      await resolveHitl(executionId, actionId, response, undefined, content, undefined, feedback)
+      setFeedback('')
     } catch {
       toast.error('This request has expired or was resolved elsewhere.')
       void queryClient.invalidateQueries()
@@ -198,7 +207,7 @@ export function ActivityElicitation({ activity, executionId }: ActivityElicitati
         {showFeedback && (
           <HitlFeedbackField
             disabled={isSubmitting}
-            id={`${activity.actionId ?? ''}-feedback`}
+            id={`${actionId}-feedback`}
             onChange={setFeedback}
             placeholder="Guidance sent with your response, e.g. staging is offline, try preview"
             value={feedback}
@@ -275,6 +284,13 @@ function formatReplyTargetLabel(reply?: HitlReplyTarget): string {
 
 const feedbackPrefix = /^PR feedback:\s*/i
 const agentAssessmentMarker = /(?:^|\n\s*\n)\s*Agent assessment:\s*/i
+
+function elicitationFeedbackIdentity(activity: ElicitationActivity): string {
+  const actionId = activity.actionId?.trim()
+  if (actionId) return actionId
+  // Replay recreates client activity ids, while server timestamps and messages survive.
+  return `fallback:${activity.startedAt}:${activity.message}`
+}
 
 /** Every structured question carries a custom free-text option, so the standalone
  * 'Message to agent' field duplicates it and stays hidden unless a question lacks one. */

@@ -9,9 +9,11 @@ import type { EnvironmentStatus } from '@/types/websocket-types'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useSteerExecution } from '@/hooks/use-diff'
+import { useDraft } from '@/hooks/use-draft'
 import { useResumeEnvironment } from '@/hooks/use-environments'
 import { canPublishChanges } from '@/lib/execution-api'
 import { useDiffReviewStore } from '@/store/diff-review-store'
+import { draftKeys, useDraftStore } from '@/store/draft-store'
 
 import { PublishModal } from './publish-modal'
 
@@ -34,7 +36,7 @@ export function SteeringBar({
   executionStatus,
   onWake,
 }: SteeringBarProps) {
-  const [promptText, setPromptText] = useState('')
+  const [promptText, setPromptText] = useDraft(draftKeys.steering(executionId))
   const [isFocused, setIsFocused] = useState(false)
   const [isPublishModalOpen, setIsPublishModalOpen] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -93,6 +95,9 @@ export function SteeringBar({
         prompt: promptText.trim() || undefined,
       })
 
+      for (const comment of draftComments) {
+        useDraftStore.getState().setDraft(draftKeys.diffCommentEdit(executionId, comment.id), '')
+      }
       clearDraftComments(executionId)
       setPromptText('')
       setIsFocused(false)

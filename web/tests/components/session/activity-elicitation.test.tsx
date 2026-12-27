@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ElicitationActivity } from '@/types/execution-activity-types'
@@ -5,6 +6,7 @@ import type { ElicitationActivity } from '@/types/execution-activity-types'
 import { ActivityElicitation } from '@/components/session/activities/activity-elicitation'
 import { ExecutionActivityLog } from '@/components/session/execution-activity-log'
 import { useActivityStore } from '@/store/activity-store'
+import { useDraftStore } from '@/store/draft-store'
 
 import { renderWithProviders, screen, waitFor } from '../../support/test-render'
 
@@ -85,6 +87,7 @@ describe('ActivityElicitation multi-question form', () => {
     resolveHitl.mockReset()
     resolveHitl.mockResolvedValue(undefined)
     useActivityStore.setState({ resolveHitl })
+    useDraftStore.setState({ drafts: {} })
   })
 
   it('walks questions one by one and submits all answers at once', async () => {
@@ -410,6 +413,134 @@ describe('ActivityElicitation multi-question form', () => {
     await user.type(customAnswer, 'Line one{enter}Line two')
 
     expect(customAnswer).toHaveValue('Line one\nLine two')
+  })
+
+  it('keeps feedback drafts separate for elicitations without actionId', async () => {
+    const first: ElicitationActivity = {
+      ...activity,
+      actionId: undefined,
+      id: 'activity-missing-1',
+      message: 'First request',
+    }
+    const second: ElicitationActivity = {
+      ...activity,
+      actionId: undefined,
+      id: 'activity-missing-2',
+      message: 'Second request',
+    }
+    const { user } = renderWithProviders(
+      <>
+        <ActivityElicitation activity={first} executionId="exec-1" />
+        <ActivityElicitation activity={second} executionId="exec-1" />
+      </>,
+    )
+
+    const toggles = screen.getAllByRole('button', { name: 'Message to agent' })
+    await user.click(toggles[0])
+    await user.click(toggles[1])
+    const fields = screen.getAllByLabelText('Message to agent')
+    await user.type(fields[0], 'First feedback')
+    await user.type(fields[1], 'Second feedback')
+
+    expect(fields[0]).toHaveValue('First feedback')
+    expect(fields[1]).toHaveValue('Second feedback')
+  })
+
+  it.each(['', '   '] as const)(
+    'keeps feedback drafts separate for elicitations sharing blank actionId %j',
+    async (blankActionId) => {
+      const first: ElicitationActivity = {
+        ...activity,
+        actionId: blankActionId,
+        id: 'activity-blank-1',
+        message: 'First blank request',
+        startedAt: '2026-01-01T00:00:00Z',
+      }
+      const second: ElicitationActivity = {
+        ...activity,
+        actionId: blankActionId,
+        id: 'activity-blank-2',
+        message: 'Second blank request',
+        startedAt: '2026-01-01T00:01:00Z',
+      }
+      const { user } = renderWithProviders(
+        <>
+          <ActivityElicitation activity={first} executionId="exec-1" />
+          <ActivityElicitation activity={second} executionId="exec-1" />
+        </>,
+      )
+
+      const toggles = screen.getAllByRole('button', { name: 'Message to agent' })
+      await user.click(toggles[0])
+      await user.click(toggles[1])
+      const fields = screen.getAllByLabelText('Message to agent')
+      await user.type(fields[0], 'First blank feedback')
+      await user.type(fields[1], 'Second blank feedback')
+
+      expect(fields[0]).toHaveValue('First blank feedback')
+      expect(fields[1]).toHaveValue('Second blank feedback')
+    },
+  )
+
+  it('restores a blank-actionId feedback draft after replay recreates activity ids', async () => {
+    const first: ElicitationActivity = {
+      ...activity,
+      actionId: '',
+      id: 'activity-before-replay',
+      message: 'Stable replay prompt',
+      startedAt: '2026-01-01T00:00:00Z',
+    }
+    const firstRender = renderWithProviders(
+      <ActivityElicitation activity={first} executionId="exec-1" />,
+    )
+
+    await firstRender.user.click(screen.getByRole('button', { name: 'Message to agent' }))
+    await firstRender.user.type(screen.getByLabelText('Message to agent'), 'Survive replay')
+    firstRender.unmount()
+
+    const { user } = renderWithProviders(
+      <ActivityElicitation
+        activity={{ ...first, id: 'activity-after-replay' }}
+        executionId="exec-1"
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'Message to agent' }))
+
+    expect(screen.getByLabelText('Message to agent')).toHaveValue('Survive replay')
+  })
+
+  it('keeps typed feedback when actionId arrives on a later elicitation update', async () => {
+    const withoutActionId: ElicitationActivity = {
+      ...activity,
+      actionId: undefined,
+      id: 'activity-late-action',
+      message: 'Late action request',
+    }
+    function Harness() {
+      const [actionId, setActionId] = useState<string | undefined>(undefined)
+      return (
+        <>
+          <ActivityElicitation
+            activity={{ ...withoutActionId, actionId }}
+            executionId="exec-1"
+          />
+          <button onClick={() => setActionId('late-action')} type="button">
+            Attach action
+          </button>
+        </>
+      )
+    }
+    const { user } = renderWithProviders(<Harness />)
+
+    await user.click(screen.getByRole('button', { name: 'Message to agent' }))
+    const field = screen.getByLabelText('Message to agent')
+    await user.type(field, 'Keep this feedback')
+
+    await user.click(screen.getByRole('button', { name: 'Attach action' }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Message to agent')).toHaveValue('Keep this feedback')
+    })
   })
 
   it('preserves drafted custom and reply text when switching radio options', async () => {

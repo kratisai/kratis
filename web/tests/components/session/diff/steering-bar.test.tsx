@@ -7,6 +7,7 @@ import { useResumeEnvironment } from '@/hooks/use-environments'
 import * as diffApi from '@/lib/diff-api'
 import * as publishApi from '@/lib/publish-api'
 import { useDiffReviewStore } from '@/store/diff-review-store'
+import { draftKeys, useDraftStore } from '@/store/draft-store'
 
 const resumeMutateMock = vi.fn()
 
@@ -27,6 +28,7 @@ describe('SteeringBar', () => {
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
+    useDraftStore.setState({ drafts: {} })
     useDiffReviewStore.setState({
       activeCommentBox: null,
       draftComments: {},
@@ -89,6 +91,35 @@ describe('SteeringBar', () => {
         comments: [{ codeSnippet: undefined, comment: 'Fix null check', line: 12, path: 'app.ts' }],
         prompt: 'Please address these comments',
       })
+    })
+  })
+
+  it('clears orphaned per-comment edit drafts after a successful dispatch', async () => {
+    vi.spyOn(diffApi, 'steerExecution').mockResolvedValue()
+    useDraftStore.setState({
+      drafts: {
+        [draftKeys.diffCommentEdit('exec-1', 'c1')]: 'Edited comment text',
+        [draftKeys.steering('exec-1')]: 'Please review',
+      },
+    })
+    useDiffReviewStore.setState({
+      draftComments: {
+        'exec-1': [
+          { comment: 'Fix null check', createdAt: Date.now(), id: 'c1', line: 12, path: 'app.ts' },
+        ],
+      },
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SteeringBar chatId="chat-1" executionId="exec-1" executionStatus="RUNNING" />
+      </QueryClientProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Send Feedback \(1\)/i }))
+
+    await waitFor(() => {
+      expect(useDraftStore.getState().drafts).toEqual({})
     })
   })
 

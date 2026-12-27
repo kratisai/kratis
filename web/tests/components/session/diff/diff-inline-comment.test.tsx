@@ -3,12 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DiffInlineComment } from '@/components/session/diff/diff-inline-comment'
 import { useDiffReviewStore } from '@/store/diff-review-store'
+import { draftKeys, useDraftStore } from '@/store/draft-store'
 
 describe('DiffInlineComment', () => {
   const onCloseDraft = vi.fn()
 
   beforeEach(() => {
     vi.clearAllMocks()
+    useDraftStore.setState({ drafts: {} })
     useDiffReviewStore.setState({
       activeCommentBox: null,
       draftComments: {},
@@ -173,6 +175,45 @@ describe('DiffInlineComment', () => {
 
     expect(useDiffReviewStore.getState().draftComments['exec-1'][0].comment).toBe('Original note')
     expect(screen.getByText('Original note')).toBeInTheDocument()
+  })
+
+  it('keeps a restored edit draft clearable instead of reseeding the original comment', () => {
+    useDraftStore.setState({
+      drafts: {
+        [draftKeys.diffCommentEdit('exec-1', 'c1')]: 'Restored edit draft',
+      },
+    })
+    useDiffReviewStore.setState({
+      draftComments: {
+        'exec-1': [
+          {
+            comment: 'Original note',
+            createdAt: Date.now(),
+            id: 'c1',
+            line: 15,
+            path: 'src/app.ts',
+          },
+        ],
+      },
+    })
+
+    render(
+      <DiffInlineComment
+        comments={useDiffReviewStore.getState().draftComments['exec-1']}
+        executionId="exec-1"
+        isDrafting={false}
+        line={15}
+        onCloseDraft={onCloseDraft}
+        path="src/app.ts"
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit comment' }))
+    const editTextarea = screen.getByLabelText('Edit review comment')
+    expect(editTextarea).toHaveValue('Restored edit draft')
+
+    fireEvent.change(editTextarea, { target: { value: '' } })
+    expect(editTextarea).toHaveValue('')
   })
 
   it('wraps long code snippets and comments so they never widen the comment box', () => {

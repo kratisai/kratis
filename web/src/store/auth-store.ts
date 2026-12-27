@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
+import { useDraftStore } from '@/store/draft-store'
+
 interface AuthState {
   accessToken: null | string
   addSession: (session: Session) => void
@@ -55,7 +57,8 @@ export const useAuthStore = create<AuthState>()(
           tokenExpiry: Date.now() + expiresIn * 1000,
           user,
         }),
-      logout: () =>
+      logout: () => {
+        useDraftStore.getState().clearAll()
         set({
           accessToken: null,
           currentTeamId: null,
@@ -64,7 +67,8 @@ export const useAuthStore = create<AuthState>()(
           sessions: [],
           tokenExpiry: null,
           user: null,
-        }),
+        })
+      },
       refreshToken: null,
       sessions: [],
       setCurrentTeamId: (teamId) => set({ currentTeamId: teamId }),

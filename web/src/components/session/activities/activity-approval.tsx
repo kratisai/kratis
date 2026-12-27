@@ -14,9 +14,11 @@ import { HitlFeedbackField } from '@/components/session/activities/hitl-feedback
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { useDraft } from '@/hooks/use-draft'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import { activityCommand, useActivityStore } from '@/store/activity-store'
+import { draftKeys } from '@/store/draft-store'
 
 interface ActivityApprovalProps {
   activity: ApprovalActivity
@@ -29,7 +31,10 @@ type SegmentMark = 'allow' | 'deny'
 export function ActivityApproval({ activity, executionId }: ActivityApprovalProps) {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [rememberOpen, setRememberOpen] = useState(false)
-  const [feedback, setFeedback] = useState('')
+  const command = activityCommand(activity)
+  const actionId = activity.actionId ?? command
+  const feedbackKey = draftKeys.hitlFeedback(executionId, activity.actionId ?? activity.id)
+  const [feedback, setFeedback] = useDraft(feedbackKey)
   const cardRef = useRef<HTMLDivElement>(null)
 
   // Expanding the remember panel grows the card; keep its action buttons in view.
@@ -40,7 +45,6 @@ export function ActivityApproval({ activity, executionId }: ActivityApprovalProp
   }, [rememberOpen])
   const [roots, setRoots] = useState<Record<number, string | undefined>>({})
   const resolveHitl = useActivityStore((s) => s.resolveHitl)
-  const command = activityCommand(activity)
   const hitlDetail = activity.detail?.hitl
   const parseWarning = activity.permissionParseWarning ?? hitlDetail?.parseWarning
   const options = activity.permissionOptions ?? hitlDetail?.options ?? []
@@ -55,7 +59,6 @@ export function ActivityApproval({ activity, executionId }: ActivityApprovalProp
     return initial
   })
   const diff = activity.permissionDiff ?? activity.detail?.diff
-  const actionId = activity.actionId ?? command
 
   const allowOption =
     options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind.startsWith('allow'))
@@ -93,6 +96,7 @@ export function ActivityApproval({ activity, executionId }: ActivityApprovalProp
     setIsSubmitting(true)
     try {
       await resolveHitl(executionId, actionId, response, optionId, undefined, rules, feedback)
+      setFeedback('')
     } catch {
       toast.error('This request has expired or was resolved elsewhere.')
       void queryClient.invalidateQueries()

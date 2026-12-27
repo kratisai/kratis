@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { FluentSentenceInput } from "@/components/chat/fluent/fluent-sentence-input"
@@ -26,6 +27,13 @@ const queryClient = new QueryClient({
   },
 })
 
+function ControlledFluentSentenceInput({
+  ...props
+}: Omit<React.ComponentProps<typeof FluentSentenceInput>, "onChange" | "value">) {
+  const [value, setValue] = useState<Record<string, string>>({})
+  return <FluentSentenceInput {...props} onChange={setValue} value={value} />
+}
+
 function renderWithProviders(ui: React.ReactElement) {
   return render(ui, {
     wrapper: ({ children }) => (
@@ -43,7 +51,9 @@ describe("FluentSentenceInput", () => {
   })
 
   it("renders sentence segments and slot controls", () => {
-    renderWithProviders(<FluentSentenceInput onSend={onSendMock} template={template} />)
+    renderWithProviders(
+      <ControlledFluentSentenceInput onSend={onSendMock} template={template} />,
+    )
 
     expect(screen.getByText("Plan a feature in")).toBeTruthy()
     expect(screen.getByText("to implement")).toBeTruthy()
@@ -52,7 +62,9 @@ describe("FluentSentenceInput", () => {
   })
 
   it("disables Send button when required slots are missing", () => {
-    renderWithProviders(<FluentSentenceInput onSend={onSendMock} template={template} />)
+    renderWithProviders(
+      <ControlledFluentSentenceInput onSend={onSendMock} template={template} />,
+    )
 
     const sendButton = screen.getByRole("button", { name: /send/i })
     expect(sendButton).toBeDisabled()
@@ -60,7 +72,9 @@ describe("FluentSentenceInput", () => {
 
   it("enables Send and submits compiled prompt when required slots are filled", async () => {
     const user = userEvent.setup()
-    renderWithProviders(<FluentSentenceInput onSend={onSendMock} template={template} />)
+    renderWithProviders(
+      <ControlledFluentSentenceInput onSend={onSendMock} template={template} />,
+    )
 
     // Select repository via click on trigger
     const repoTrigger = screen.getByRole("button", { name: /select repository/i })
@@ -84,7 +98,9 @@ describe("FluentSentenceInput", () => {
   })
 
   it("toggles prompt preview correctly", () => {
-    renderWithProviders(<FluentSentenceInput onSend={onSendMock} template={template} />)
+    renderWithProviders(
+      <ControlledFluentSentenceInput onSend={onSendMock} template={template} />,
+    )
 
     const previewToggle = screen.getByRole("button", { name: /preview prompt/i })
     expect(screen.queryByText("Generated Agent Prompt")).toBeNull()
