@@ -115,6 +115,7 @@ class SandboxExecutionPublishControllerTest {
     private SandboxExecution execution;
     private ExecutionEnvironment environment;
     private boolean rebaseConflict;
+    private String rebaseError;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -213,6 +214,9 @@ class SandboxExecutionPublishControllerTest {
                                 result.put("commitCount", 1);
                                 result.put("hasUncommittedChanges", false);
                                 result.put("hasUnpushedChanges", true);
+                                result.put("rebaseVerdict", "NOT_NEEDED");
+                                result.putArray("rebaseConflictPaths");
+                                result.put("localCommitCount", 0);
                                 ObjectNode cs = result.putObject("changeSet");
                                 cs.put("additions", 10);
                                 cs.put("deletions", 2);
@@ -226,6 +230,13 @@ class SandboxExecutionPublishControllerTest {
                                 environmentRpcClient.completeResponse(response);
                             }
                             case "env.git_rebase" -> {
+                                if (rebaseError != null) {
+                                    ObjectNode error = response.putObject("error");
+                                    error.put("code", -32001);
+                                    error.put("message", rebaseError);
+                                    environmentRpcClient.completeResponse(response);
+                                    return null;
+                                }
                                 ObjectNode result = response.putObject("result");
                                 result.put("newBaseSha", "sha-main-rebased");
                                 ObjectNode cs = result.putObject("changeSet");
@@ -307,7 +318,18 @@ class SandboxExecutionPublishControllerTest {
         mockMvc.perform(post("/api/v1/chats/{chatId}/executions/{execId}/rebase", chat.getId(), execution.getId())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + authToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("UP_TO_DATE"));
+                .andExpect(jsonPath("$.rebaseVerdict").value("NOT_NEEDED"))
+                .andExpect(jsonPath("$.rebaseConflictPaths").isEmpty())
+                .andExpect(jsonPath("$.canEscalateToAgent").value(true));
+    }
+
+    @Test
+    void rebase_stashConflict_returnsConflictWithRebaseErrorCode() throws Exception {
+        rebaseError = "STASH_CONFLICT: conflict in README.md";
+        mockMvc.perform(post("/api/v1/chats/{chatId}/executions/{execId}/rebase", chat.getId(), execution.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + authToken))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errors.errorCode").value("REBASE_CONFLICT"));
     }
 
     @Test

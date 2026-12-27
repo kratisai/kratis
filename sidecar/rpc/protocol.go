@@ -673,6 +673,24 @@ type GitChangeSetStats struct {
 	Digest    string             `json:"digest"`
 }
 
+// RebaseVerdict is the read-only rebase simulation result for publish.
+type RebaseVerdict string
+
+const (
+	RebaseVerdictNotNeeded  RebaseVerdict = "NOT_NEEDED"
+	RebaseVerdictMechanical RebaseVerdict = "MECHANICAL"
+	RebaseVerdictAgent      RebaseVerdict = "AGENT"
+	RebaseVerdictUnknown    RebaseVerdict = "UNKNOWN"
+)
+
+// ValidRebaseVerdicts is the set of accepted rebase verdict values.
+var ValidRebaseVerdicts = map[RebaseVerdict]bool{
+	RebaseVerdictNotNeeded:  true,
+	RebaseVerdictMechanical: true,
+	RebaseVerdictAgent:      true,
+	RebaseVerdictUnknown:    true,
+}
+
 // GitObservePublishResult is the success response payload for env.git_observe_publish.
 type GitObservePublishResult struct {
 	DefaultBranch           string            `json:"defaultBranch"`
@@ -683,6 +701,9 @@ type GitObservePublishResult struct {
 	HasUncommittedChanges   bool              `json:"hasUncommittedChanges"`
 	HasUnpushedChanges      bool              `json:"hasUnpushedChanges"`
 	ChangeSet               GitChangeSetStats `json:"changeSet"`
+	RebaseVerdict           RebaseVerdict     `json:"rebaseVerdict"`
+	RebaseConflictPaths     []string          `json:"rebaseConflictPaths"`
+	LocalCommitCount        int               `json:"localCommitCount"`
 }
 
 // GitRebaseParams is the parameters payload for env.git_rebase.

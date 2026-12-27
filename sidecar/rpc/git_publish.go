@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -305,6 +306,274 @@ func countCommitsBetween(workspace string, cmdEnv []string, fromCommit, toCommit
 	return count, nil
 }
 
+const maxRebaseReplayCommits = 50
+
+// probeMergeTreeWriteTree reports whether git supports merge-tree --write-tree (git >= 2.38).
+func (c *Client) probeMergeTreeWriteTree(workspace string, cmdEnv []string) bool {
+	if c.supportsMergeTreeWriteTree != nil {
+		return c.supportsMergeTreeWriteTree(workspace, cmdEnv)
+	}
+	cmd := exec.Command("git", "merge-tree", "-h") //nolint:gosec
+	cmd.Dir = workspace
+	cmd.Env = cmdEnv
+	out, _ := cmd.CombinedOutput()
+	return strings.Contains(string(out), "--write-tree")
+}
+
+// runGitMergeTree runs a read-only merge-tree merge and returns (tree, conflictPaths, conflicted, err).
+func runGitMergeTree(
+	workspace string,
+	cmdEnv []string,
+	mergeBaseTree string,
+	ours string,
+	theirs string,
+) (string, []string, bool, error) {
+	cmd := exec.Command( //nolint:gosec
+		"git",
+		"merge-tree",
+		"--write-tree",
+		"--merge-base="+mergeBaseTree,
+		ours,
+		theirs,
+	)
+	cmd.Dir = workspace
+	cmd.Env = cmdEnv
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if exitErr.ExitCode() == 1 {
+				return "", parseMergeTreeConflictPaths(stdout.String()), true, nil
+			}
+			return "", nil, false, fmt.Errorf("git merge-tree failed: %w: %s", err, strings.TrimSpace(stderr.String()))
+		}
+		return "", nil, false, err
+	}
+	lines := strings.Split(stdout.String(), "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) == "" {
+		return "", nil, false, fmt.Errorf("git merge-tree produced no tree")
+	}
+	return strings.TrimSpace(lines[0]), nil, false, nil
+}
+
+// parseMergeTreeConflictPaths reads the stage lines from a merge-tree conflict block.
+func parseMergeTreeConflictPaths(output string) []string {
+	lines := strings.Split(output, "\n")
+	paths := make(map[string]bool)
+	for _, line := range lines[1:] {
+		trimmed := strings.TrimRight(line, "\r")
+		if trimmed == "" {
+			break
+		}
+		meta, path, ok := strings.Cut(trimmed, "\t")
+		if !ok {
+			break
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 3 || (fields[2] != "1" && fields[2] != "2" && fields[2] != "3") {
+			break
+		}
+		path = strings.TrimSpace(path)
+		if path != "" {
+			paths[path] = true
+		}
+	}
+	out := make([]string, 0, len(paths))
+	for path := range paths {
+		out = append(out, path)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func gitRevParse(workspace string, cmdEnv []string, rev string) (string, error) {
+	cmd := exec.Command("git", "rev-parse", "--verify", rev) //nolint:gosec
+	cmd.Dir = workspace
+	cmd.Env = cmdEnv
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func (c *Client) gitChangedPaths(workspace string, cmdEnv []string, args ...string) ([]string, error) {
+	cmd := exec.Command("git", args...) //nolint:gosec
+	cmd.Dir = workspace
+	cmd.Env = cmdEnv
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0)
+	for _, line := range strings.Split(string(out), "\n") {
+		path := strings.TrimSpace(line)
+		if path != "" {
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
+}
+
+// observeRebaseVerdict simulates the rebase without writing refs, index, or working tree.
+func (c *Client) observeRebaseVerdict(
+	workspace string,
+	cmdEnv []string,
+	targetSha string,
+	mergeBase string,
+	incomingCommitCount int,
+	localCommitCount int,
+	stats GitChangeSetStats,
+) (RebaseVerdict, []string) {
+	if incomingCommitCount == 0 {
+		return RebaseVerdictNotNeeded, []string{}
+	}
+
+	// Rename detection hides one side of a rename, so keep both paths in the pre-filter;
+	// the merge-tree replay below performs its own rename detection and adjudicates conflicts.
+	upstreamRaw, err := c.gitChangedPaths(
+		workspace, cmdEnv, "diff", "--name-only", "--no-renames", mergeBase, targetSha)
+	if err != nil {
+		return RebaseVerdictUnknown, []string{}
+	}
+	upstream := make(map[string]bool, len(upstreamRaw))
+	for _, path := range upstreamRaw {
+		if isKratisPlatformPath(path) {
+			continue
+		}
+		upstream[path] = true
+	}
+
+	untrackedRaw, err := c.gitChangedPaths(workspace, cmdEnv, "ls-files", "--others", "--exclude-standard")
+	if err != nil {
+		return RebaseVerdictUnknown, []string{}
+	}
+	untracked := make([]string, 0, len(untrackedRaw))
+	for _, path := range untrackedRaw {
+		if !isKratisPlatformPath(path) {
+			untracked = append(untracked, path)
+		}
+	}
+
+	local := make(map[string]bool)
+	for _, file := range stats.Files {
+		local[file.Path] = true
+	}
+	for _, path := range untracked {
+		local[path] = true
+	}
+	overlaps := false
+	for path := range local {
+		if upstream[path] {
+			overlaps = true
+			break
+		}
+	}
+	if !overlaps {
+		return RebaseVerdictMechanical, []string{}
+	}
+	if localCommitCount > maxRebaseReplayCommits {
+		return RebaseVerdictUnknown, []string{}
+	}
+
+	if !c.probeMergeTreeWriteTree(workspace, cmdEnv) {
+		return RebaseVerdictUnknown, []string{}
+	}
+
+	running, err := gitRevParse(workspace, cmdEnv, targetSha+"^{tree}")
+	if err != nil {
+		return RebaseVerdictUnknown, []string{}
+	}
+
+	if localCommitCount > 0 {
+		revListCmd := exec.Command("git", "rev-list", "--reverse", mergeBase+"..HEAD") //nolint:gosec
+		revListCmd.Dir = workspace
+		revListCmd.Env = cmdEnv
+		revOut, err := revListCmd.Output()
+		if err != nil {
+			return RebaseVerdictUnknown, []string{}
+		}
+		commits := make([]string, 0, localCommitCount)
+		for _, line := range strings.Split(strings.TrimSpace(string(revOut)), "\n") {
+			if sha := strings.TrimSpace(line); sha != "" {
+				commits = append(commits, sha)
+			}
+		}
+		if len(commits) > maxRebaseReplayCommits {
+			return RebaseVerdictUnknown, []string{}
+		}
+		for _, commit := range commits {
+			commitTree, err := gitRevParse(workspace, cmdEnv, commit+"^{tree}")
+			if err != nil {
+				return RebaseVerdictUnknown, []string{}
+			}
+			parentTree, err := gitRevParse(workspace, cmdEnv, commit+"^^{tree}")
+			if err != nil {
+				return RebaseVerdictUnknown, []string{}
+			}
+			tree, conflicts, conflicted, err := runGitMergeTree(workspace, cmdEnv, parentTree, running, commitTree)
+			if err != nil {
+				return RebaseVerdictUnknown, []string{}
+			}
+			if conflicted {
+				return RebaseVerdictAgent, conflicts
+			}
+			running = tree
+		}
+	}
+
+	trackedChanges := false
+	diffCmd := exec.Command("git", "diff", "HEAD", "--quiet", "--", ":!.kratis") //nolint:gosec
+	diffCmd.Dir = workspace
+	diffCmd.Env = cmdEnv
+	if diffErr := diffCmd.Run(); diffErr != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(diffErr, &exitErr) || exitErr.ExitCode() != 1 {
+			return RebaseVerdictUnknown, []string{}
+		}
+		trackedChanges = true
+	}
+	if trackedChanges {
+		stashCmd := exec.Command("git", "stash", "create") //nolint:gosec
+		stashCmd.Dir = workspace
+		stashCmd.Env = cmdEnv
+		stashOut, stashErr := stashCmd.Output()
+		if stashErr != nil {
+			return RebaseVerdictUnknown, []string{}
+		}
+		stashCommit := strings.TrimSpace(string(stashOut))
+		if stashCommit != "" {
+			headTree, err := gitRevParse(workspace, cmdEnv, "HEAD^{tree}")
+			if err != nil {
+				return RebaseVerdictUnknown, []string{}
+			}
+			_, conflicts, conflicted, err := runGitMergeTree(workspace, cmdEnv, headTree, running, stashCommit)
+			if err != nil {
+				return RebaseVerdictUnknown, []string{}
+			}
+			if conflicted {
+				return RebaseVerdictAgent, conflicts
+			}
+		}
+	}
+
+	untrackedConflicts := make([]string, 0)
+	for _, path := range untracked {
+		if upstream[path] {
+			untrackedConflicts = append(untrackedConflicts, path)
+		}
+	}
+	if len(untrackedConflicts) > 0 {
+		sort.Strings(untrackedConflicts)
+		return RebaseVerdictAgent, untrackedConflicts
+	}
+
+	return RebaseVerdictMechanical, []string{}
+}
+
 // ExecuteGitObservePublish inspects origin and local git state.
 func (c *Client) ExecuteGitObservePublish(params GitObservePublishParams, reqID interface{}) {
 	workspace := c.resolveWorkspace()
@@ -390,6 +659,24 @@ func (c *Client) ExecuteGitObservePublish(params GitObservePublishParams, reqID 
 		return
 	}
 
+	localCommitCount, localCountErr := countCommitsBetween(workspace, cmdEnv, publishBase, "HEAD")
+	if localCountErr != nil {
+		localCommitCount = 0
+	}
+	rebaseVerdict, rebaseConflictPaths := c.observeRebaseVerdict(
+		workspace,
+		cmdEnv,
+		defaultSha,
+		publishBase,
+		incomingCommitCount,
+		localCommitCount,
+		stats,
+	)
+	if localCountErr != nil && incomingCommitCount > 0 {
+		rebaseVerdict = RebaseVerdictUnknown
+		rebaseConflictPaths = []string{}
+	}
+
 	if reqID != nil {
 		c.sendSuccessResponse(reqID, GitObservePublishResult{
 			DefaultBranch:           defaultBranch,
@@ -400,6 +687,9 @@ func (c *Client) ExecuteGitObservePublish(params GitObservePublishParams, reqID 
 			HasUncommittedChanges:   hasUncommittedChanges,
 			HasUnpushedChanges:      hasUnpushedChanges,
 			ChangeSet:               stats,
+			RebaseVerdict:           rebaseVerdict,
+			RebaseConflictPaths:     rebaseConflictPaths,
+			LocalCommitCount:        localCommitCount,
 		})
 	}
 }

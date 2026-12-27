@@ -357,6 +357,7 @@ var enumClosedSets = map[string][]string{
 	"kratis-connector/rpc.SidecarErrorKind":         {"connection_closed", "frame_dropped"},
 	"kratis-connector/rpc.AttachmentKind":           {"image", "markdown"},
 	"kratis-connector/rpc.GitDiffStatus":            {"MODIFIED", "ADDED", "DELETED", "RENAMED"},
+	"kratis-connector/rpc.RebaseVerdict":            {"NOT_NEEDED", "MECHANICAL", "AGENT", "UNKNOWN"},
 	"kratis-connector/rpc.CheckoutStatus":           {"success", "failed"},
 	"kratis-connector/rpc.HitlKind":                 {"approval", "question"},
 	"kratis-connector/rpc.QuestionOptionKind":       {"decision", "reply", "custom"},

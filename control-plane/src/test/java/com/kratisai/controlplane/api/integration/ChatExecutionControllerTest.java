@@ -556,6 +556,56 @@ class ChatExecutionControllerTest {
     }
 
     @Test
+    void rebaseAndRetest_sleepingEnvironmentWakeFailureReturns503() throws Exception {
+        ExecutionEnvironment environment = new ExecutionEnvironment();
+        environment.setTeam(chat.getTeam());
+        environment.setName("Rebase And Retest Sleeping Connector");
+        environment.setType(ExecutionEnvironmentType.CONNECTOR);
+        environment.setStatus(EnvironmentStatus.SLEEPING);
+        environment = executionEnvironmentRepository.save(environment);
+
+        SandboxExecution execution = new SandboxExecution();
+        execution.setCanvas(createSpecCanvas("rebase-and-retest-sleeping-" + UUID.randomUUID()));
+        execution.setChat(chat);
+        execution.setEnvironment(environment);
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.setTargetBranch("main");
+        execution = sandboxExecutionRepository.save(execution);
+
+        mockMvc.perform(post(
+                                "/api/v1/chats/{chatId}/executions/{executionId}/rebase-and-retest",
+                                chat.getId(),
+                                execution.getId())
+                        .header("Authorization", "Bearer " + authToken))
+                .andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void rebaseAndRetest_haltedExecutionReturnsConflict() throws Exception {
+        ExecutionEnvironment environment = new ExecutionEnvironment();
+        environment.setTeam(chat.getTeam());
+        environment.setName("Rebase And Retest Halted Connector");
+        environment.setType(ExecutionEnvironmentType.CONNECTOR);
+        environment.setStatus(EnvironmentStatus.CONNECTED);
+        environment = executionEnvironmentRepository.save(environment);
+
+        SandboxExecution execution = new SandboxExecution();
+        execution.setCanvas(createSpecCanvas("rebase-and-retest-halted-" + UUID.randomUUID()));
+        execution.setChat(chat);
+        execution.setEnvironment(environment);
+        execution.setStatus(SandboxExecutionStatus.COMPLETED);
+        execution.setTargetBranch("main");
+        execution = sandboxExecutionRepository.save(execution);
+
+        mockMvc.perform(post(
+                                "/api/v1/chats/{chatId}/executions/{executionId}/rebase-and-retest",
+                                chat.getId(),
+                                execution.getId())
+                        .header("Authorization", "Bearer " + authToken))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
     void rebaseAndRetest_nonMember_returnsForbidden() throws Exception {
         ExecutionEnvironment environment = new ExecutionEnvironment();
         environment.setTeam(chat.getTeam());

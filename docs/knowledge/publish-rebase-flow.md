@@ -11,10 +11,11 @@ RPCs: `sidecar/rpc/git_publish.go`
 The control plane copies it from `Repository.branch` at execution creation.
 The default is `main`.
 
-1. **Rebase is a separate step before publish.**
-   If the default branch has advanced since checkout or the last rebase, the state is `REBASE_REQUIRED`, and publish is disabled until `rebase` succeeds.
-2. **Rebase updates the execution base.**
-   On clean rebase, the workspace is updated, the execution base SHA advances to the new default-branch SHA, and publish becomes enabled (`UP_TO_DATE`).
+1. **Rebase is a separate gate before publish.**
+   `env.git_observe_publish` returns a read-only `rebaseVerdict`: `NOT_NEEDED` when `incomingCommitCount == 0`, `MECHANICAL` when the read-only simulation finds no conflict, `AGENT` when the simulation finds a conflict, and `UNKNOWN` when the simulation cannot run (git older than 2.38 without `merge-tree --write-tree`, a replay chain longer than 50 commits, or a git error). When the verdict is not `NOT_NEEDED`, publish is disabled until the rebase gate succeeds.
+2. **The verdict simulation is read-only.**
+   It runs only when `incomingCommitCount > 0` and never mutates refs, the index, or the working tree. It pre-filters upstream changed paths from the merge-base (with rename detection disabled so both sides of a rename are considered) against the change set plus untracked files, replays the local commits oldest-first with `git merge-tree --write-tree --merge-base=<parent-tree> <running> <commit-tree>`, simulates the stash pop with `git stash create` and merge-tree, and treats an untracked file that upstream also adds as a conflict. `.kratis` changes are ignored. `rebaseConflictPaths` lists the conflicted paths when the verdict is `AGENT`.
+   On clean rebase, the workspace is updated, the execution base SHA advances to the new default-branch SHA, and publish becomes enabled (`rebaseVerdict == NOT_NEEDED`). If a mechanical rebase fails because `origin/<target>` moved, the dialog re-gates to the agent means and requires a separate authorisation before the agent is used.
 3. **Live state decides publish actions.**
    Git does not decide PR lifecycle. The live provider check decides whether to update an open PR, open a new PR, or open a new branch.
 
@@ -158,11 +159,18 @@ If listing remote branches fails, the publish fails rather than guessing a free 
 
 On conflict, abort the rebase and restore the pre-publish `HEAD`, branch, and working tree.
 Return `-32001 REBASE_CONFLICT` (HTTP 409).
+The control plane classifies a sidecar `REBASE_CONFLICT` or `STASH_CONFLICT` error token as `PublishException(REBASE_CONFLICT)`, so a stash-pop conflict is always HTTP 409, never 502.
 The delta commit is discarded; the agent's edits remain in the working tree.
-For `RUNNING` or `IDLE` executions, the dialog offers **Ask agent to rebase & retest**.
+
+`publish-capabilities` reports `canEscalateToAgent` from `RebaseEscalation.canEscalate(executionStatus, environmentStatus)`:
+allowed when the execution is `RUNNING` or `IDLE` and the environment is `CONNECTED`, `SLEEPING`, or `PENDING_CONNECT`.
+`rebase-and-retest` enforces the same predicate and returns 202 for `DISPATCHED` or `QUEUED`, 409 for `SKIPPED`, and 503 for `WAKE_FAILED`, with an empty body.
+The dialog offers **Rebase onto `<target>`** for `MECHANICAL` and `UNKNOWN`.
+For `AGENT`, or a mechanical attempt that fails with `errorCode` `REBASE_CONFLICT`, the dialog offers **Ask the agent to rebase and retest** and names the conflicting paths when present.
+The user authorises the agent means separately after a mechanical failure; nothing is retried automatically.
+When `canEscalateToAgent` is false (a `COMPLETED` execution), the dialog shows no agent button and explains why.
 The prompt tells the agent to rebase onto `origin/<target>`.
 The agent must resolve conflicts and re-run tests.
-Re-run a completed execution by hand.
 
 ## Auto CI mode
 
@@ -185,8 +193,8 @@ the poller never publishes, it only steers.
   executions stay user-driven).
 
 **Decision.** `getPublishCapabilities` observes the workspace first. `hasChanges == false` ends
-the settle silently. `REBASE_REQUIRED` always rebases before pushing — Auto CI never pushes over
-a stale base and never surfaces `REBASE_REQUIRED` to the user. `rebase` returns a fresh
+the settle silently. When `rebaseVerdict() != NOT_NEEDED` Auto CI always rebases before pushing —
+it never pushes over a stale base and never surfaces the rebase gate to the user. `rebase` returns a fresh
 observation, so the post-rebase title, body, and digest come from it without observing again (a
 stale digest would raise a spurious `PLAN_CHANGED`). `publishPullRequest` then runs with the
 latest open change set's branch (otherwise the suggested branch pre-fill), the LLM title/body
@@ -227,6 +235,11 @@ happened, so it only warns and never re-arms a latch.
 tells the agent that fixes stay local, and no automatic publish or rebase happens anywhere.
 
 ## Protocol
+
+`env.git_observe_publish` returns `rebaseVerdict` (`NOT_NEEDED | MECHANICAL | AGENT | UNKNOWN`),
+`rebaseConflictPaths` (empty unless the verdict is `AGENT`), and `localCommitCount`.
+Keep these fields in `protocol/environment/schemas/results/git_observe_publish.schema.yaml`,
+the Go result struct, the Java record, and the fixtures in sync.
 
 `env.git_push` includes `targetBranch`.
 See `protocol/environment/schemas/requests/git_push.schema.yaml`.

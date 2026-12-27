@@ -305,7 +305,7 @@ class PublishAndChatStatusConnectorIntegrationTest {
         String advancedMainSha = dockerExec(runner, "git", "-C", "/kratis/workspace", "rev-parse", "origin/main");
 
         PublishCapabilitiesDto rebasedCaps = publishService.getPublishCapabilities(userId, chat.getId(), execId);
-        assertThat(rebasedCaps.status()).isEqualTo(PublishCapabilitiesDto.PublishStatus.UP_TO_DATE);
+        assertThat(rebasedCaps.rebaseVerdict()).isEqualTo(PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED);
         assertThat(rebasedCaps.incomingCommits()).isZero();
         assertThat(rebasedCaps.stats().hasChanges()).isTrue();
         assertThat(rebasedCaps.changeSet().files())

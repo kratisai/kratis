@@ -22,7 +22,9 @@ public record PublishCapabilitiesDto(
         List<PublishedPrDto> publishedPrs,
         boolean previousPrMerged,
         String suggestedNewBranch,
-        PublishStatus status,
+        RebaseVerdict rebaseVerdict,
+        List<String> rebaseConflictPaths,
+        boolean canEscalateToAgent,
         int incomingCommits,
         int commitCount,
         boolean hasUncommittedChanges,
@@ -30,9 +32,11 @@ public record PublishCapabilitiesDto(
         TargetDto target,
         String digest) {
 
-    public enum PublishStatus {
-        UP_TO_DATE,
-        REBASE_REQUIRED
+    public enum RebaseVerdict {
+        NOT_NEEDED,
+        MECHANICAL,
+        AGENT,
+        UNKNOWN
     }
 
     public record ChangeSetFileDto(String path, String status, int additions, int deletions) {
@@ -75,6 +79,8 @@ public record PublishCapabilitiesDto(
         stats = stats != null ? stats : new PublishStatsDto(0, 0, 0, 0, 0, false, "No changes");
         visibilityOptions = visibilityOptions != null ? List.copyOf(visibilityOptions) : List.of();
         publishedPrs = publishedPrs != null ? List.copyOf(publishedPrs) : List.of();
+        rebaseVerdict = rebaseVerdict != null ? rebaseVerdict : RebaseVerdict.UNKNOWN;
+        rebaseConflictPaths = rebaseConflictPaths != null ? List.copyOf(rebaseConflictPaths) : List.of();
     }
 
     public record PublishStatsDto(

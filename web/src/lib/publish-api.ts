@@ -43,6 +43,13 @@ export async function fetchPublishCapabilities(
   return response.json()
 }
 
+export function publishErrorCode(error: unknown): null | string {
+  if (!(error instanceof ApiError)) return null
+  const data = error.data as null | undefined | { errors?: Record<string, unknown> }
+  const code = data?.errors?.errorCode
+  return typeof code === 'string' ? code : null
+}
+
 export async function publishPullRequest(
   chatId: string,
   executionId: string,
@@ -108,14 +115,12 @@ async function fetchWithAuth(endpoint: string, options: RequestInit = {}): Promi
   })
 
   if (!response.ok) {
-    let message = 'An error occurred'
-    try {
-      const data = await response.json()
-      message = data.message || message
-    } catch {
-      message = response.statusText || message
-    }
-    throw new ApiError(message, response.status)
+    const data = await response.json().catch(() => null)
+    const message =
+      data && typeof data === 'object' && typeof data.message === 'string' && data.message
+        ? data.message
+        : response.statusText || 'An error occurred'
+    throw new ApiError(message, response.status, data)
   }
 
   return response

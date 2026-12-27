@@ -3,7 +3,7 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import type { ChatDto } from '@/lib/chat-api'
 import type { ExecutionEnvironmentDto } from '@/lib/environment-api'
 import type { AuthTokensResponse, ModelEntryDto, RepositoryDto, TeamDto } from '@/types/auth-types'
-import type { PublishCapabilities } from '@/types/diff-types'
+import type { PublishCapabilities, PullRequestResult } from '@/types/diff-types'
 
 import { useWebSocketStore } from '@/store/websocket-store'
 
@@ -16,6 +16,12 @@ import { allInstances, MockWebSocket } from './test-websocket'
 type FetchHandler = (url: string, options: RequestInit) => null | Response
 
 let fetchHandlers: FetchHandler[] = []
+
+type MockResult<T> = (() => Response | T) | Response | T
+
+type PublishCapabilitiesMockInput =
+  | Array<PublishCapabilities | Response>
+  | MockResult<PublishCapabilities>
 
 export function addFetchHandler(handler: FetchHandler) {
   fetchHandlers.push(handler)
@@ -517,11 +523,71 @@ export function mockLoginShouldFail(errorMessage = 'Invalid credentials') {
 export function mockPublishCapabilities(
   chatId: string,
   executionId: string,
-  response: PublishCapabilities,
+  response: PublishCapabilitiesMockInput,
 ) {
-  addFetchHandler((url) => {
-    if (url === `/api/v1/chats/${chatId}/executions/${executionId}/publish-capabilities`) {
-      return jsonResponse(response)
+  let callIndex = 0
+  addFetchHandler((url, options) => {
+    if (
+      url === `/api/v1/chats/${chatId}/executions/${executionId}/publish-capabilities` &&
+      (!options.method || options.method === 'GET')
+    ) {
+      let result: MockResult<PublishCapabilities>
+      if (Array.isArray(response)) {
+        result = response[Math.min(callIndex, response.length - 1)]
+      } else {
+        result = response
+      }
+      callIndex += 1
+      return toResponse(result)
+    }
+    return null
+  })
+}
+
+export function mockPublishPr(
+  chatId: string,
+  executionId: string,
+  response: MockResult<PullRequestResult>,
+) {
+  addFetchHandler((url, options) => {
+    if (
+      url === `/api/v1/chats/${chatId}/executions/${executionId}/publish-pr` &&
+      options.method === 'POST'
+    ) {
+      return toResponse(response)
+    }
+    return null
+  })
+}
+
+export function mockRebaseAndRetest(
+  chatId: string,
+  executionId: string,
+  response: MockResult<void> = new Response(null, { status: 202 }),
+) {
+  addFetchHandler((url, options) => {
+    if (
+      url === `/api/v1/chats/${chatId}/executions/${executionId}/rebase-and-retest` &&
+      options.method === 'POST'
+    ) {
+      const value = typeof response === 'function' ? response() : response
+      return value instanceof Response ? value : new Response(null, { status: 202 })
+    }
+    return null
+  })
+}
+
+export function mockRebaseExecution(
+  chatId: string,
+  executionId: string,
+  response: MockResult<PublishCapabilities>,
+) {
+  addFetchHandler((url, options) => {
+    if (
+      url === `/api/v1/chats/${chatId}/executions/${executionId}/rebase` &&
+      options.method === 'POST'
+    ) {
+      return toResponse(response)
     }
     return null
   })
@@ -759,4 +825,9 @@ export function setupFetchMock() {
 function hasBearerToken(headers: HeadersInit | undefined): boolean {
   const value = new Headers(headers).get('authorization')
   return value === 'Bearer test-access-token'
+}
+
+function toResponse<T>(result: MockResult<T>): Response {
+  const value = typeof result === 'function' ? (result as () => Response | T)() : result
+  return value instanceof Response ? value : jsonResponse(value)
 }

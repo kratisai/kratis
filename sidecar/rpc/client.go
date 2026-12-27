@@ -167,6 +167,9 @@ type Client struct {
 	// publishingMu ensures at most one publish operation runs per client
 	publishingMu sync.Mutex
 
+	// supportsMergeTreeWriteTree overrides the git capability probe in tests.
+	supportsMergeTreeWriteTree func(workspace string, cmdEnv []string) bool
+
 	// debug gates sidecar-internal diagnostics out of env.output (they always
 	// remain in the Go log)
 	debug bool

@@ -47,6 +47,7 @@ beforeEach(() => {
 function makeCapabilities(overrides: Partial<PublishCapabilities> = {}): PublishCapabilities {
   return {
     canCreateRepository: false,
+    canEscalateToAgent: true,
     changeSet: {
       additions: 20,
       deletions: 5,
@@ -59,6 +60,8 @@ function makeCapabilities(overrides: Partial<PublishCapabilities> = {}): Publish
     hasUncommittedChanges: false,
     incomingCommits: 0,
     newRepo: false,
+    rebaseConflictPaths: [],
+    rebaseVerdict: 'NOT_NEEDED',
     repositoryType: 'GITHUB',
     stats: {
       additions: 20,
@@ -69,7 +72,6 @@ function makeCapabilities(overrides: Partial<PublishCapabilities> = {}): Publish
       stagedFiles: 0,
       unstagedFiles: 0,
     },
-    status: 'UP_TO_DATE',
     suggestedBody: 'Summary of changes.',
     suggestedTitle: 'feat: new feature',
     supportsPullRequests: true,
@@ -169,7 +171,7 @@ describe('PublishModal', () => {
     expect(screen.getAllByRole('button', { name: /close/i }).length).toBeGreaterThan(0)
   })
 
-  it('refetches capabilities after a publish and shows the fresh zero state', async () => {
+  it('keeps the published outcome when the post-publish refetch reports no changes', async () => {
     const noChanges = makeCapabilities({
       changeSet: { additions: 0, deletions: 0, digest: 'digest-empty', files: [] },
       commitCount: 0,
@@ -183,7 +185,8 @@ describe('PublishModal', () => {
         unstagedFiles: 0,
       },
     })
-    vi.spyOn(publishApi, 'fetchPublishCapabilities')
+    const capabilitiesSpy = vi
+      .spyOn(publishApi, 'fetchPublishCapabilities')
       .mockResolvedValueOnce(makeCapabilities())
       .mockResolvedValueOnce(noChanges)
     vi.spyOn(publishApi, 'publishPullRequest').mockResolvedValue({
@@ -204,11 +207,11 @@ describe('PublishModal', () => {
       expect(screen.getByText(/pull request created successfully/i)).toBeInTheDocument()
     })
 
-    // Publish success invalidates the capabilities cache; the fresh sandbox answer replaces
-    // the stale data in place, without a reopen dance.
     await waitFor(() => {
-      expect(screen.getByText(/there are no changes to publish/i)).toBeInTheDocument()
+      expect(capabilitiesSpy).toHaveBeenCalledTimes(2)
     })
+    expect(screen.getByText(/pull request created successfully/i)).toBeInTheDocument()
+    expect(screen.queryByText(/there are no changes to publish/i)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /create pull request/i })).not.toBeInTheDocument()
   })
 
@@ -222,10 +225,10 @@ describe('PublishModal', () => {
         makeCapabilities({
           changeSet: { additions: 0, deletions: 0, digest: 'digest-stale', files: [] },
           incomingCommits: 1,
-          status: 'REBASE_REQUIRED',
+          rebaseVerdict: 'MECHANICAL',
         }),
       )
-      .mockResolvedValueOnce(makeCapabilities({ incomingCommits: 0, status: 'UP_TO_DATE' }))
+      .mockResolvedValueOnce(makeCapabilities({ incomingCommits: 0, rebaseVerdict: 'NOT_NEEDED' }))
 
     const { rerender } = renderModal()
     expect(await screen.findByText(/rebase required/i)).toBeInTheDocument()
@@ -245,7 +248,7 @@ describe('PublishModal', () => {
     vi.spyOn(publishApi, 'fetchPublishCapabilities').mockResolvedValue(
       makeCapabilities({
         incomingCommits: 3,
-        status: 'REBASE_REQUIRED',
+        rebaseVerdict: 'MECHANICAL',
       }),
     )
     const rebaseSpy = vi.spyOn(publishApi, 'rebaseExecution').mockResolvedValue(makeCapabilities())
@@ -274,7 +277,7 @@ describe('PublishModal', () => {
       resolveRefresh = resolve
     })
     vi.spyOn(publishApi, 'fetchPublishCapabilities')
-      .mockResolvedValueOnce(makeCapabilities({ incomingCommits: 3, status: 'REBASE_REQUIRED' }))
+      .mockResolvedValueOnce(makeCapabilities({ incomingCommits: 3, rebaseVerdict: 'MECHANICAL' }))
       .mockReturnValueOnce(refreshed)
     vi.spyOn(publishApi, 'rebaseExecution').mockResolvedValue(makeCapabilities())
 
@@ -292,7 +295,6 @@ describe('PublishModal', () => {
       ).toBeInTheDocument()
     })
 
-    expect(screen.queryByText(/rebase required before publish/i)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /create pull request/i })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /refreshing status/i })).toBeDisabled()
 
@@ -359,14 +361,14 @@ describe('PublishModal', () => {
     })
   })
 
-  it('renders error and handles rebase conflict escalation', async () => {
+  it('does not offer the agent for a 409 without a rebase error code', async () => {
     vi.spyOn(publishApi, 'fetchPublishCapabilities').mockResolvedValue(makeCapabilities())
     vi.spyOn(publishApi, 'publishPullRequest').mockRejectedValue(
       new ApiError('conflict on target branch', 409),
     )
     const rebaseRetestSpy = vi.spyOn(publishApi, 'requestRebaseAndRetest').mockResolvedValue()
 
-    renderModal({ executionStatus: 'IDLE' })
+    renderModal()
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /create pull request/i })).toBeInTheDocument()
@@ -378,17 +380,8 @@ describe('PublishModal', () => {
       expect(screen.getByText(/conflict on target branch/i)).toBeInTheDocument()
     })
 
-    const escalateBtn = screen.getByRole('button', { name: /ask agent to rebase & retest/i })
-    expect(escalateBtn).toBeInTheDocument()
-
-    fireEvent.click(escalateBtn)
-
-    await waitFor(() => {
-      expect(rebaseRetestSpy).toHaveBeenCalledWith(
-        'chat-123',
-        '9b3c2a3f-55b7-47a7-83ac-6b9c592f2a07',
-      )
-    })
+    expect(screen.queryByRole('button', { name: /ask the agent/i })).not.toBeInTheDocument()
+    expect(rebaseRetestSpy).not.toHaveBeenCalled()
   })
 
   it('keeps the rebase-and-retest prompt server-owned', () => {

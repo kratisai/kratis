@@ -723,13 +723,11 @@ public class SandboxExecutionService {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Execution not found");
             }
             requireTeamMembership(userId, execution.getChat().getTeam().getId());
-            if (execution.getStatus() == SandboxExecutionStatus.COMPLETED) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Execution has already halted");
-            }
             EnvironmentStatus envStatus = execution.getEnvironment().getStatus();
-            if (envStatus != EnvironmentStatus.CONNECTED
-                    && envStatus != EnvironmentStatus.SLEEPING
-                    && envStatus != EnvironmentStatus.PENDING_CONNECT) {
+            if (!RebaseEscalation.canEscalate(execution.getStatus(), envStatus)) {
+                if (execution.getStatus() == SandboxExecutionStatus.COMPLETED) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Execution has already halted");
+                }
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Environment is not connected or sleeping");
             }
             String branch = execution.getTargetBranch();
@@ -746,12 +744,7 @@ public class SandboxExecutionService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid git branch name");
         }
         String prompt = ciAutomationServiceProvider.getObject().rebaseAndRetestPrompt(baseBranch);
-        SteerOutcome outcome = steerOrWakeExecution(executionId, prompt);
-        if (outcome == SteerOutcome.SKIPPED) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "Execution is no longer in a state that can be steered");
-        }
-        return outcome;
+        return steerOrWakeExecution(executionId, prompt);
     }
 
     private List<CiSteeringPrompt.Failure> fetchFailedChecksBestEffort(UUID executionId) {

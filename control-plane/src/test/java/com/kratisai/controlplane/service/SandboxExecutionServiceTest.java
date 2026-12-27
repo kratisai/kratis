@@ -1395,7 +1395,7 @@ class SandboxExecutionServiceTest {
     }
 
     @Test
-    void rebaseAndRetest_reportsConflictWhenTheExecutionCanNoLongerBeSteered() {
+    void rebaseAndRetest_returnsSkippedWhenTheExecutionCanNoLongerBeSteered() {
         SandboxExecution execution = createTestExecution();
         execution.setStatus(SandboxExecutionStatus.RUNNING);
         execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
@@ -1405,10 +1405,10 @@ class SandboxExecutionServiceTest {
         execution.setTargetBranch("main");
         when(ciAutomationService.rebaseAndRetestPrompt("main")).thenReturn("rebase onto main and retest");
 
-        assertThatThrownBy(() -> sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId()))
-                .isInstanceOf(ResponseStatusException.class)
-                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
-                .isEqualTo(HttpStatus.CONFLICT);
+        SandboxExecutionService.SteerOutcome outcome =
+                sandboxExecutionService.rebaseAndRetest(USER_ID, CHAT_ID, execution.getId());
+
+        assertThat(outcome).isEqualTo(SandboxExecutionService.SteerOutcome.SKIPPED);
     }
 
     @Test

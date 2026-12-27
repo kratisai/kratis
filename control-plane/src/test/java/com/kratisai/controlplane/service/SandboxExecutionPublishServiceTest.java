@@ -36,6 +36,7 @@ import com.kratisai.controlplane.git.provider.RepoProviderRegistry;
 import com.kratisai.controlplane.model.ChangeSet;
 import com.kratisai.controlplane.model.ChatEntity;
 import com.kratisai.controlplane.model.CredentialType;
+import com.kratisai.controlplane.model.EnvironmentStatus;
 import com.kratisai.controlplane.model.ExecutionDiffSnapshot;
 import com.kratisai.controlplane.model.ExecutionEnvironment;
 import com.kratisai.controlplane.model.ModelProvider;
@@ -47,6 +48,7 @@ import com.kratisai.controlplane.model.RepositoryType;
 import com.kratisai.controlplane.model.RepositoryVisibility;
 import com.kratisai.controlplane.model.SandboxExecution;
 import com.kratisai.controlplane.model.SandboxExecutionActivity;
+import com.kratisai.controlplane.model.SandboxExecutionStatus;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.User;
 import com.kratisai.controlplane.model.event.SandboxExecutionActivityEvent;
@@ -54,6 +56,7 @@ import com.kratisai.controlplane.repository.*;
 import com.kratisai.controlplane.testsupport.llm.FakeChatModel;
 import com.kratisai.controlplane.testsupport.llm.PromptMatcher;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -238,7 +241,10 @@ class SandboxExecutionPublishServiceTest {
                         0,
                         false,
                         false,
-                        new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-empty")));
+                        new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-empty"),
+                        EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                        List.of(),
+                        0));
     }
 
     private void stubObserveWithChanges() throws Exception {
@@ -257,7 +263,10 @@ class SandboxExecutionPublishServiceTest {
                                 3,
                                 List.of(new EnvironmentConnectorResult.GitChangeSetFile(
                                         "src/App.tsx", GitDiffStatus.MODIFIED, 10, 2)),
-                                "digest-changes")));
+                                "digest-changes"),
+                        EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                        List.of(),
+                        0));
     }
 
     private void stubPublishSummary(String responseJson) {
@@ -338,7 +347,10 @@ class SandboxExecutionPublishServiceTest {
                 0,
                 false,
                 false,
-                new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-empty"));
+                new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-empty"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
 
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -368,7 +380,10 @@ class SandboxExecutionPublishServiceTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(15, 3, List.of(), "digest-single"));
+                new EnvironmentConnectorResult.GitChangeSetStats(15, 3, List.of(), "digest-single"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
 
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -417,7 +432,10 @@ class SandboxExecutionPublishServiceTest {
                         5,
                         List.of(new EnvironmentConnectorResult.GitChangeSetFile(
                                 "README.md", GitDiffStatus.MODIFIED, 20, 5)),
-                        "digest-multi"));
+                        "digest-multi"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
 
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -469,7 +487,10 @@ class SandboxExecutionPublishServiceTest {
                                         "src/App.tsx", GitDiffStatus.ADDED, 30, 10),
                                 new EnvironmentConnectorResult.GitChangeSetFile(
                                         "src/New.tsx", GitDiffStatus.ADDED, 15, 2)),
-                        "digest-files"));
+                        "digest-files"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
 
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -510,7 +531,10 @@ class SandboxExecutionPublishServiceTest {
                         12,
                         List.of(new EnvironmentConnectorResult.GitChangeSetFile(
                                 "src/App.tsx", GitDiffStatus.MODIFIED, 30, 10)),
-                        "digest-multi"));
+                        "digest-multi"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
 
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -547,7 +571,10 @@ class SandboxExecutionPublishServiceTest {
                         2,
                         List.of(new EnvironmentConnectorResult.GitChangeSetFile(
                                 "README.md", GitDiffStatus.MODIFIED, 10, 2)),
-                        "digest-ai-fail"));
+                        "digest-ai-fail"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
 
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -586,7 +613,10 @@ class SandboxExecutionPublishServiceTest {
                         2,
                         List.of(new EnvironmentConnectorResult.GitChangeSetFile(
                                 "src/App.tsx", GitDiffStatus.MODIFIED, 10, 2)),
-                        "digest-no-model"));
+                        "digest-no-model"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
 
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -614,7 +644,10 @@ class SandboxExecutionPublishServiceTest {
                 0,
                 true,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(10, 5, List.of(), "d1"));
+                new EnvironmentConnectorResult.GitChangeSetStats(10, 5, List.of(), "d1"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs1);
@@ -631,7 +664,10 @@ class SandboxExecutionPublishServiceTest {
                 3,
                 true,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(12, 4, List.of(), "d2"));
+                new EnvironmentConnectorResult.GitChangeSetStats(12, 4, List.of(), "d2"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs2);
@@ -681,7 +717,10 @@ class SandboxExecutionPublishServiceTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(5, 1, List.of(), "d"));
+                new EnvironmentConnectorResult.GitChangeSetStats(5, 1, List.of(), "d"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
 
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -752,7 +791,10 @@ class SandboxExecutionPublishServiceTest {
                 0,
                 false,
                 false,
-                new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-empty"));
+                new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-empty"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs);
@@ -791,7 +833,10 @@ class SandboxExecutionPublishServiceTest {
                 0,
                 false,
                 false,
-                new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-empty"));
+                new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-empty"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
 
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -822,7 +867,10 @@ class SandboxExecutionPublishServiceTest {
                 0,
                 false,
                 false,
-                new EnvironmentConnectorResult.GitChangeSetStats(12, 3, List.of(featureFile), "digest-feature"));
+                new EnvironmentConnectorResult.GitChangeSetStats(12, 3, List.of(featureFile), "digest-feature"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
 
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -851,7 +899,10 @@ class SandboxExecutionPublishServiceTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(5, 1, List.of(), "d"));
+                new EnvironmentConnectorResult.GitChangeSetStats(5, 1, List.of(), "d"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
 
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
@@ -1753,7 +1804,10 @@ class SandboxExecutionPublishServiceTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest-republish"));
+                new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest-republish"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs);
@@ -1901,7 +1955,10 @@ class SandboxExecutionPublishServiceTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest"));
+                new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs);
@@ -2210,7 +2267,10 @@ class SandboxExecutionPublishServiceTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest-merged-2"));
+                new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest-merged-2"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs);
@@ -2288,7 +2348,10 @@ class SandboxExecutionPublishServiceTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest-merged"));
+                new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest-merged"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs);
@@ -2349,7 +2412,10 @@ class SandboxExecutionPublishServiceTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(1, 0, List.of(), "digest-open"));
+                new EnvironmentConnectorResult.GitChangeSetStats(1, 0, List.of(), "digest-open"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs);
@@ -2711,5 +2777,134 @@ class SandboxExecutionPublishServiceTest {
         verify(activityRepository).save(existingActivity);
         assertThat(existingActivity.getStatus()).isEqualTo(ActivityStatus.COMPLETED);
         verify(eventPublisher).publishEvent(any(SandboxExecutionActivityEvent.class));
+    }
+
+    private EnvironmentConnectorResult.GitObservePublish observeResult(
+            EnvironmentConnectorResult.RebaseVerdict verdict, List<String> conflictPaths) {
+        int incoming = verdict == EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED ? 0 : 1;
+        return new EnvironmentConnectorResult.GitObservePublish(
+                "main",
+                "sha-main",
+                incoming == 0,
+                incoming,
+                0,
+                false,
+                false,
+                new EnvironmentConnectorResult.GitChangeSetStats(0, 0, List.of(), "digest-observe"),
+                verdict,
+                conflictPaths,
+                0);
+    }
+
+    @Test
+    void getPublishCapabilities_mapsEveryRebaseVerdict() throws Exception {
+        stubExecutionLookup();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        for (EnvironmentConnectorResult.RebaseVerdict connectorVerdict :
+                EnvironmentConnectorResult.RebaseVerdict.values()) {
+            List<String> paths = connectorVerdict == EnvironmentConnectorResult.RebaseVerdict.AGENT
+                    ? List.of("README.md")
+                    : List.of();
+            when(environmentRpcClient.request(
+                            eq(envId),
+                            any(EnvironmentRpcPayload.GitObservePublish.class),
+                            anyLong(),
+                            eq(TimeUnit.SECONDS)))
+                    .thenReturn(observeResult(connectorVerdict, paths));
+
+            PublishCapabilitiesDto caps = service.getPublishCapabilities(userId, chatId, executionId);
+
+            assertThat(caps.rebaseVerdict())
+                    .as("connector verdict %s", connectorVerdict)
+                    .isEqualTo(PublishCapabilitiesDto.RebaseVerdict.valueOf(connectorVerdict.name()));
+            assertThat(caps.rebaseConflictPaths()).isEqualTo(paths);
+        }
+    }
+
+    @Test
+    void getPublishCapabilities_conflictPathsAreCopiedDefensively() throws Exception {
+        stubExecutionLookup();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        List<String> mutablePaths = new ArrayList<>(List.of("a.txt"));
+        when(environmentRpcClient.request(
+                        eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
+                .thenReturn(observeResult(EnvironmentConnectorResult.RebaseVerdict.AGENT, mutablePaths));
+
+        PublishCapabilitiesDto caps = service.getPublishCapabilities(userId, chatId, executionId);
+
+        mutablePaths.add("b.txt");
+        assertThat(caps.rebaseConflictPaths()).containsExactly("a.txt");
+    }
+
+    @Test
+    void getPublishCapabilities_canEscalateToAgent_trueForIdleConnected() throws Exception {
+        stubExecutionLookup();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
+        when(environmentRpcClient.request(
+                        eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
+                .thenReturn(observeResult(EnvironmentConnectorResult.RebaseVerdict.AGENT, List.of("a.txt")));
+
+        PublishCapabilitiesDto caps = service.getPublishCapabilities(userId, chatId, executionId);
+
+        assertThat(caps.canEscalateToAgent()).isTrue();
+    }
+
+    @Test
+    void getPublishCapabilities_canEscalateToAgent_trueForSleeping() throws Exception {
+        stubExecutionLookup();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
+        when(environmentRpcClient.request(
+                        eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
+                .thenAnswer(invocation -> {
+                    execution.getEnvironment().setStatus(EnvironmentStatus.SLEEPING);
+                    return observeResult(EnvironmentConnectorResult.RebaseVerdict.AGENT, List.of());
+                });
+
+        PublishCapabilitiesDto caps = service.getPublishCapabilities(userId, chatId, executionId);
+
+        assertThat(caps.canEscalateToAgent()).isTrue();
+    }
+
+    @Test
+    void getPublishCapabilities_canEscalateToAgent_falseForCompleted() throws Exception {
+        stubExecutionLookup();
+        execution.setStatus(SandboxExecutionStatus.COMPLETED);
+        execution.getEnvironment().setStatus(EnvironmentStatus.CONNECTED);
+        when(environmentRpcClient.request(
+                        eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
+                .thenReturn(observeResult(EnvironmentConnectorResult.RebaseVerdict.AGENT, List.of()));
+
+        PublishCapabilitiesDto caps = service.getPublishCapabilities(userId, chatId, executionId);
+
+        assertThat(caps.canEscalateToAgent()).isFalse();
+    }
+
+    @Test
+    void rebase_stashConflictIsClassifiedAsRebaseConflict() throws Exception {
+        stubExecutionLookup();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        when(environmentRpcClient.request(
+                        eq(envId), any(EnvironmentRpcPayload.GitRebase.class), anyLong(), eq(TimeUnit.SECONDS)))
+                .thenThrow(new EnvironmentRpcClient.EnvironmentRpcException(
+                        -32001, "STASH_CONFLICT: conflict in README.md"));
+
+        assertThatThrownBy(() -> service.rebase(userId, chatId, executionId))
+                .isInstanceOf(PublishException.class)
+                .hasFieldOrPropertyWithValue("errorCode", PublishException.ErrorCode.REBASE_CONFLICT);
+    }
+
+    @Test
+    void rebase_nonConflictErrorIsRemoteUnavailable() throws Exception {
+        stubExecutionLookup();
+        execution.setStatus(SandboxExecutionStatus.IDLE);
+        when(environmentRpcClient.request(
+                        eq(envId), any(EnvironmentRpcPayload.GitRebase.class), anyLong(), eq(TimeUnit.SECONDS)))
+                .thenThrow(new EnvironmentRpcClient.EnvironmentRpcException(-32001, "network down"));
+
+        assertThatThrownBy(() -> service.rebase(userId, chatId, executionId))
+                .isInstanceOf(PublishException.class)
+                .hasFieldOrPropertyWithValue("errorCode", PublishException.ErrorCode.GIT_REMOTE_UNAVAILABLE);
     }
 }

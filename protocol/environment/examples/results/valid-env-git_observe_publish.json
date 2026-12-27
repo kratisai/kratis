@@ -20,7 +20,10 @@
           "deletions": 2
         }
       ]
-    }
+    },
+    "rebaseVerdict": "NOT_NEEDED",
+    "rebaseConflictPaths": [],
+    "localCommitCount": 0
   },
   "id": 101
 }

@@ -5,6 +5,7 @@ import com.kratisai.controlplane.api.restdto.SandboxExecutionDto;
 import com.kratisai.controlplane.api.restdto.SteerExecutionRequest;
 import com.kratisai.controlplane.config.SecurityUtil;
 import com.kratisai.controlplane.service.SandboxExecutionService;
+import com.kratisai.controlplane.service.SandboxExecutionService.SteerOutcome;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -76,8 +77,14 @@ public class ChatExecutionController {
                     + "default base branch, resolve conflicts, and re-run tests after a publish conflict")
     public ResponseEntity<Void> rebaseAndRetest(@PathVariable UUID chatId, @PathVariable UUID executionId) {
         UUID userId = SecurityUtil.getCurrentUserId();
-        sandboxExecutionService.rebaseAndRetest(userId, chatId, executionId);
-        return ResponseEntity.accepted().build();
+        SteerOutcome outcome = sandboxExecutionService.rebaseAndRetest(userId, chatId, executionId);
+        HttpStatus status =
+                switch (outcome) {
+                    case DISPATCHED, QUEUED -> HttpStatus.ACCEPTED;
+                    case SKIPPED -> HttpStatus.CONFLICT;
+                    case WAKE_FAILED -> HttpStatus.SERVICE_UNAVAILABLE;
+                };
+        return ResponseEntity.status(status).build();
     }
 
     @PostMapping("/{chatId}/executions/{executionId}/halt")

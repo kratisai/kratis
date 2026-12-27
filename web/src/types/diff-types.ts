@@ -1,3 +1,10 @@
+export interface ChangeSetSummaryDto {
+  additions: number
+  deletions: number
+  digest: string
+  files: ChangeSetFileDto[]
+}
+
 export interface DiffCommentDraft {
   codeSnippet?: string
   comment: string
@@ -45,6 +52,7 @@ export type GitDiffStatus = 'ADDED' | 'DELETED' | 'MODIFIED' | 'RENAMED'
 
 export interface PublishCapabilities {
   canCreateRepository: boolean
+  canEscalateToAgent: boolean
   changeSet?: ChangeSetSummaryDto
   commitCount?: number
   defaultBaseBranch: string
@@ -55,9 +63,10 @@ export interface PublishCapabilities {
   previousPrMerged?: boolean
   publishedBranch?: string
   publishedPrs?: PublishedPr[]
+  rebaseConflictPaths: string[]
+  rebaseVerdict: RebaseVerdict
   repositoryType: string
   stats: PublishStats
-  status?: PublishStatus
   suggestedBody: string
   suggestedNewBranch?: string
   suggestedRepositoryName?: string
@@ -116,18 +125,17 @@ export interface SteerExecutionRequest {
   prompt?: string
 }
 
+export interface TargetDto {
+  branchName?: string
+  kind: TargetKind
+  prNumber?: number
+}
+
 interface ChangeSetFileDto {
   additions: number
   deletions: number
   path: string
   status: string
-}
-
-interface ChangeSetSummaryDto {
-  additions: number
-  deletions: number
-  digest: string
-  files: ChangeSetFileDto[]
 }
 
 interface PublishedPr {
@@ -151,19 +159,13 @@ interface PublishStats {
   unstagedFiles: number
 }
 
-type PublishStatus = 'REBASE_REQUIRED' | 'UP_TO_DATE'
+type RebaseVerdict = 'AGENT' | 'MECHANICAL' | 'NOT_NEEDED' | 'UNKNOWN'
 
 interface SteerCommentDto {
   codeSnippet?: string
   comment: string
   line?: number
   path: string
-}
-
-interface TargetDto {
-  branchName?: string
-  kind: TargetKind
-  prNumber?: number
 }
 
 type TargetKind = 'OPEN_PR' | 'OPEN_PR_NEW_BRANCH' | 'UPDATE_PR'
