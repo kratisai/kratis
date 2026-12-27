@@ -52,14 +52,17 @@ To run from source without building a Docker image (JVM mode), use the dev quick
 Build the image locally, transfer it to a test host, and run the compose stack there:
 
 ```bash
-# 1. Build locally (see Option 3 above)
+# 1. Build locally (see Option 3 above) - only the local arch.
 docker build -f build/Dockerfile.runner-base -t ghcr.io/kratisai/kratis-runner-base:latest .
 docker build -f build/Dockerfile.control-plane -t ghcr.io/kratisai/kratis:latest .
 
-# 2. Transfer the images to the remote host (or push to a registry and pull there)
+# 2. smoke-test the local image, using the local arch.
+./build/smoke-test-image.sh ghcr.io/kratisai/kratis:latest 240
+
+# 3. Transfer the images to the remote host (or push to a registry and pull there) - must match the build arch.
 docker save ghcr.io/kratisai/kratis:latest ghcr.io/kratisai/kratis-runner-base:latest | ssh deploy-host docker load
 
-# 3. On the remote host, run the stack
+# 4. On the remote host, run the stack
 ssh deploy-host
 git clone https://github.com/kratisai/kratis && cd kratis/deploy
 cp .env.example .env   # set JWT_SECRET (32+ characters) and DB_PASSWORD

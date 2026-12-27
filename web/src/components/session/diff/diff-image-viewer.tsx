@@ -1,7 +1,8 @@
-import { AlertCircle, GripVertical, Loader2, Maximize, ZoomIn, ZoomOut } from 'lucide-react'
+import { AlertCircle, GripVertical, Loader2, Maximize, X, ZoomIn, ZoomOut } from 'lucide-react'
 import {
   type CSSProperties,
-  type KeyboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type SyntheticEvent,
   useCallback,
@@ -14,7 +15,7 @@ import {
 import type { DiffSummaryFileDto, GitDiffStatus } from '@/types/diff-types'
 
 import { Button } from '@/components/ui/button'
-import { MAX_ZOOM, MIN_ZOOM, useImageZoom } from '@/hooks/use-image-zoom'
+import { MAX_ZOOM, MIN_ZOOM, type PanOffset, useImageZoom } from '@/hooks/use-image-zoom'
 import { fetchDiffImage } from '@/lib/diff-api'
 import { cn } from '@/lib/utils'
 
@@ -33,13 +34,21 @@ export interface DiffImageViewerProps {
 
 export type ImageComparisonMode = (typeof MODES)[number]['id']
 
+/** Delay before a plain click activates the fullscreen panel, so double-click-to-zoom still wins. */
+const CLICK_ACTIVATE_DELAY = 250
+/** Matches the symmetric `p-4` padding on the overlay content container. */
+const STAGE_PADDING_PX = 16
+const INLINE_VIEWPORT_CLASS = 'relative h-80 w-full overflow-hidden sm:h-96'
+const FULLSCREEN_VIEWPORT_CLASS = 'relative min-h-0 w-full flex-1 overflow-hidden'
+
 interface ImageDimensions {
   height: number
   width: number
 }
 
-type ImageSide = 'new' | 'old'
+type ImageRefCallback = (node: HTMLImageElement | null) => void
 
+type ImageSide = 'new' | 'old'
 interface LoadedImage {
   size: number
   url: string
@@ -50,6 +59,17 @@ interface SideImageState {
   image: LoadedImage | null
   loading: boolean
 }
+
+interface StageInteractions {
+  onClick: (event: ReactMouseEvent<HTMLDivElement>) => void
+  onDoubleClick: (event: ReactMouseEvent<HTMLDivElement>) => void
+  onPointerCancel: (event: ReactPointerEvent<HTMLDivElement>) => void
+  onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void
+  onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void
+  onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void
+}
+
+type ViewportRefCallback = (node: HTMLDivElement | null) => void
 
 function useDiffImageSide(
   chatId: string,
@@ -94,6 +114,51 @@ function useDiffImageSide(
   return { error, image, loading }
 }
 
+function useStageClickActivation(
+  onSingleClick: (() => void) | undefined,
+  zoom: number,
+  onDoubleClick: (event: ReactMouseEvent<HTMLDivElement>) => void,
+): Pick<StageInteractions, 'onClick' | 'onDoubleClick'> {
+  const timerRef = useRef<null | number>(null)
+  const onSingleClickRef = useRef(onSingleClick)
+  const zoomRef = useRef(zoom)
+  onSingleClickRef.current = onSingleClick
+  zoomRef.current = zoom
+  const clearPendingTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [])
+  useEffect(() => {
+    if (!onSingleClick || zoom > MIN_ZOOM) {
+      clearPendingTimer()
+    }
+  }, [clearPendingTimer, onSingleClick, zoom])
+  useEffect(() => clearPendingTimer, [clearPendingTimer])
+  const onClick = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      if (!onSingleClick || zoom > MIN_ZOOM) return
+      if (event.target instanceof Element && event.target.closest('button')) return
+      if (timerRef.current !== null) return
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null
+        if (!onSingleClickRef.current || zoomRef.current > MIN_ZOOM) return
+        onSingleClickRef.current()
+      }, CLICK_ACTIVATE_DELAY)
+    },
+    [onSingleClick, zoom],
+  )
+  const handleDoubleClick = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      clearPendingTimer()
+      onDoubleClick(event)
+    },
+    [clearPendingTimer, onDoubleClick],
+  )
+  return { onClick, onDoubleClick: handleDoubleClick }
+}
+
 const STATUS_LABELS: Record<GitDiffStatus, string> = {
   ADDED: 'Added',
   DELETED: 'Deleted',
@@ -114,7 +179,43 @@ const DIFFERENCE_WRAPPER_STYLE: CSSProperties = {
   filter: 'sepia(1) saturate(8) hue-rotate(-25deg) brightness(1.5) contrast(1.2)',
 }
 
-const VIEWPORT_CLASS = 'relative h-80 w-full overflow-hidden sm:h-96'
+interface StageBaseProps {
+  cursorClass: string
+  dimensions: Partial<Record<ImageSide, ImageDimensions>>
+  interactions: StageInteractions
+  needsNew: boolean
+  needsOld: boolean
+  newImage: LoadedImage | null
+  newImageRef: ImageRefCallback
+  newSideLoading: boolean
+  newViewportRef: ViewportRefCallback
+  oldImage: LoadedImage | null
+  oldImageRef: ImageRefCallback
+  oldSideLoading: boolean
+  oldViewportRef: ViewportRefCallback
+  onImageError: () => void
+  onImageLoad: (side: ImageSide, event: SyntheticEvent<HTMLImageElement>) => void
+  onionOpacity: number
+  onOnionOpacityChange: (value: number) => void
+  onSliderPositionChange: (value: number) => void
+  pan: PanOffset
+  path: string
+  sliderPosition: number
+  transformStyle: CSSProperties
+  viewportClassName: string
+  zoom: number
+}
+
+interface ViewportImageProps {
+  alt: string
+  className?: string
+  imageRef: ImageRefCallback
+  onError: () => void
+  onLoad: (event: SyntheticEvent<HTMLImageElement>) => void
+  src: string
+  style?: CSSProperties
+  testId: string
+}
 
 export function DiffImageViewer({ chatId, executionId, file }: DiffImageViewerProps) {
   const { newImageSha, oldImageSha, path, status } = file
@@ -125,6 +226,7 @@ export function DiffImageViewer({ chatId, executionId, file }: DiffImageViewerPr
   const [mode, setMode] = useState<ImageComparisonMode>('side-by-side')
   const [sliderPosition, setSliderPosition] = useState(50)
   const [onionOpacity, setOnionOpacity] = useState(50)
+  const [isFullscreen, setIsFullscreen] = useState(false)
   const oldSide = useDiffImageSide(chatId, executionId, path, 'old', oldImageSha, needsOld)
   const newSide = useDiffImageSide(chatId, executionId, path, 'new', newImageSha, needsNew)
   const oldImage = oldSide.image
@@ -132,11 +234,9 @@ export function DiffImageViewer({ chatId, executionId, file }: DiffImageViewerPr
   const [dimensions, setDimensions] = useState<Partial<Record<ImageSide, ImageDimensions>>>({})
   const [decodeError, setDecodeError] = useState<null | string>(null)
   const error = oldSide.error ?? newSide.error ?? decodeError
-  const sliderDragRef = useRef(false)
-  const stageRef = useRef<HTMLDivElement | null>(null)
 
+  const zoomApi = useImageZoom({ enabled: Boolean(oldImage || newImage) })
   const {
-    atDefault,
     createImageRef,
     createViewportRef,
     handleDoubleClick,
@@ -148,21 +248,12 @@ export function DiffImageViewer({ chatId, executionId, file }: DiffImageViewerPr
     resetView,
     zoom,
     zoomIn,
-    zoomOut,
-    zoomPercent,
-  } = useImageZoom({ enabled: Boolean(oldImage || newImage) })
+  } = zoomApi
 
   const oldViewportRef = useMemo(() => createViewportRef(), [createViewportRef])
   const newViewportRef = useMemo(() => createViewportRef(), [createViewportRef])
   const oldImageRef = useMemo(() => createImageRef(), [createImageRef])
   const newImageRef = useMemo(() => createImageRef(), [createImageRef])
-  const setOverlayViewport = useCallback(
-    (node: HTMLDivElement | null) => {
-      stageRef.current = node
-      newViewportRef(node)
-    },
-    [newViewportRef],
-  )
 
   useEffect(() => {
     resetView()
@@ -194,6 +285,25 @@ export function DiffImageViewer({ chatId, executionId, file }: DiffImageViewerPr
     if (!canCompare) setMode('side-by-side')
   }, [canCompare])
 
+  const closeLightbox = useCallback(() => {
+    resetView()
+    setIsFullscreen(false)
+  }, [resetView])
+
+  useEffect(() => {
+    if (!isFullscreen) return
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') closeLightbox()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [closeLightbox, isFullscreen])
+
   const isInitialLoading = !error && !oldImage && !newImage && (oldSide.loading || newSide.loading)
   const isOverlayLoading =
     !error &&
@@ -202,8 +312,6 @@ export function DiffImageViewer({ chatId, executionId, file }: DiffImageViewerPr
     (!oldImage || !newImage) &&
     (oldSide.loading || newSide.loading)
   const isLoading = isInitialLoading || isOverlayLoading
-  const showOldPane = Boolean(oldImage) || (needsOld && oldSide.loading)
-  const showNewPane = Boolean(newImage) || (needsNew && newSide.loading)
 
   const handleImageLoad = (side: ImageSide, event: SyntheticEvent<HTMLImageElement>) => {
     const { naturalHeight, naturalWidth } = event.currentTarget
@@ -219,56 +327,43 @@ export function DiffImageViewer({ chatId, executionId, file }: DiffImageViewerPr
     setDecodeError('Failed to decode image.')
   }
 
-  const updateSliderFromClientX = (clientX: number) => {
-    const rect = stageRef.current?.getBoundingClientRect()
-    if (!rect || rect.width <= 0) return
-    const percent = ((clientX - rect.left) / rect.width) * 100
-    setSliderPosition(Math.min(100, Math.max(0, percent)))
-  }
+  const openLightbox = useCallback(() => {
+    resetView()
+    setIsFullscreen(true)
+  }, [resetView])
 
-  const handleSliderPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (zoom > MIN_ZOOM || event.button !== 0) return
-    event.preventDefault()
-    event.currentTarget.setPointerCapture(event.pointerId)
-    sliderDragRef.current = true
-    updateSliderFromClientX(event.clientX)
-  }
+  const zoomFromFit = useCallback(() => {
+    zoomIn()
+  }, [zoomIn])
 
-  const handleSliderPointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (!sliderDragRef.current) return
-    updateSliderFromClientX(event.clientX)
-  }
+  const inlineActivation = useStageClickActivation(
+    isFullscreen ? undefined : openLightbox,
+    zoom,
+    handleDoubleClick,
+  )
+  const lightboxActivation = useStageClickActivation(
+    isFullscreen ? zoomFromFit : undefined,
+    zoom,
+    handleDoubleClick,
+  )
 
-  const handleSliderPointerEnd = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (!sliderDragRef.current) return
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    sliderDragRef.current = false
-  }
+  const cursorClass = viewportCursorClass(zoom, isDragging)
 
-  const handleSliderKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    const step = event.shiftKey ? 10 : 1
-    switch (event.key) {
-      case 'ArrowDown':
-      case 'ArrowLeft':
-        event.preventDefault()
-        setSliderPosition((value) => Math.max(0, value - step))
-        break
-      case 'ArrowRight':
-      case 'ArrowUp':
-        event.preventDefault()
-        setSliderPosition((value) => Math.min(100, value + step))
-        break
-      case 'End':
-        event.preventDefault()
-        setSliderPosition(100)
-        break
-      case 'Home':
-        event.preventDefault()
-        setSliderPosition(0)
-        break
-    }
+  const inlineInteractions: StageInteractions = {
+    onClick: inlineActivation.onClick,
+    onDoubleClick: inlineActivation.onDoubleClick,
+    onPointerCancel: handlePointerEnd,
+    onPointerDown: handlePointerDown,
+    onPointerMove: handlePointerMove,
+    onPointerUp: handlePointerEnd,
+  }
+  const lightboxInteractions: StageInteractions = {
+    onClick: lightboxActivation.onClick,
+    onDoubleClick: lightboxActivation.onDoubleClick,
+    onPointerCancel: handlePointerEnd,
+    onPointerDown: handlePointerDown,
+    onPointerMove: handlePointerMove,
+    onPointerUp: handlePointerEnd,
   }
 
   const transformStyle: CSSProperties = {
@@ -276,8 +371,32 @@ export function DiffImageViewer({ chatId, executionId, file }: DiffImageViewerPr
     transformOrigin: 'center center',
   }
 
-  const viewportCursorClass =
-    zoom > MIN_ZOOM ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'
+  const stageProps: StageBaseProps = {
+    cursorClass,
+    dimensions,
+    interactions: inlineInteractions,
+    needsNew,
+    needsOld,
+    newImage,
+    newImageRef,
+    newSideLoading: newSide.loading,
+    newViewportRef,
+    oldImage,
+    oldImageRef,
+    oldSideLoading: oldSide.loading,
+    oldViewportRef,
+    onImageError: handleImageError,
+    onImageLoad: handleImageLoad,
+    onionOpacity,
+    onOnionOpacityChange: setOnionOpacity,
+    onSliderPositionChange: setSliderPosition,
+    pan,
+    path,
+    sliderPosition,
+    transformStyle,
+    viewportClassName: INLINE_VIEWPORT_CLASS,
+    zoom,
+  }
 
   const dimensionText = formatDimensionComparison(dimensions.old, dimensions.new)
   const sizeText = formatSizeComparison(oldImage?.size, newImage?.size)
@@ -285,131 +404,42 @@ export function DiffImageViewer({ chatId, executionId, file }: DiffImageViewerPr
 
   return (
     <div data-testid="diff-image-viewer">
-      <div className="border-border/40 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
-        <div
-          aria-label="Image comparison mode"
-          className="bg-muted inline-flex flex-wrap items-center gap-0.5 rounded-md p-0.5 text-xs"
-          role="tablist"
-        >
-          {MODES.map((candidate) => {
-            const disabled = !canCompare && candidate.id !== 'side-by-side'
-            return (
-              <button
-                aria-selected={mode === candidate.id}
-                className={cn(
-                  'rounded px-2 py-1 text-xs font-medium transition-colors',
-                  mode === candidate.id
-                    ? 'bg-background text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground',
-                  disabled && 'cursor-not-allowed opacity-40',
-                )}
-                data-testid={`image-mode-${candidate.id}`}
-                disabled={disabled}
-                key={candidate.id}
-                onClick={() => setMode(candidate.id)}
-                role="tab"
-                title={
-                  disabled ? 'Comparison modes require both before and after images' : undefined
-                }
-                type="button"
-              >
-                {candidate.label}
-              </button>
-            )
-          })}
+      <div inert={isFullscreen}>
+        <div className="border-border/40 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+          <ModeTabs canCompare={canCompare} mode={mode} onModeChange={setMode} />
+          <ZoomControls zoomApi={zoomApi} />
         </div>
 
         <div
-          aria-label="Image zoom controls"
-          className="bg-background border-border text-muted-foreground flex shrink-0 items-center gap-0.5 rounded-md border p-0.5 shadow-sm"
-          role="toolbar"
+          className="text-muted-foreground flex flex-wrap items-center gap-1.5 border-b px-3 py-1.5 font-mono text-[10px]"
+          data-testid="image-metadata-bar"
         >
-          <Button
-            aria-label="Zoom out"
-            className="h-7 w-7"
-            disabled={zoom <= MIN_ZOOM}
-            onClick={zoomOut}
-            size="icon"
-            type="button"
-            variant="ghost"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </Button>
           <span
-            aria-live="polite"
-            className="text-foreground min-w-12 px-1 text-center text-xs font-medium tabular-nums"
-            data-testid="image-zoom-badge"
+            className="bg-primary/10 text-primary rounded px-1.5 py-0.5 font-semibold uppercase"
+            data-testid="image-status-badge"
           >
-            {zoomPercent}%
+            {STATUS_LABELS[status]}
           </span>
-          <Button
-            aria-label="Zoom in"
-            className="h-7 w-7"
-            disabled={zoom >= MAX_ZOOM}
-            onClick={zoomIn}
-            size="icon"
-            type="button"
-            variant="ghost"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            aria-label="Zoom to 100% (1:1)"
-            className="h-7 px-1.5 text-[11px]"
-            disabled={atDefault}
-            onClick={resetView}
-            size="sm"
-            title="100% (1:1)"
-            type="button"
-            variant="ghost"
-          >
-            1:1
-          </Button>
-          <Button
-            aria-label="Fit to container"
-            className="h-7 gap-1 px-1.5 text-[11px]"
-            disabled={atDefault}
-            onClick={resetView}
-            size="sm"
-            title="Fit to container"
-            type="button"
-            variant="ghost"
-          >
-            <Maximize className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Fit</span>
-          </Button>
+          {dimensionText && (
+            <span
+              className="bg-muted text-foreground rounded px-1.5 py-0.5"
+              data-testid="image-dimensions-badge"
+            >
+              {dimensionText}
+            </span>
+          )}
+          {sizeText && (
+            <span
+              className="bg-muted text-foreground rounded px-1.5 py-0.5"
+              data-testid="image-size-badge"
+            >
+              {sizeText}
+            </span>
+          )}
+          <span className="ml-auto hidden text-[10px] tracking-wide uppercase sm:inline">
+            {activeModeLabel}
+          </span>
         </div>
-      </div>
-
-      <div
-        className="text-muted-foreground flex flex-wrap items-center gap-1.5 border-b px-3 py-1.5 font-mono text-[10px]"
-        data-testid="image-metadata-bar"
-      >
-        <span
-          className="bg-primary/10 text-primary rounded px-1.5 py-0.5 font-semibold uppercase"
-          data-testid="image-status-badge"
-        >
-          {STATUS_LABELS[status]}
-        </span>
-        {dimensionText && (
-          <span
-            className="bg-muted text-foreground rounded px-1.5 py-0.5"
-            data-testid="image-dimensions-badge"
-          >
-            {dimensionText}
-          </span>
-        )}
-        {sizeText && (
-          <span
-            className="bg-muted text-foreground rounded px-1.5 py-0.5"
-            data-testid="image-size-badge"
-          >
-            {sizeText}
-          </span>
-        )}
-        <span className="ml-auto hidden text-[10px] tracking-wide uppercase sm:inline">
-          {activeModeLabel}
-        </span>
       </div>
 
       {isLoading && (
@@ -433,183 +463,25 @@ export function DiffImageViewer({ chatId, executionId, file }: DiffImageViewerPr
         </div>
       )}
 
-      {!isLoading && !error && mode === 'side-by-side' && (
-        <div
-          className={cn('grid grid-cols-1', showOldPane && showNewPane && 'md:grid-cols-2')}
-          data-testid="image-side-by-side"
-        >
-          {oldImage && (
-            <div className="border-border/40 relative min-w-0 border-b md:border-r md:border-b-0">
-              <PaneLabel side="old" />
-              <div
-                className={cn(VIEWPORT_CLASS, viewportCursorClass, 'touch-none select-none')}
-                data-testid="image-viewport-old"
-                onDoubleClick={handleDoubleClick}
-                onPointerCancel={handlePointerEnd}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerEnd}
-                ref={oldViewportRef}
-                style={CHECKERBOARD_STYLE}
-              >
-                <div className="flex h-full w-full items-center justify-center overflow-hidden p-4">
-                  <img
-                    alt={`Before version of ${path}`}
-                    className="block max-h-full max-w-full object-contain select-none"
-                    data-testid="image-old"
-                    draggable={false}
-                    onError={handleImageError}
-                    onLoad={(event) => handleImageLoad('old', event)}
-                    ref={oldImageRef}
-                    src={oldImage.url}
-                    style={transformStyle}
-                  />
-                </div>
-              </div>
-            </div>
+      {!isFullscreen && !isLoading && !error && (
+        <>
+          <ImageDiffStage {...stageProps} mode={mode} />
+          {mode === 'onion' && canCompare && oldImage && newImage && (
+            <OnionControls onOpacityChange={setOnionOpacity} opacity={onionOpacity} />
           )}
-          {!oldImage && needsOld && oldSide.loading && <PanePlaceholder side="old" />}
-          {newImage && (
-            <div className="border-border/40 relative min-w-0">
-              <PaneLabel side="new" />
-              <div
-                className={cn(VIEWPORT_CLASS, viewportCursorClass, 'touch-none select-none')}
-                data-testid="image-viewport-new"
-                onDoubleClick={handleDoubleClick}
-                onPointerCancel={handlePointerEnd}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerEnd}
-                ref={newViewportRef}
-                style={CHECKERBOARD_STYLE}
-              >
-                <div className="flex h-full w-full items-center justify-center overflow-hidden p-4">
-                  <img
-                    alt={`After version of ${path}`}
-                    className="block max-h-full max-w-full object-contain select-none"
-                    data-testid="image-new"
-                    draggable={false}
-                    onError={handleImageError}
-                    onLoad={(event) => handleImageLoad('new', event)}
-                    ref={newImageRef}
-                    src={newImage.url}
-                    style={transformStyle}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-          {!newImage && needsNew && newSide.loading && <PanePlaceholder side="new" />}
-        </div>
+        </>
       )}
 
-      {!isLoading && !error && mode !== 'side-by-side' && canCompare && oldImage && newImage && (
-        <div>
-          <div
-            className={cn(VIEWPORT_CLASS, viewportCursorClass, 'touch-none select-none')}
-            data-testid={`image-overlay-${mode}`}
-            onDoubleClick={handleDoubleClick}
-            onPointerCancel={handlePointerEnd}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerEnd}
-            ref={setOverlayViewport}
-            style={CHECKERBOARD_STYLE}
-          >
-            {mode === 'swipe' && (
-              <>
-                <span className="bg-background/85 text-foreground absolute top-2 left-2 z-20 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase shadow-sm">
-                  Before
-                </span>
-                <span className="bg-background/85 text-foreground absolute top-2 right-2 z-20 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase shadow-sm">
-                  After
-                </span>
-              </>
-            )}
-            <div className="flex h-full w-full items-center justify-center overflow-hidden p-4">
-              <div
-                className="relative flex max-h-full max-w-full items-center justify-center"
-                style={{
-                  ...transformStyle,
-                  ...(mode === 'difference' ? DIFFERENCE_WRAPPER_STYLE : undefined),
-                }}
-              >
-                <img
-                  alt={`Before version of ${path}`}
-                  className="block max-h-full max-w-full object-contain select-none"
-                  data-testid="image-old"
-                  draggable={false}
-                  onError={handleImageError}
-                  onLoad={(event) => handleImageLoad('old', event)}
-                  ref={oldImageRef}
-                  src={oldImage.url}
-                />
-                <img
-                  alt={`After version of ${path}`}
-                  className="absolute inset-0 h-full w-full object-contain select-none"
-                  data-testid="image-new"
-                  draggable={false}
-                  onError={handleImageError}
-                  onLoad={(event) => handleImageLoad('new', event)}
-                  ref={newImageRef}
-                  src={newImage.url}
-                  style={overlayImageStyle(mode, sliderPosition, onionOpacity)}
-                />
-              </div>
-            </div>
-
-            {mode === 'swipe' && (
-              <div className="pointer-events-none absolute inset-0 z-10">
-                <div
-                  className="bg-background pointer-events-none absolute top-0 bottom-0 w-0.5 -translate-x-1/2 shadow-[0_0_0_1px_rgba(0,0,0,0.35)]"
-                  style={{ left: `${sliderPosition}%` }}
-                />
-                <button
-                  aria-label="Swipe position"
-                  aria-valuemax={100}
-                  aria-valuemin={0}
-                  aria-valuenow={Math.round(sliderPosition)}
-                  className="bg-background text-foreground border-border pointer-events-auto absolute top-1/2 flex h-9 w-6 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center justify-center rounded-full border shadow-md"
-                  data-testid="image-swipe-handle"
-                  onKeyDown={handleSliderKeyDown}
-                  onPointerCancel={handleSliderPointerEnd}
-                  onPointerDown={handleSliderPointerDown}
-                  onPointerMove={handleSliderPointerMove}
-                  onPointerUp={handleSliderPointerEnd}
-                  role="slider"
-                  style={{ left: `${sliderPosition}%` }}
-                  type="button"
-                >
-                  <GripVertical className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {mode === 'onion' && (
-            <div
-              className="bg-background border-border/40 flex items-center gap-2 border-t px-3 py-2 text-xs"
-              data-testid="image-onion-controls"
-            >
-              <span className="text-muted-foreground">After opacity</span>
-              <input
-                aria-label="Onion skin opacity"
-                className="accent-primary h-1.5 min-w-0 flex-1 cursor-pointer"
-                max={100}
-                min={0}
-                onChange={(event) => setOnionOpacity(Number(event.target.value))}
-                type="range"
-                value={onionOpacity}
-              />
-              <span
-                className="text-foreground w-10 text-right font-mono tabular-nums"
-                data-testid="image-onion-opacity"
-              >
-                {onionOpacity}%
-              </span>
-            </div>
-          )}
-        </div>
+      {isFullscreen && !error && (
+        <ImageLightbox
+          {...stageProps}
+          canCompare={canCompare}
+          interactions={lightboxInteractions}
+          mode={mode}
+          onClose={closeLightbox}
+          onModeChange={setMode}
+          zoomApi={zoomApi}
+        />
       )}
     </div>
   )
@@ -653,6 +525,152 @@ function formatSizeComparison(oldSize: number | undefined, newSize: number | und
   return oldSize !== undefined ? formatBytes(oldSize) : formatBytes(newSize!)
 }
 
+function ImageDiffStage(props: StageBaseProps & { mode: ImageComparisonMode }) {
+  const { mode, newImage, oldImage, ...rest } = props
+  if (mode === 'side-by-side' || !oldImage || !newImage) {
+    return <SideBySideView {...rest} newImage={newImage} oldImage={oldImage} />
+  }
+  return <OverlayStage {...rest} mode={mode} newImage={newImage} oldImage={oldImage} />
+}
+
+function ImageLightbox({
+  canCompare,
+  interactions,
+  mode,
+  onClose,
+  onModeChange,
+  zoomApi,
+  ...stageProps
+}: StageBaseProps & {
+  canCompare: boolean
+  interactions: StageInteractions
+  mode: ImageComparisonMode
+  onClose: () => void
+  onModeChange: (mode: ImageComparisonMode) => void
+  zoomApi: ReturnType<typeof useImageZoom>
+}) {
+  return (
+    <div
+      aria-label={`Fullscreen image diff for ${stageProps.path}`}
+      aria-modal="true"
+      className="bg-background/95 fixed inset-0 z-50 flex flex-col backdrop-blur-sm"
+      data-testid="image-lightbox"
+      role="dialog"
+    >
+      <div className="border-border/40 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+        <ModeTabs
+          canCompare={canCompare}
+          idPrefix="lightbox-"
+          mode={mode}
+          onModeChange={onModeChange}
+        />
+        <div className="flex items-center gap-1">
+          <ZoomControls badgeTestId="lightbox-image-zoom-badge" zoomApi={zoomApi} />
+          <Button
+            aria-label="Close fullscreen view"
+            data-testid="image-lightbox-close"
+            onClick={onClose}
+            size="icon"
+            type="button"
+            variant="ghost"
+          >
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+      </div>
+      <ImageDiffStage
+        {...stageProps}
+        interactions={interactions}
+        mode={mode}
+        viewportClassName={FULLSCREEN_VIEWPORT_CLASS}
+      />
+      {mode === 'onion' && canCompare && stageProps.oldImage && stageProps.newImage && (
+        <OnionControls
+          onOpacityChange={stageProps.onOnionOpacityChange}
+          opacity={stageProps.onionOpacity}
+        />
+      )}
+    </div>
+  )
+}
+
+function ModeTabs({
+  canCompare,
+  idPrefix = '',
+  mode,
+  onModeChange,
+}: {
+  canCompare: boolean
+  idPrefix?: string
+  mode: ImageComparisonMode
+  onModeChange: (mode: ImageComparisonMode) => void
+}) {
+  return (
+    <div
+      aria-label="Image comparison mode"
+      className="bg-muted inline-flex flex-wrap items-center gap-0.5 rounded-md p-0.5 text-xs"
+      role="tablist"
+    >
+      {MODES.map((candidate) => {
+        const disabled = !canCompare && candidate.id !== 'side-by-side'
+        return (
+          <button
+            aria-selected={mode === candidate.id}
+            className={cn(
+              'rounded px-2 py-1 text-xs font-medium transition-colors',
+              mode === candidate.id
+                ? 'bg-background text-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground',
+              disabled && 'cursor-not-allowed opacity-40',
+            )}
+            data-testid={`${idPrefix}image-mode-${candidate.id}`}
+            disabled={disabled}
+            key={candidate.id}
+            onClick={() => onModeChange(candidate.id)}
+            role="tab"
+            title={disabled ? 'Comparison modes require both before and after images' : undefined}
+            type="button"
+          >
+            {candidate.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+function OnionControls({
+  onOpacityChange,
+  opacity,
+}: {
+  onOpacityChange: (value: number) => void
+  opacity: number
+}) {
+  return (
+    <div
+      className="bg-background border-border/40 flex items-center gap-2 border-t px-3 py-2 text-xs"
+      data-testid="image-onion-controls"
+    >
+      <span className="text-muted-foreground">After opacity</span>
+      <input
+        aria-label="Onion skin opacity"
+        className="accent-primary h-1.5 min-w-0 flex-1 cursor-pointer"
+        max={100}
+        min={0}
+        onChange={(event) => onOpacityChange(Number(event.target.value))}
+        type="range"
+        value={opacity}
+      />
+      <span
+        className="text-foreground w-10 text-right font-mono tabular-nums"
+        data-testid="image-onion-opacity"
+      >
+        {opacity}%
+      </span>
+    </div>
+  )
+}
+
 function overlayImageStyle(
   mode: Exclude<ImageComparisonMode, 'side-by-side'>,
   sliderPosition: number,
@@ -667,6 +685,250 @@ function overlayImageStyle(
   return { mixBlendMode: 'difference' }
 }
 
+/**
+ * Overlay stage for swipe/onion/difference modes. The stage box is measured with
+ * a ResizeObserver and the comparison wrapper is sized explicitly to the fitted
+ * "before" image: percentage max-heights cannot resolve against the auto-height
+ * flex wrapper, which previously let the before image overflow horizontally
+ * scaled while the after image letterboxed inside it.
+ */
+function OverlayStage({
+  cursorClass,
+  dimensions,
+  interactions,
+  mode,
+  newImage,
+  newImageRef,
+  newViewportRef,
+  oldImage,
+  oldImageRef,
+  onImageError,
+  onImageLoad,
+  onionOpacity,
+  onSliderPositionChange,
+  pan,
+  path,
+  sliderPosition,
+  transformStyle,
+  viewportClassName,
+  zoom,
+}: StageBaseProps & {
+  mode: Exclude<ImageComparisonMode, 'side-by-side'>
+  newImage: LoadedImage
+  oldImage: LoadedImage
+}) {
+  const sliderDragRef = useRef(false)
+  const wrapperRef = useRef<HTMLDivElement | null>(null)
+  const [contentNode, setContentNode] = useState<HTMLDivElement | null>(null)
+  const [contentSize, setContentSize] = useState({ height: 0, width: 0 })
+
+  useEffect(() => {
+    if (!contentNode || typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries.at(0)
+      if (entry && entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+        setContentSize({ height: entry.contentRect.height, width: entry.contentRect.width })
+      }
+    })
+    observer.observe(contentNode)
+    return () => observer.disconnect()
+  }, [contentNode])
+
+  const fittedBox = useMemo(() => {
+    const oldDimensions = dimensions.old
+    if (!oldDimensions) return null
+    if (contentSize.width <= 0 || contentSize.height <= 0) return null
+    const scale = Math.min(
+      contentSize.width / oldDimensions.width,
+      contentSize.height / oldDimensions.height,
+      1,
+    )
+    return {
+      height: Math.max(1, Math.floor(oldDimensions.height * scale)),
+      width: Math.max(1, Math.floor(oldDimensions.width * scale)),
+    }
+  }, [contentSize.height, contentSize.width, dimensions.old])
+
+  const swipeGeometry = useMemo(() => {
+    if (!fittedBox || contentSize.width <= 0 || contentSize.height <= 0) return null
+    const stageW = contentSize.width + STAGE_PADDING_PX * 2
+    const stageH = contentSize.height + STAGE_PADDING_PX * 2
+    const scaledW = fittedBox.width * zoom
+    const scaledH = fittedBox.height * zoom
+    const imgLeft = stageW / 2 + pan.x - scaledW / 2
+    const imgTop = stageH / 2 + pan.y - scaledH / 2
+
+    const visibleLeft = Math.max(0, imgLeft)
+    const visibleRight = Math.min(stageW, imgLeft + scaledW)
+    const visibleTop = Math.max(0, imgTop)
+    const visibleBottom = Math.min(stageH, imgTop + scaledH)
+
+    const desiredX = imgLeft + (sliderPosition / 100) * scaledW
+    const seamX = Math.min(visibleRight, Math.max(visibleLeft, desiredX))
+    const effectivePercent = scaledW > 0 ? ((seamX - imgLeft) / scaledW) * 100 : sliderPosition
+
+    return {
+      effectivePercent,
+      lineHeight: Math.max(0, visibleBottom - visibleTop),
+      lineTop: visibleTop,
+      seamX,
+    }
+  }, [contentSize.height, contentSize.width, fittedBox, pan.x, pan.y, sliderPosition, zoom])
+
+  const effectiveSliderPosition = swipeGeometry?.effectivePercent ?? sliderPosition
+
+  const updateSliderFromClientX = (clientX: number) => {
+    const rect = wrapperRef.current?.getBoundingClientRect()
+    if (!rect || rect.width <= 0) return
+    const percent = ((clientX - rect.left) / rect.width) * 100
+    onSliderPositionChange(Math.min(100, Math.max(0, percent)))
+  }
+
+  const handleSliderPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    sliderDragRef.current = true
+    updateSliderFromClientX(event.clientX)
+  }
+
+  const handleSliderPointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!sliderDragRef.current) return
+    updateSliderFromClientX(event.clientX)
+  }
+
+  const handleSliderPointerEnd = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!sliderDragRef.current) return
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    sliderDragRef.current = false
+  }
+
+  const handleSliderKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const step = event.shiftKey ? 10 : 1
+    switch (event.key) {
+      case 'ArrowDown':
+      case 'ArrowLeft':
+        event.preventDefault()
+        onSliderPositionChange(Math.max(0, effectiveSliderPosition - step))
+        break
+      case 'ArrowRight':
+      case 'ArrowUp':
+        event.preventDefault()
+        onSliderPositionChange(Math.min(100, effectiveSliderPosition + step))
+        break
+      case 'End':
+        event.preventDefault()
+        onSliderPositionChange(100)
+        break
+      case 'Home':
+        event.preventDefault()
+        onSliderPositionChange(0)
+        break
+    }
+  }
+
+  return (
+    <div
+      className={cn(viewportClassName, cursorClass, 'touch-none select-none')}
+      data-testid={`image-overlay-${mode}`}
+      onClick={interactions.onClick}
+      onDoubleClick={interactions.onDoubleClick}
+      onPointerCancel={interactions.onPointerCancel}
+      onPointerDown={interactions.onPointerDown}
+      onPointerMove={interactions.onPointerMove}
+      onPointerUp={interactions.onPointerUp}
+      ref={newViewportRef}
+      style={CHECKERBOARD_STYLE}
+    >
+      {mode === 'swipe' && (
+        <>
+          <span className="bg-background/85 text-foreground absolute top-2 left-2 z-20 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase shadow-sm">
+            Before
+          </span>
+          <span className="bg-background/85 text-foreground absolute top-2 right-2 z-20 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase shadow-sm">
+            After
+          </span>
+        </>
+      )}
+      <div
+        className="flex h-full w-full items-center justify-center overflow-hidden p-4"
+        ref={setContentNode}
+      >
+        <div
+          className={cn(
+            'relative flex items-center justify-center',
+            fittedBox === null && 'max-h-full max-w-full',
+          )}
+          data-testid="image-overlay-stage"
+          ref={wrapperRef}
+          style={{
+            height: fittedBox?.height,
+            width: fittedBox?.width,
+            ...transformStyle,
+            ...(mode === 'difference' ? DIFFERENCE_WRAPPER_STYLE : undefined),
+          }}
+        >
+          <ViewportImage
+            alt={`Before version of ${path}`}
+            imageRef={oldImageRef}
+            onError={onImageError}
+            onLoad={(event) => onImageLoad('old', event)}
+            src={oldImage.url}
+            testId="image-old"
+          />
+          <ViewportImage
+            alt={`After version of ${path}`}
+            className="absolute inset-0 h-full w-full object-contain"
+            imageRef={newImageRef}
+            onError={onImageError}
+            onLoad={(event) => onImageLoad('new', event)}
+            src={newImage.url}
+            style={overlayImageStyle(mode, effectiveSliderPosition, onionOpacity)}
+            testId="image-new"
+          />
+        </div>
+      </div>
+
+      {mode === 'swipe' && (
+        <div className="pointer-events-none absolute inset-0 z-20">
+          <div
+            className="bg-background pointer-events-none absolute w-0.5 -translate-x-1/2 shadow-[0_0_0_1px_rgba(0,0,0,0.35)]"
+            data-testid="image-swipe-divider"
+            style={{
+              height: swipeGeometry ? `${swipeGeometry.lineHeight}px` : '100%',
+              left: swipeGeometry ? `${swipeGeometry.seamX}px` : `${sliderPosition}%`,
+              top: swipeGeometry ? `${swipeGeometry.lineTop}px` : 0,
+            }}
+          />
+          <button
+            aria-label="Swipe position"
+            aria-valuemax={100}
+            aria-valuemin={0}
+            aria-valuenow={Math.round(effectiveSliderPosition)}
+            className="bg-background text-foreground border-border pointer-events-auto absolute top-1/2 flex h-9 w-6 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center justify-center rounded-full border shadow-md"
+            data-testid="image-swipe-handle"
+            onKeyDown={handleSliderKeyDown}
+            onPointerCancel={handleSliderPointerEnd}
+            onPointerDown={handleSliderPointerDown}
+            onPointerMove={handleSliderPointerMove}
+            onPointerUp={handleSliderPointerEnd}
+            role="slider"
+            style={{
+              left: swipeGeometry ? `${swipeGeometry.seamX}px` : `${sliderPosition}%`,
+            }}
+            type="button"
+          >
+            <GripVertical className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function PaneLabel({ side }: { side: ImageSide }) {
   return (
     <span className="bg-background/85 text-foreground absolute top-2 left-2 z-10 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase shadow-sm">
@@ -675,7 +937,13 @@ function PaneLabel({ side }: { side: ImageSide }) {
   )
 }
 
-function PanePlaceholder({ side }: { side: ImageSide }) {
+function PanePlaceholder({
+  side,
+  viewportClassName,
+}: {
+  side: ImageSide
+  viewportClassName: string
+}) {
   return (
     <div
       className={cn(
@@ -686,11 +954,223 @@ function PanePlaceholder({ side }: { side: ImageSide }) {
     >
       <PaneLabel side={side} />
       <div
-        className={cn(VIEWPORT_CLASS, 'flex items-center justify-center')}
+        className={cn(viewportClassName, 'flex items-center justify-center')}
         style={CHECKERBOARD_STYLE}
       >
         <Loader2 className="text-muted-foreground h-3.5 w-3.5 animate-spin" />
       </div>
+    </div>
+  )
+}
+
+function SideBySideView({
+  cursorClass,
+  interactions,
+  needsNew,
+  needsOld,
+  newImage,
+  newImageRef,
+  newSideLoading,
+  newViewportRef,
+  oldImage,
+  oldImageRef,
+  oldSideLoading,
+  oldViewportRef,
+  onImageError,
+  onImageLoad,
+  path,
+  transformStyle,
+  viewportClassName,
+}: StageBaseProps) {
+  const showOldPane = Boolean(oldImage) || (needsOld && oldSideLoading)
+  const showNewPane = Boolean(newImage) || (needsNew && newSideLoading)
+  const isFullscreen = viewportClassName === FULLSCREEN_VIEWPORT_CLASS
+
+  return (
+    <div
+      className={cn(
+        'grid grid-cols-1',
+        showOldPane && showNewPane && 'md:grid-cols-2',
+        isFullscreen && 'min-h-0 flex-1',
+        isFullscreen && showOldPane && showNewPane && 'grid-rows-2 md:grid-rows-1',
+      )}
+      data-testid="image-side-by-side"
+    >
+      {oldImage && (
+        <div
+          className={cn(
+            'border-border/40 relative min-w-0 border-b md:border-r md:border-b-0',
+            isFullscreen && 'flex min-h-0 flex-col',
+          )}
+        >
+          <PaneLabel side="old" />
+          <div
+            className={cn(viewportClassName, cursorClass, 'touch-none select-none')}
+            data-testid="image-viewport-old"
+            onClick={interactions.onClick}
+            onDoubleClick={interactions.onDoubleClick}
+            onPointerCancel={interactions.onPointerCancel}
+            onPointerDown={interactions.onPointerDown}
+            onPointerMove={interactions.onPointerMove}
+            onPointerUp={interactions.onPointerUp}
+            ref={oldViewportRef}
+            style={CHECKERBOARD_STYLE}
+          >
+            <div className="flex h-full w-full items-center justify-center overflow-hidden p-4">
+              <ViewportImage
+                alt={`Before version of ${path}`}
+                imageRef={oldImageRef}
+                onError={onImageError}
+                onLoad={(event) => onImageLoad('old', event)}
+                src={oldImage.url}
+                style={transformStyle}
+                testId="image-old"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+      {!oldImage && needsOld && oldSideLoading && (
+        <PanePlaceholder side="old" viewportClassName={viewportClassName} />
+      )}
+      {newImage && (
+        <div
+          className={cn(
+            'border-border/40 relative min-w-0',
+            isFullscreen && 'flex min-h-0 flex-col',
+          )}
+        >
+          <PaneLabel side="new" />
+          <div
+            className={cn(viewportClassName, cursorClass, 'touch-none select-none')}
+            data-testid="image-viewport-new"
+            onClick={interactions.onClick}
+            onDoubleClick={interactions.onDoubleClick}
+            onPointerCancel={interactions.onPointerCancel}
+            onPointerDown={interactions.onPointerDown}
+            onPointerMove={interactions.onPointerMove}
+            onPointerUp={interactions.onPointerUp}
+            ref={newViewportRef}
+            style={CHECKERBOARD_STYLE}
+          >
+            <div className="flex h-full w-full items-center justify-center overflow-hidden p-4">
+              <ViewportImage
+                alt={`After version of ${path}`}
+                imageRef={newImageRef}
+                onError={onImageError}
+                onLoad={(event) => onImageLoad('new', event)}
+                src={newImage.url}
+                style={transformStyle}
+                testId="image-new"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+      {!newImage && needsNew && newSideLoading && (
+        <PanePlaceholder side="new" viewportClassName={viewportClassName} />
+      )}
+    </div>
+  )
+}
+
+function viewportCursorClass(zoom: number, isDragging: boolean): string {
+  return zoom > MIN_ZOOM ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'
+}
+
+function ViewportImage({
+  alt,
+  className = 'max-h-full max-w-full object-contain',
+  imageRef,
+  onError,
+  onLoad,
+  src,
+  style,
+  testId,
+}: ViewportImageProps) {
+  return (
+    <img
+      alt={alt}
+      className={cn('block select-none', className)}
+      data-testid={testId}
+      draggable={false}
+      onError={onError}
+      onLoad={onLoad}
+      ref={imageRef}
+      src={src}
+      style={style}
+    />
+  )
+}
+
+function ZoomControls({
+  badgeTestId = 'image-zoom-badge',
+  zoomApi,
+}: {
+  badgeTestId?: string
+  zoomApi: ReturnType<typeof useImageZoom>
+}) {
+  const { atDefault, resetView, zoom, zoomIn, zoomOut, zoomPercent } = zoomApi
+  return (
+    <div
+      aria-label="Image zoom controls"
+      className="bg-background border-border text-muted-foreground flex shrink-0 items-center gap-0.5 rounded-md border p-0.5 shadow-sm"
+      role="toolbar"
+    >
+      <Button
+        aria-label="Zoom out"
+        className="h-7 w-7"
+        disabled={zoom <= MIN_ZOOM}
+        onClick={zoomOut}
+        size="icon"
+        type="button"
+        variant="ghost"
+      >
+        <ZoomOut className="h-3.5 w-3.5" />
+      </Button>
+      <span
+        aria-live="polite"
+        className="text-foreground min-w-12 px-1 text-center text-xs font-medium tabular-nums"
+        data-testid={badgeTestId}
+      >
+        {zoomPercent}%
+      </span>
+      <Button
+        aria-label="Zoom in"
+        className="h-7 w-7"
+        disabled={zoom >= MAX_ZOOM}
+        onClick={zoomIn}
+        size="icon"
+        type="button"
+        variant="ghost"
+      >
+        <ZoomIn className="h-3.5 w-3.5" />
+      </Button>
+      <Button
+        aria-label="Zoom to 100% (1:1)"
+        className="h-7 px-1.5 text-[11px]"
+        disabled={atDefault}
+        onClick={resetView}
+        size="sm"
+        title="100% (1:1)"
+        type="button"
+        variant="ghost"
+      >
+        1:1
+      </Button>
+      <Button
+        aria-label="Fit to container"
+        className="h-7 gap-1 px-1.5 text-[11px]"
+        disabled={atDefault}
+        onClick={resetView}
+        size="sm"
+        title="Fit to container"
+        type="button"
+        variant="ghost"
+      >
+        <Maximize className="h-3.5 w-3.5" />
+        <span className="hidden sm:inline">Fit</span>
+      </Button>
     </div>
   )
 }

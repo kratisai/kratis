@@ -34,6 +34,7 @@ public class AotHints implements RuntimeHintsRegistrar {
     public void registerHints(RuntimeHints hints, ClassLoader classLoader) {
         hints.resources().registerPattern("mermaid-grammar/grammar.json");
         hints.resources().registerPattern("cmm-languages.txt");
+        hints.resources().registerPattern("graphql/*.graphql");
         hints.proxies().registerJdkProxy(ModelDiscoveryClient.class);
 
         registerWebSocketPayloadHints(hints, classLoader);

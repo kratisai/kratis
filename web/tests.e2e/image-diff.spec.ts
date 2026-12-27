@@ -177,3 +177,114 @@ test.describe('required visual screenshots', () => {
     })
   })
 })
+
+test('keeps swipe divider and handle aligned, viewport-bounded, unscaled, and synced to clipPath when zoomed and panned', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'desktop geometry check')
+  await openFixture(page, { format: 'png', status: 'MODIFIED' })
+  await waitForImage(page, 'image-old')
+  await waitForImage(page, 'image-new')
+  await page.getByRole('tab', { name: 'Swipe' }).click()
+
+  const viewport = page.getByTestId('image-overlay-swipe')
+  const stage = page.getByTestId('image-overlay-stage')
+  const divider = page.getByTestId('image-swipe-divider')
+  const handle = page.getByTestId('image-swipe-handle')
+  const newImage = page.getByTestId('image-new')
+  await expect(viewport).toBeVisible()
+  await expect(divider).toBeVisible()
+  await expect(handle).toBeVisible()
+
+  const readClipPercent = async () => {
+    const clipPath = await newImage.evaluate((el) => getComputedStyle(el).clipPath)
+    const match = /inset\(\s*[\d.]+(?:px|%)\s+[\d.]+(?:px|%)\s+[\d.]+(?:px|%)\s+([\d.]+)%\s*\)/.exec(
+      clipPath,
+    )
+    if (!match) throw new Error(`Unexpected clipPath: ${clipPath}`)
+    return Number(match[1])
+  }
+
+  // Move to 25% via keyboard and verify divider + handle align with the fitted image seam and bounds.
+  await handle.focus()
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 25; i += 1) {
+    await page.keyboard.press('ArrowRight')
+  }
+  await expect(handle).toHaveAttribute('aria-valuenow', '25')
+
+  const baseHandle = await handle.boundingBox()
+  const baseDivider = await divider.boundingBox()
+  const baseStage = await stage.boundingBox()
+  const baseViewport = await viewport.boundingBox()
+  if (!baseHandle || !baseDivider || !baseStage || !baseViewport) {
+    throw new Error('Missing swipe bounding boxes')
+  }
+  // Confirm the image is narrower than the viewport so this exercises constrained alignment.
+  expect(baseStage.width).toBeLessThan(baseViewport.width)
+  const baseSeamX = baseStage.x + baseStage.width * 0.25
+  expect(Math.abs(baseHandle.x + baseHandle.width / 2 - baseSeamX)).toBeLessThan(1.5)
+  expect(Math.abs(baseDivider.x + baseDivider.width / 2 - baseSeamX)).toBeLessThan(1.5)
+  expect(Math.abs(baseHandle.y + baseHandle.height / 2 - (baseViewport.y + baseViewport.height / 2))).toBeLessThan(1.5)
+  // Divider vertically constrained to image bounds.
+  expect(Math.abs(baseDivider.y - baseStage.y)).toBeLessThan(1.5)
+  expect(Math.abs(baseDivider.y + baseDivider.height - (baseStage.y + baseStage.height))).toBeLessThan(1.5)
+
+  // Zoom to 200% and pan horizontally and vertically within bounds.
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  await expect(page.getByTestId('image-zoom-badge')).toHaveText('200%')
+
+  const panStartX = baseViewport.x + baseViewport.width * 0.75
+  const panStartY = baseViewport.y + baseViewport.height * 0.25
+  await page.mouse.move(panStartX, panStartY)
+  await page.mouse.down()
+  await page.mouse.move(panStartX + 90, panStartY + 80, { steps: 6 })
+  await page.mouse.up()
+
+  const zoomedHandle = await handle.boundingBox()
+  const zoomedDivider = await divider.boundingBox()
+  const zoomedStage = await stage.boundingBox()
+  if (!zoomedHandle || !zoomedDivider || !zoomedStage) {
+    throw new Error('Missing zoomed swipe bounding boxes')
+  }
+  // Handle and divider line render at page scale (do not thicken/zoom).
+  expect(Math.abs(zoomedHandle.width - baseHandle.width)).toBeLessThan(0.5)
+  expect(Math.abs(zoomedHandle.height - baseHandle.height)).toBeLessThan(0.5)
+  expect(Math.abs(zoomedDivider.width - baseDivider.width)).toBeLessThan(0.5)
+  // Handle stays vertically centered in viewport; divider stays within viewport vertical bounds.
+  expect(Math.abs(zoomedHandle.y + zoomedHandle.height / 2 - (baseViewport.y + baseViewport.height / 2))).toBeLessThan(1.5)
+  expect(zoomedDivider.y).toBeGreaterThanOrEqual(baseViewport.y - 1)
+  expect(zoomedDivider.y + zoomedDivider.height).toBeLessThanOrEqual(baseViewport.y + baseViewport.height + 1)
+  // Divider, handle, and clipPath remain aligned to the zoomed/panned image seam.
+  const zoomedClipPct = await readClipPercent()
+  const zoomedSeamX = zoomedStage.x + zoomedStage.width * (zoomedClipPct / 100)
+  expect(Math.abs(zoomedHandle.x + zoomedHandle.width / 2 - zoomedSeamX)).toBeLessThan(1.5)
+  expect(Math.abs(zoomedDivider.x + zoomedDivider.width / 2 - zoomedSeamX)).toBeLessThan(1.5)
+
+  // Zoom further (350%) and pan far right so the original 25% seam would leave the left viewport edge.
+  for (let i = 0; i < 3; i += 1) {
+    await page.getByRole('button', { name: 'Zoom in' }).click()
+  }
+  await expect(page.getByTestId('image-zoom-badge')).toHaveText('350%')
+  await page.mouse.move(baseViewport.x + baseViewport.width * 0.8, baseViewport.y + baseViewport.height * 0.5)
+  await page.mouse.down()
+  await page.mouse.move(baseViewport.x + baseViewport.width * 0.1, baseViewport.y + baseViewport.height * 0.5, {
+    steps: 8,
+  })
+  await page.mouse.up()
+
+  const clampedHandle = await handle.boundingBox()
+  const clampedDivider = await divider.boundingBox()
+  const clampedStage = await stage.boundingBox()
+  if (!clampedHandle || !clampedDivider || !clampedStage) {
+    throw new Error('Missing clamped swipe bounding boxes')
+  }
+  const clampedDividerCenterX = clampedDivider.x + clampedDivider.width / 2
+  expect(clampedDividerCenterX).toBeGreaterThanOrEqual(baseViewport.x - 1)
+  expect(clampedDividerCenterX).toBeLessThanOrEqual(baseViewport.x + baseViewport.width + 1)
+  const clampedClipPct = await readClipPercent()
+  const clampedSeamX = clampedStage.x + clampedStage.width * (clampedClipPct / 100)
+  expect(Math.abs(clampedDividerCenterX - clampedSeamX)).toBeLessThan(1.5)
+  expect(Math.abs(clampedHandle.x + clampedHandle.width / 2 - clampedSeamX)).toBeLessThan(1.5)
+})
