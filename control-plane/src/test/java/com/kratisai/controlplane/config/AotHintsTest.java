@@ -225,6 +225,13 @@ class AotHintsTest {
                 .accepts(hints);
     }
 
+    @Test
+    @DisplayName("registers GraphQL query resources")
+    void registersGraphQlQueryResources() {
+        assertThat(RuntimeHintsPredicates.resource().forResource("graphql/github-review-threads.graphql"))
+                .accepts(hints);
+    }
+
     /**
      * Resolves a declared method by name (any parameter list) for use with
      * {@code onMethod(Method)}. Methods like {@code putAdditionalProperty(String, JsonValue)}

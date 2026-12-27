@@ -206,26 +206,29 @@ describe('DiffImageViewer', () => {
     expect(screen.getByTestId('image-new')).toHaveStyle({ clipPath: 'inset(0 0 0 50%)' })
 
     const handle = screen.getByRole('slider', { name: 'Swipe position' })
+    const divider = screen.getByTestId('image-swipe-divider')
     expect(handle).toHaveAttribute('aria-valuenow', '50')
-    const stage = screen.getByTestId('image-overlay-swipe')
+    const stage = screen.getByTestId('image-overlay-stage')
+    expect(stage).not.toContainElement(handle)
+    expect(stage).not.toContainElement(divider)
 
-    // No-op pointer moves before a drag and before the stage has a measurable rect.
+    // No-op pointer moves before a drag and before the image stage has a measurable rect.
     fireEvent.pointerMove(handle, { clientX: 40, pointerId: 1 })
     fireEvent.pointerUp(handle, { pointerId: 1 })
     fireEvent.pointerDown(handle, { button: 0, clientX: 40, pointerId: 1 })
     expect(handle).toHaveAttribute('aria-valuenow', '50')
 
-    mockRect(stage, 200)
-    fireEvent.pointerDown(handle, { button: 0, clientX: 50, pointerId: 1 })
+    mockRect(stage, 200, 100)
+    fireEvent.pointerDown(handle, { button: 0, clientX: 150, pointerId: 1 })
     expect(handle).toHaveAttribute('aria-valuenow', '25')
-    fireEvent.pointerMove(handle, { clientX: 150, pointerId: 1 })
+    fireEvent.pointerMove(handle, { clientX: 250, pointerId: 1 })
     expect(handle).toHaveAttribute('aria-valuenow', '75')
     expect(screen.getByTestId('image-new')).toHaveStyle({ clipPath: 'inset(0 0 0 75%)' })
     fireEvent.pointerUp(handle, { pointerId: 1 })
-    fireEvent.pointerMove(handle, { clientX: 10, pointerId: 1 })
+    fireEvent.pointerMove(handle, { clientX: 110, pointerId: 1 })
     expect(handle).toHaveAttribute('aria-valuenow', '75')
 
-    fireEvent.pointerDown(handle, { button: 2, clientX: 10, pointerId: 2 })
+    fireEvent.pointerDown(handle, { button: 2, clientX: 110, pointerId: 2 })
     expect(handle).toHaveAttribute('aria-valuenow', '75')
 
     fireEvent.keyDown(handle, { key: 'ArrowRight' })
@@ -243,11 +246,14 @@ describe('DiffImageViewer', () => {
     fireEvent.keyDown(handle, { key: 'Escape' })
     expect(handle).toHaveAttribute('aria-valuenow', '100')
 
-    // Zoomed views pan instead of dragging the split bar.
+    // Zoomed views keep the handle unscaled outside the stage while mapping drags against the zoomed rect.
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-    mockRect(stage, 200)
-    fireEvent.pointerDown(handle, { button: 0, clientX: 20, pointerId: 3 })
-    expect(handle).toHaveAttribute('aria-valuenow', '100')
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    mockRect(stage, 400, 50)
+    fireEvent.pointerDown(handle, { button: 0, clientX: 150, pointerId: 3 })
+    expect(handle).toHaveAttribute('aria-valuenow', '25')
+    expect(screen.getByTestId('image-new')).toHaveStyle({ clipPath: 'inset(0 0 0 25%)' })
+    fireEvent.pointerUp(handle, { pointerId: 3 })
   })
 
   it('overlays images in onion skin mode with adjustable opacity', async () => {
@@ -469,5 +475,113 @@ describe('DiffImageViewer', () => {
     await renderLoadedModified()
 
     expect(screen.getByTestId('image-size-badge')).toHaveTextContent('0 B → 512 B')
+  })
+
+  it('opens a fullscreen lightbox on viewport click at fit zoom and closes on Escape and close button', async () => {
+    await renderLoadedModified()
+
+    fireEvent.click(screen.getByTestId('image-viewport-old'))
+    const dialog = await screen.findByTestId('image-lightbox')
+    expect(dialog).toHaveAttribute('role', 'dialog')
+    expect(dialog).toHaveAttribute('aria-modal', 'true')
+    expect(document.body.style.overflow).toBe('hidden')
+    expect(screen.getByTestId('lightbox-image-zoom-badge')).toHaveTextContent('100%')
+    expect(screen.getByTestId('image-side-by-side')).toHaveClass('min-h-0', 'flex-1')
+
+    // Zoom in inside the lightbox and confirm Escape resets zoom back to 100%.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Zoom in' })[1])
+    expect(screen.getByTestId('lightbox-image-zoom-badge')).toHaveTextContent('150%')
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('image-lightbox')).not.toBeInTheDocument()
+    expect(document.body.style.overflow).toBe('')
+    expect(screen.getByTestId('image-zoom-badge')).toHaveTextContent('100%')
+
+    fireEvent.click(screen.getByTestId('image-viewport-new'))
+    await screen.findByTestId('image-lightbox')
+    fireEvent.click(screen.getByTestId('image-lightbox-close'))
+    expect(screen.queryByTestId('image-lightbox')).not.toBeInTheDocument()
+  })
+
+  it('does not open the lightbox when zoomed in, on click+double-click, or when zoom changes mid-timer', async () => {
+    await renderLoadedModified()
+
+    // Real browsers emit click before doubleClick; verify doubleClick cancels the pending timer.
+    const oldViewport = screen.getByTestId('image-viewport-old')
+    fireEvent.click(oldViewport)
+    fireEvent.click(oldViewport)
+    fireEvent.doubleClick(oldViewport)
+    expect(screen.getByTestId('image-zoom-badge')).toHaveTextContent('200%')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(screen.queryByTestId('image-lightbox')).not.toBeInTheDocument()
+
+    // Clicking while zoomed does not open the lightbox.
+    fireEvent.click(oldViewport)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(screen.queryByTestId('image-lightbox')).not.toBeInTheDocument()
+
+    // Zooming in before the activation timer fires cancels the pending open.
+    fireEvent.click(screen.getByRole('button', { name: 'Fit to container' }))
+    expect(screen.getByTestId('image-zoom-badge')).toHaveTextContent('100%')
+    fireEvent.click(oldViewport)
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(screen.getByTestId('image-zoom-badge')).toHaveTextContent('150%')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(screen.queryByTestId('image-lightbox')).not.toBeInTheDocument()
+
+    // Closing the lightbox before its click-to-zoom timer fires does not zoom the inline viewer.
+    fireEvent.click(screen.getByRole('button', { name: 'Fit to container' }))
+    fireEvent.click(oldViewport)
+    await screen.findByTestId('image-lightbox')
+    fireEvent.click(screen.getByTestId('image-viewport-old'))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('image-lightbox')).not.toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(screen.getByTestId('image-zoom-badge')).toHaveTextContent('100%')
+  })
+
+  it('opens the lightbox from overlay modes and updates onion opacity inside it', async () => {
+    await renderLoadedModified()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Onion Skin' }))
+    fireEvent.click(screen.getByTestId('image-overlay-onion'))
+    await screen.findByTestId('image-lightbox')
+
+    const range = screen.getByRole('slider', { name: 'Onion skin opacity' })
+    fireEvent.change(range, { target: { value: '30' } })
+    expect(screen.getByTestId('image-onion-opacity')).toHaveTextContent('30%')
+    expect(screen.getByTestId('image-new')).toHaveStyle({ opacity: '0.3' })
+  })
+
+  it('sizes the overlay wrapper explicitly to the fitted before image dimensions', async () => {
+    class MockResizeObserver {
+      private readonly callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback
+      }
+      disconnect() {}
+      observe(target: Element) {
+        this.callback(
+          [
+            {
+              contentRect: { height: 400, width: 600 },
+              target,
+            } as ResizeObserverEntry,
+          ],
+          this,
+        )
+      }
+      unobserve() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver)
+
+    try {
+      await renderLoadedModified()
+      fireEvent.click(screen.getByRole('tab', { name: 'Swipe' }))
+      const wrapper = screen.getByTestId('image-new').parentElement
+      expect(wrapper).toHaveStyle({ height: '400px', width: '533px' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
