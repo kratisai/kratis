@@ -1,11 +1,20 @@
 import { MessageSquare, Pencil, Trash2, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import type { DiffCommentDraft } from '@/types/diff-types'
 
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { useDraft } from '@/hooks/use-draft'
 import { useDiffReviewStore } from '@/store/diff-review-store'
+import { draftKeys, useDraftStore } from '@/store/draft-store'
+
+interface DiffCommentEditorProps {
+  comment: DiffCommentDraft
+  executionId: string
+  onCancel: () => void
+  onSave: (text: string) => void
+}
 
 interface DiffInlineCommentProps {
   codeSnippet?: string
@@ -28,9 +37,8 @@ export function DiffInlineComment({
   path,
   side,
 }: DiffInlineCommentProps) {
-  const [draftText, setDraftText] = useState('')
+  const [draftText, setDraftText] = useDraft(draftKeys.diffComment(executionId, path, line, side))
   const [editingCommentId, setEditingCommentId] = useState<null | string>(null)
-  const [editText, setEditText] = useState('')
   const addDraftComment = useDiffReviewStore((state) => state.addDraftComment)
   const removeDraftComment = useDiffReviewStore((state) => state.removeDraftComment)
   const updateDraftComment = useDiffReviewStore((state) => state.updateDraftComment)
@@ -42,18 +50,16 @@ export function DiffInlineComment({
     onCloseDraft()
   }
 
-  const handleEditSave = () => {
-    if (!editingCommentId || !editText.trim()) return
-    updateDraftComment(executionId, editingCommentId, editText.trim())
-    setEditingCommentId(null)
-    setEditText('')
+  const handleCancelDraft = () => {
+    setDraftText('')
+    onCloseDraft()
   }
 
   const handleDelete = (commentId: string) => {
     removeDraftComment(executionId, commentId)
+    useDraftStore.getState().setDraft(draftKeys.diffCommentEdit(executionId, commentId), '')
     if (editingCommentId === commentId) {
       setEditingCommentId(null)
-      setEditText('')
     }
   }
 
@@ -73,7 +79,6 @@ export function DiffInlineComment({
       className="border-primary/30 bg-card mx-4 my-1 space-y-2.5 rounded-md border p-3 text-xs shadow-sm select-text"
       data-testid={`inline-comment-row-${line}`}
     >
-      {/* Existing comments on this line */}
       {comments.map((c) => (
         <div
           className="border-border/50 flex items-start justify-between gap-2 border-b pb-2 last:border-0 last:pb-0"
@@ -90,42 +95,16 @@ export function DiffInlineComment({
               </pre>
             )}
             {editingCommentId === c.id ? (
-              <div className="space-y-2">
-                <Textarea
-                  aria-label="Edit review comment"
-                  autoFocus
-                  className="min-h-[64px] resize-none text-xs focus-visible:ring-1"
-                  onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) =>
-                    setEditText(e.target.value)
-                  }
-                  onKeyDown={(e: React.KeyboardEvent<HTMLTextAreaElement>) =>
-                    handleKeyDown(e, handleEditSave)
-                  }
-                  value={editText}
-                />
-                <div className="flex items-center justify-end gap-2">
-                  <Button
-                    className="h-7 text-xs"
-                    onClick={() => {
-                      setEditingCommentId(null)
-                      setEditText('')
-                    }}
-                    size="sm"
-                    variant="ghost"
-                  >
-                    <X className="mr-1 h-3.5 w-3.5" />
-                    Cancel
-                  </Button>
-                  <Button
-                    className="h-7 text-xs"
-                    disabled={!editText.trim()}
-                    onClick={handleEditSave}
-                    size="sm"
-                  >
-                    Save Comment
-                  </Button>
-                </div>
-              </div>
+              <DiffCommentEditor
+                comment={c}
+                executionId={executionId}
+                key={c.id}
+                onCancel={() => setEditingCommentId(null)}
+                onSave={(text) => {
+                  updateDraftComment(executionId, c.id, text)
+                  setEditingCommentId(null)
+                }}
+              />
             ) : (
               <p className="text-foreground break-words whitespace-pre-wrap">{c.comment}</p>
             )}
@@ -134,10 +113,7 @@ export function DiffInlineComment({
             <Button
               aria-label="Edit comment"
               className="text-muted-foreground hover:text-foreground h-6 w-6"
-              onClick={() => {
-                setEditingCommentId(c.id)
-                setEditText(c.comment)
-              }}
+              onClick={() => setEditingCommentId(c.id)}
               size="icon"
               variant="ghost"
             >
@@ -156,7 +132,6 @@ export function DiffInlineComment({
         </div>
       ))}
 
-      {/* Active drafting box */}
       {isDrafting && (
         <div className="space-y-2 pt-1">
           {codeSnippet && (
@@ -176,7 +151,7 @@ export function DiffInlineComment({
             value={draftText}
           />
           <div className="flex items-center justify-end gap-2">
-            <Button className="h-7 text-xs" onClick={onCloseDraft} size="sm" variant="ghost">
+            <Button className="h-7 text-xs" onClick={handleCancelDraft} size="sm" variant="ghost">
               <X className="mr-1 h-3.5 w-3.5" />
               Cancel
             </Button>
@@ -191,6 +166,57 @@ export function DiffInlineComment({
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+function DiffCommentEditor({ comment, executionId, onCancel, onSave }: DiffCommentEditorProps) {
+  const [editText, setEditText] = useDraft(draftKeys.diffCommentEdit(executionId, comment.id))
+  const seededRef = useRef(false)
+
+  useEffect(() => {
+    if (seededRef.current) return
+    seededRef.current = true
+    if (editText === '') setEditText(comment.comment)
+  }, [comment.comment, editText, setEditText])
+
+  const handleSave = () => {
+    if (!editText.trim()) return
+    onSave(editText.trim())
+    setEditText('')
+  }
+
+  const handleCancel = () => {
+    setEditText('')
+    onCancel()
+  }
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault()
+      handleSave()
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <Textarea
+        aria-label="Edit review comment"
+        autoFocus
+        className="min-h-[64px] resize-none text-xs focus-visible:ring-1"
+        onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setEditText(e.target.value)}
+        onKeyDown={handleKeyDown}
+        value={editText}
+      />
+      <div className="flex items-center justify-end gap-2">
+        <Button className="h-7 text-xs" onClick={handleCancel} size="sm" variant="ghost">
+          <X className="mr-1 h-3.5 w-3.5" />
+          Cancel
+        </Button>
+        <Button className="h-7 text-xs" disabled={!editText.trim()} onClick={handleSave} size="sm">
+          Save Comment
+        </Button>
+      </div>
     </div>
   )
 }

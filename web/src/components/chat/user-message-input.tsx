@@ -1,5 +1,5 @@
 import { Loader2, Send } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 
 import { ModelSelectorDropdown } from '@/components/chat/model-selector-dropdown'
 import { Button } from '@/components/ui/button'
@@ -8,10 +8,11 @@ import { useUIStore } from '@/store/ui-store'
 
 interface UserMessageInputProps {
   disabled?: boolean
-  initialValue?: string
   isWorking?: boolean
-  onSend: (message: string) => void
+  onChange: (value: string) => void
+  onSend: (message: string) => boolean | Promise<boolean> | void
   placeholder?: string
+  value: string
 }
 
 // Line height calculation: ~20px per line (font + padding)
@@ -21,12 +22,12 @@ const MAX_ROWS = 15
 
 export function UserMessageInput({
   disabled = false,
-  initialValue = '',
   isWorking = false,
+  onChange,
   onSend,
   placeholder = 'Type a message...',
+  value: input,
 }: UserMessageInputProps) {
-  const [input, setInput] = useState(initialValue)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const { selectedModelName, selectedProviderId } = useUIStore()
 
@@ -62,8 +63,17 @@ export function UserMessageInput({
 
   const handleSend = () => {
     if (!input.trim() || disabled || isWorking || !isModelSelected) return
-    onSend(input.trim())
-    setInput('')
+    const result = onSend(input.trim())
+    if (result instanceof Promise) {
+      void result
+        .then((sent) => {
+          if (sent) onChange('')
+        })
+        .catch(() => {})
+      return
+    }
+    if (result === false) return
+    onChange('')
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -84,7 +94,7 @@ export function UserMessageInput({
             'placeholder:text-foreground/80 w-full resize-none border-none bg-transparent px-3 py-2 pb-2 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50',
           )}
           disabled={disabled}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           ref={textareaRef}

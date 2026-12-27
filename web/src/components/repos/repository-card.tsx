@@ -74,7 +74,7 @@ export function RepositoryCard({
               disabled={isCreating}
               onClick={(e) => {
                 e.stopPropagation()
-                startChat(`Tell me about repository "${repo.name}".`)
+                void startChat(`Tell me about repository "${repo.name}".`)
               }}
               size="icon"
               variant="ghost"

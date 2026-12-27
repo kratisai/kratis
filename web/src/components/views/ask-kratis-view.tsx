@@ -1,12 +1,14 @@
 import { Bug, Lightbulb, ShieldAlert, Sparkles } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo } from 'react'
 
 import { FluentSentenceInput } from '@/components/chat/fluent/fluent-sentence-input'
 import { UserMessageInput } from '@/components/chat/user-message-input'
 import { Card, CardContent } from '@/components/ui/card'
+import { useDraft } from '@/hooks/use-draft'
 import { useStartChat } from '@/hooks/use-start-chat'
 import { ASK_TEMPLATES, getTemplateById } from '@/lib/ask-templates'
 import { cn } from '@/lib/utils'
+import { draftKeys } from '@/store/draft-store'
 import { useWebSocketStore } from '@/store/websocket-store'
 
 const iconMap = {
@@ -21,13 +23,22 @@ export function AskKratisView() {
   const isConnecting = useWebSocketStore((state) => state.isConnecting)
   const error = useWebSocketStore((state) => state.error)
   const { isCreating, startChat } = useStartChat()
-  const [activeTemplateId, setActiveTemplateId] = useState<string>('free-form')
+  const [templateDraft, setTemplateDraft] = useDraft(draftKeys.askTemplate)
+  const [composerDraft, setComposerDraft] = useDraft(draftKeys.askComposer)
+  const activeTemplateId = templateDraft || 'free-form'
+  const [fluentDraft, setFluentDraft] = useDraft(draftKeys.askFluent(activeTemplateId))
 
   const activeTemplate = getTemplateById(activeTemplateId) || ASK_TEMPLATES[0]
+  const slotValues = useMemo(() => parseSlotValues(fluentDraft), [fluentDraft])
 
-  const handleSend = (message: string) => {
-    if (!message.trim()) return
-    startChat(message)
+  const handleSend = async (message: string): Promise<boolean> => {
+    if (!message.trim()) return false
+    const created = await startChat(message)
+    if (!created) return false
+    setComposerDraft('')
+    setFluentDraft('')
+    setTemplateDraft('')
+    return true
   }
 
   // Show connection status
@@ -66,12 +77,19 @@ export function AskKratisView() {
         {!isCreating && (
           <>
             {activeTemplateId === 'free-form' ? (
-              <UserMessageInput onSend={handleSend} placeholder="Describe your task..." />
+              <UserMessageInput
+                onChange={setComposerDraft}
+                onSend={handleSend}
+                placeholder="Describe your task..."
+                value={composerDraft}
+              />
             ) : (
               <FluentSentenceInput
                 key={activeTemplate.id}
+                onChange={(value) => setFluentDraft(JSON.stringify(value))}
                 onSend={handleSend}
                 template={activeTemplate}
+                value={slotValues}
               />
             )}
 
@@ -92,7 +110,7 @@ export function AskKratisView() {
                           : 'border-border text-muted-foreground hover:text-foreground',
                       )}
                       key={tpl.id}
-                      onClick={() => setActiveTemplateId(tpl.id)}
+                      onClick={() => setTemplateDraft(tpl.id)}
                     >
                       <CardContent className="flex flex-col gap-2 p-3.5">
                         <div className="flex items-center gap-2">
@@ -129,4 +147,17 @@ export function AskKratisView() {
       </div>
     </div>
   )
+}
+
+function parseSlotValues(raw: string): Record<string, string> {
+  if (!raw) return {}
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, string>
+    }
+    return {}
+  } catch {
+    return {}
+  }
 }

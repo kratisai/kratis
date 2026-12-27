@@ -8,6 +8,7 @@ import { CanvasPanel } from '@/components/canvas/canvas-panel'
 import { ChatMessageRow } from '@/components/chat/chat-message-row'
 import { PLAN_REQUEST_MESSAGE, PlanShortcut } from '@/components/chat/plan-shortcut'
 import { UserMessageInput } from '@/components/chat/user-message-input'
+import { useDraft } from '@/hooks/use-draft'
 import { useIsMobile } from '@/hooks/use-is-mobile'
 import { useResetAfterDelay } from '@/hooks/use-reset-after-delay'
 import { copyToClipboard } from '@/lib/clipboard'
@@ -17,6 +18,7 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/store/auth-store'
 import { useCanvasStore } from '@/store/canvas-store'
 import { type ChatMessage, useChatStore } from '@/store/chat-store'
+import { draftKeys } from '@/store/draft-store'
 import { useWebSocketStore } from '@/store/websocket-store'
 
 interface DesignStageViewProps {
@@ -47,6 +49,7 @@ export const DesignStageView = memo(function DesignStageView({ chatId }: DesignS
   const isMobile = useIsMobile()
   const isWidescreen = !useIsMobile(1280)
   const [copiedMessageId, setCopiedMessageId] = useResetAfterDelay<null | string>(null, null, 1500)
+  const [composerDraft, setComposerDraft] = useDraft(draftKeys.chatComposer(chatId))
 
   const handleCopyMessage = useCallback(
     (messageId: string, content: string) => {
@@ -196,10 +199,12 @@ export const DesignStageView = memo(function DesignStageView({ chatId }: DesignS
               <UserMessageInput
                 disabled={!isConnected}
                 isWorking={isAgentResponding}
+                onChange={setComposerDraft}
                 onSend={handleSendMessage}
                 placeholder={
                   isConnected ? 'Type a message... (Ctrl+Enter for new line)' : 'Connecting...'
                 }
+                value={composerDraft}
               />
             </div>
           </div>

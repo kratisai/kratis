@@ -13,26 +13,29 @@ import { RepoSelectSlot } from './repo-select-slot'
 
 interface FluentSentenceInputProps {
   disabled?: boolean
-  onSend: (compiledPrompt: string) => void
+  onChange: (value: Record<string, string>) => void
+  onSend: (compiledPrompt: string) => boolean | Promise<boolean> | void
   template: AskTemplate
+  value: Record<string, string>
 }
 
 export function FluentSentenceInput({
   disabled = false,
+  onChange,
   onSend,
   template,
+  value: slotValues,
 }: FluentSentenceInputProps) {
-  const [slotValues, setSlotValues] = useState<Record<string, string>>({})
   const [showPreview, setShowPreview] = useState(false)
   const { selectedModelName, selectedProviderId } = useUIStore()
 
   const isModelSelected = selectedModelName !== null && selectedProviderId !== null
 
-  const handleSlotChange = (key: string, value: string) => {
-    setSlotValues((prev) => ({
-      ...prev,
-      [key]: value,
-    }))
+  const handleSlotChange = (key: string, nextValue: string) => {
+    onChange({
+      ...slotValues,
+      [key]: nextValue,
+    })
   }
 
   // Check if required slots are filled
@@ -47,7 +50,7 @@ export function FluentSentenceInput({
 
   const handleSend = () => {
     if (!isComplete || disabled || !isModelSelected) return
-    onSend(compiledPrompt)
+    void onSend(compiledPrompt)
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {

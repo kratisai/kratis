@@ -13,6 +13,7 @@ import { DesignStageView } from '@/components/topic/design-stage-view'
 import { useAuthStore } from '@/store/auth-store'
 import { useCanvasStore } from '@/store/canvas-store'
 import { useChatStore } from '@/store/chat-store'
+import { useDraftStore } from '@/store/draft-store'
 import { useUIStore } from '@/store/ui-store'
 import { useWebSocketStore } from '@/store/websocket-store'
 
@@ -73,6 +74,7 @@ describe('DesignStageView', () => {
       defaultOptions: { queries: { retry: false } },
     })
     useWebSocketStore.setState({ isConnected: true })
+    useDraftStore.setState({ drafts: {} })
     useCanvasStore.setState({ canvases: {}, unreadCanvasDocIds: {} })
     useChatStore.setState({
       messages: {

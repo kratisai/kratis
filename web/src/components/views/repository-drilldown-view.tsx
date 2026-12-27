@@ -194,7 +194,7 @@ export function RepositoryDrilldownView() {
               <Button
                 disabled={isCreating}
                 onClick={() => {
-                  startChat(`Tell me about repository "${repo.name}".`)
+                  void startChat(`Tell me about repository "${repo.name}".`)
                 }}
                 variant="outline"
               >

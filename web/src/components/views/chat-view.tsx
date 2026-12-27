@@ -177,7 +177,11 @@ export function ChatView() {
         {currentStage === 'design' ? (
           <DesignStageView chatId={chatId} />
         ) : routeExecutionId ? (
-          <ExecutionStageView chatId={chatId} executionId={routeExecutionId} />
+          <ExecutionStageView
+            chatId={chatId}
+            executionId={routeExecutionId}
+            key={routeExecutionId}
+          />
         ) : (
           <Outlet />
         )}

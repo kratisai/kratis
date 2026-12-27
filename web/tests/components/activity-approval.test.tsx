@@ -8,6 +8,7 @@ import type { CommandExecutionActivity } from '@/types/execution-activity-types'
 import { ActivityApproval } from '@/components/session/activities/activity-approval'
 import { queryClient } from '@/lib/query-client'
 import { useActivityStore } from '@/store/activity-store'
+import { useDraftStore } from '@/store/draft-store'
 
 const resolveHitl = vi.fn()
 
@@ -38,6 +39,7 @@ describe('ActivityApproval', () => {
   beforeEach(() => {
     resolveHitl.mockResolvedValue(undefined)
     useActivityStore.setState({ resolveHitl })
+    useDraftStore.setState({ drafts: {} })
   })
 
   afterEach(() => {
@@ -654,6 +656,32 @@ describe('ActivityApproval', () => {
 
     expect(screen.queryByText('-1')).not.toBeInTheDocument()
     expect(screen.queryByText('+2')).not.toBeInTheDocument()
+  })
+
+  it('keeps feedback drafts separate for approvals without actionId', async () => {
+    const user = userEvent.setup()
+    render(
+      <>
+        <ActivityApproval
+          activity={pendingActivity({ actionId: undefined, id: 'act-1' })}
+          executionId="exec-1"
+        />
+        <ActivityApproval
+          activity={pendingActivity({ actionId: undefined, id: 'act-2' })}
+          executionId="exec-1"
+        />
+      </>,
+    )
+
+    const toggles = screen.getAllByRole('button', { name: 'Message to agent' })
+    await user.click(toggles[0])
+    await user.click(toggles[1])
+    const fields = screen.getAllByLabelText('Message to agent')
+    await user.type(fields[0], 'First approval')
+    await user.type(fields[1], 'Second approval')
+
+    expect(fields[0]).toHaveValue('First approval')
+    expect(fields[1]).toHaveValue('Second approval')
   })
 
   it('shows feedback and refreshes activity state when resolution fails', async () => {

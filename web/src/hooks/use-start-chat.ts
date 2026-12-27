@@ -13,39 +13,36 @@ export function useStartChat() {
   const selectedProviderId = useUIStore((state) => state.selectedProviderId)
   const selectedModelName = useUIStore((state) => state.selectedModelName)
 
-  const startChat = (message: string) => {
-    if (!message.trim()) return
+  const startChat = async (message: string): Promise<boolean> => {
+    if (!message.trim()) return false
 
     if (!currentTeamId) {
       toast.error('No team selected')
-      return
+      return false
     }
     if (!selectedProviderId) {
       toast.error('No model provider selected')
-      return
+      return false
     }
     if (!selectedModelName) {
       toast.error('No model selected')
-      return
+      return false
     }
 
-    createChat.mutate(
-      {
+    try {
+      const data = await createChat.mutateAsync({
         message: message.trim(),
         modelName: selectedModelName,
         providerId: selectedProviderId,
         teamId: currentTeamId,
-      },
-      {
-        onError: (err) => {
-          toast.error(err.message || 'Failed to start chat')
-        },
-        onSuccess: (data) => {
-          useChatStore.getState().markSending(data.id)
-          void navigate({ params: { id: data.id } as never, to: '/chats/$id' })
-        },
-      },
-    )
+      })
+      useChatStore.getState().markSending(data.id)
+      void navigate({ params: { id: data.id } as never, to: '/chats/$id' })
+      return true
+    } catch (err) {
+      toast.error((err instanceof Error && err.message) || 'Failed to start chat')
+      return false
+    }
   }
 
   return {
