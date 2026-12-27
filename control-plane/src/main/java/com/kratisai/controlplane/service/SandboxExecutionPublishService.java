@@ -281,9 +281,14 @@ public class SandboxExecutionPublishService {
             }
         }
 
-        PublishCapabilitiesDto.PublishStatus publishStatus = obsResult.incomingCommitCount() > 0
-                ? PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED
-                : PublishCapabilitiesDto.PublishStatus.UP_TO_DATE;
+        PublishCapabilitiesDto.RebaseVerdict rebaseVerdict =
+                switch (obsResult.rebaseVerdict()) {
+                    case NOT_NEEDED -> PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED;
+                    case MECHANICAL -> PublishCapabilitiesDto.RebaseVerdict.MECHANICAL;
+                    case AGENT -> PublishCapabilitiesDto.RebaseVerdict.AGENT;
+                    case UNKNOWN -> PublishCapabilitiesDto.RebaseVerdict.UNKNOWN;
+                };
+        boolean canEscalateToAgent = RebaseEscalation.canEscalate(execution.getStatus(), env.getStatus());
 
         List<PublishCapabilitiesDto.ChangeSetFileDto> files = obsResult.changeSet().files().stream()
                 .map(f -> new PublishCapabilitiesDto.ChangeSetFileDto(
@@ -403,7 +408,9 @@ public class SandboxExecutionPublishService {
                 List.of(),
                 suggestedNewBranch != null,
                 suggestedNewBranch,
-                publishStatus,
+                rebaseVerdict,
+                obsResult.rebaseConflictPaths(),
+                canEscalateToAgent,
                 obsResult.incomingCommitCount(),
                 obsResult.commitCount(),
                 obsResult.hasUncommittedChanges(),
@@ -478,7 +485,8 @@ public class SandboxExecutionPublishService {
                     GIT_PUSH_TIMEOUT_SECONDS,
                     TimeUnit.SECONDS);
         } catch (EnvironmentRpcClient.EnvironmentRpcException e) {
-            if (e.getMessage() != null && e.getMessage().contains("REBASE_CONFLICT")) {
+            String message = e.getMessage() != null ? e.getMessage() : "";
+            if (message.contains("REBASE_CONFLICT") || message.contains("STASH_CONFLICT")) {
                 throw new PublishException(
                         PublishException.ErrorCode.REBASE_CONFLICT, "Rebase conflict: " + e.getMessage(), e);
             }
@@ -510,7 +518,7 @@ public class SandboxExecutionPublishService {
 
         // Check capabilities to see if rebase is required
         PublishCapabilitiesDto currentCaps = buildPublishCapabilities(execution);
-        if (currentCaps.status() == PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED) {
+        if (currentCaps.rebaseVerdict() != PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED) {
             throw new PublishException(PublishException.ErrorCode.REBASE_REQUIRED, "Rebase required before push");
         }
 
@@ -590,7 +598,7 @@ public class SandboxExecutionPublishService {
             throw new PublishException(
                     PublishException.ErrorCode.PLAN_CHANGED, "Publish plan has changed since last check");
         }
-        if (currentCaps.status() == PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED) {
+        if (currentCaps.rebaseVerdict() != PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED) {
             throw new PublishException(PublishException.ErrorCode.REBASE_REQUIRED, "Rebase required before publish");
         }
 

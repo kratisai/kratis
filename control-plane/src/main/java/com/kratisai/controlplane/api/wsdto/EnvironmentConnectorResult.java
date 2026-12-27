@@ -236,6 +236,13 @@ public sealed interface EnvironmentConnectorResult {
         }
     }
 
+    enum RebaseVerdict {
+        NOT_NEEDED,
+        MECHANICAL,
+        AGENT,
+        UNKNOWN
+    }
+
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record GitObservePublish(
             @JsonProperty("defaultBranch") String defaultBranch,
@@ -245,7 +252,10 @@ public sealed interface EnvironmentConnectorResult {
             @JsonProperty("commitCount") int commitCount,
             @JsonProperty("hasUncommittedChanges") Boolean hasUncommittedChanges,
             @JsonProperty("hasUnpushedChanges") Boolean hasUnpushedChanges,
-            @JsonProperty("changeSet") GitChangeSetStats changeSet)
+            @JsonProperty("changeSet") GitChangeSetStats changeSet,
+            @JsonProperty("rebaseVerdict") RebaseVerdict rebaseVerdict,
+            @JsonProperty("rebaseConflictPaths") List<String> rebaseConflictPaths,
+            @JsonProperty("localCommitCount") int localCommitCount)
             implements EnvironmentConnectorResult {
         public GitObservePublish {
             Objects.requireNonNull(defaultBranch, "defaultBranch is required");
@@ -254,6 +264,9 @@ public sealed interface EnvironmentConnectorResult {
             Objects.requireNonNull(hasUncommittedChanges, "hasUncommittedChanges is required");
             Objects.requireNonNull(hasUnpushedChanges, "hasUnpushedChanges is required");
             Objects.requireNonNull(changeSet, "changeSet is required");
+            Objects.requireNonNull(rebaseVerdict, "rebaseVerdict is required");
+            Objects.requireNonNull(rebaseConflictPaths, "rebaseConflictPaths is required");
+            rebaseConflictPaths = List.copyOf(rebaseConflictPaths);
         }
     }
 

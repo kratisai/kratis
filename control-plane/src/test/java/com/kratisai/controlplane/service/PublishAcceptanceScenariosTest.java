@@ -228,13 +228,16 @@ class PublishAcceptanceScenariosTest {
                         3,
                         List.of(new EnvironmentConnectorResult.GitChangeSetFile(
                                 "src/Main.java", GitDiffStatus.MODIFIED, 25, 3)),
-                        "digest-cs1"));
+                        "digest-cs1"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs);
 
         PublishCapabilitiesDto caps = service.getPublishCapabilities(userId, chatId, executionId);
-        assertThat(caps.status()).isEqualTo(PublishCapabilitiesDto.PublishStatus.UP_TO_DATE);
+        assertThat(caps.rebaseVerdict()).isEqualTo(PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED);
         assertThat(caps.target().kind()).isEqualTo(PublishCapabilitiesDto.TargetDto.TargetKind.OPEN_PR);
 
         when(environmentRpcClient.request(
@@ -306,7 +309,10 @@ class PublishAcceptanceScenariosTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest-cs2"));
+                new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest-cs2"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs);
@@ -359,13 +365,16 @@ class PublishAcceptanceScenariosTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(10, 0, List.of(), "digest-behind"));
+                new EnvironmentConnectorResult.GitChangeSetStats(10, 0, List.of(), "digest-behind"),
+                EnvironmentConnectorResult.RebaseVerdict.MECHANICAL,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obsBehind);
 
         PublishCapabilitiesDto caps = service.getPublishCapabilities(userId, chatId, executionId);
-        assertThat(caps.status()).isEqualTo(PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED);
+        assertThat(caps.rebaseVerdict()).isEqualTo(PublishCapabilitiesDto.RebaseVerdict.MECHANICAL);
         assertThat(caps.incomingCommits()).isEqualTo(1);
 
         PublishPrRequestDto publishAttempt = new PublishPrRequestDto(
@@ -390,13 +399,16 @@ class PublishAcceptanceScenariosTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(10, 0, List.of(), "digest-rebased"));
+                new EnvironmentConnectorResult.GitChangeSetStats(10, 0, List.of(), "digest-rebased"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obsRebased);
 
         PublishCapabilitiesDto rebasedCaps = service.rebase(userId, chatId, executionId);
-        assertThat(rebasedCaps.status()).isEqualTo(PublishCapabilitiesDto.PublishStatus.UP_TO_DATE);
+        assertThat(rebasedCaps.rebaseVerdict()).isEqualTo(PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED);
     }
 
     @Test
@@ -444,7 +456,10 @@ class PublishAcceptanceScenariosTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(8, 2, List.of(), "digest-merged-pr"));
+                new EnvironmentConnectorResult.GitChangeSetStats(8, 2, List.of(), "digest-merged-pr"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs);
@@ -487,7 +502,10 @@ class PublishAcceptanceScenariosTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(8, 2, List.of(), "digest-closed-pr"));
+                new EnvironmentConnectorResult.GitChangeSetStats(8, 2, List.of(), "digest-closed-pr"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs);
@@ -508,7 +526,10 @@ class PublishAcceptanceScenariosTest {
                 3,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(30, 5, List.of(), "digest-multi-commits"));
+                new EnvironmentConnectorResult.GitChangeSetStats(30, 5, List.of(), "digest-multi-commits"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs);
@@ -563,7 +584,10 @@ class PublishAcceptanceScenariosTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(10, 0, List.of(), "digest-v1"));
+                new EnvironmentConnectorResult.GitChangeSetStats(10, 0, List.of(), "digest-v1"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obsInitial);
@@ -579,7 +603,10 @@ class PublishAcceptanceScenariosTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(10, 0, List.of(), "digest-v1"));
+                new EnvironmentConnectorResult.GitChangeSetStats(10, 0, List.of(), "digest-v1"),
+                EnvironmentConnectorResult.RebaseVerdict.MECHANICAL,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obsMoved);
@@ -617,7 +644,10 @@ class PublishAcceptanceScenariosTest {
                 1,
                 false,
                 true,
-                new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest"));
+                new EnvironmentConnectorResult.GitChangeSetStats(5, 0, List.of(), "digest"),
+                EnvironmentConnectorResult.RebaseVerdict.NOT_NEEDED,
+                List.of(),
+                0);
         when(environmentRpcClient.request(
                         eq(envId), any(EnvironmentRpcPayload.GitObservePublish.class), anyLong(), eq(TimeUnit.SECONDS)))
                 .thenReturn(obs);

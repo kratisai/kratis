@@ -826,3 +826,440 @@ checked:
 		t.Errorf("Upstream deltas leaked into restored status: %s", status)
 	}
 }
+
+func observePublishResult(
+	t *testing.T,
+	client *Client,
+	received chan []byte,
+	params GitObservePublishParams,
+	reqID string,
+) GitObservePublishResult {
+	t.Helper()
+	client.ExecuteGitObservePublish(params, reqID)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case data := <-received:
+			var response JsonRpcResponse
+			if err := json.Unmarshal(data, &response); err != nil {
+				continue
+			}
+			if response.Error != nil {
+				t.Fatalf("git_observe_publish failed: [%d] %s: %v", response.Error.Code, response.Error.Message, response.Error.Data)
+			}
+			var envelope jsonRpcSuccessEnvelope[GitObservePublishResult]
+			if err := json.Unmarshal(data, &envelope); err == nil && envelope.Result.DefaultBranch != "" {
+				return envelope.Result
+			}
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	t.Fatal("Timed out waiting for git_observe_publish response")
+	return GitObservePublishResult{}
+}
+
+func pushUpstreamChange(t *testing.T, bareDir string, mutate func(dir string)) {
+	t.Helper()
+	upstreamDir := t.TempDir()
+	runGitCmd(t, upstreamDir, "clone", bareDir, ".")
+	runGitCmd(t, upstreamDir, "config", "user.name", "Upstream")
+	runGitCmd(t, upstreamDir, "config", "user.email", "upstream@kratis.ai")
+	mutate(upstreamDir)
+	runGitCmd(t, upstreamDir, "add", "-A")
+	runGitCmd(t, upstreamDir, "commit", "-m", "chore: upstream change")
+	runGitCmd(t, upstreamDir, "push", "origin", "main")
+}
+
+func writeWorkspaceFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	target := filepath.Join(dir, name)
+	if parent := filepath.Dir(target); parent != "." {
+		if err := os.MkdirAll(parent, 0750); err != nil {
+			t.Fatalf("mkdir for %s: %v", name, err)
+		}
+	}
+	if err := os.WriteFile(target, []byte(content), 0600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+}
+
+func commitWorkspaceFile(t *testing.T, dir, name, content, message string) {
+	t.Helper()
+	writeWorkspaceFile(t, dir, name, content)
+	runGitCmd(t, dir, "add", name)
+	runGitCmd(t, dir, "commit", "-m", message)
+}
+
+func TestRebaseVerdict_NoIncomingCommitsIsNotNeededWithoutSimulation(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	client, received := connectedGitClient(t, workDir)
+	client.supportsMergeTreeWriteTree = func(string, []string) bool {
+		t.Fatal("merge-tree probe must not run when there are no incoming commits")
+		return false
+	}
+
+	result := observePublishResult(t, client, received, GitObservePublishParams{
+		ExecutionID: "exec-no-incoming",
+		HeadBranch:  "feature",
+	}, "req-no-incoming")
+	if result.RebaseVerdict != RebaseVerdictNotNeeded {
+		t.Errorf("Expected verdict NOT_NEEDED, got %q", result.RebaseVerdict)
+	}
+	if len(result.RebaseConflictPaths) != 0 {
+		t.Errorf("Expected no conflict paths, got %v", result.RebaseConflictPaths)
+	}
+	if result.LocalCommitCount != 0 {
+		t.Errorf("Expected localCommitCount=0, got %d", result.LocalCommitCount)
+	}
+}
+
+func TestRebaseVerdict_NonOverlappingUpstreamChangeIsMechanical(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	writeWorkspaceFile(t, workDir, "README.md", "# Local uncommitted\n")
+	pushUpstreamChange(t, bareDir, func(dir string) {
+		writeWorkspaceFile(t, dir, "upstream.txt", "upstream\n")
+	})
+
+	client, received := connectedGitClient(t, workDir)
+	result := observePublishResult(t, client, received, GitObservePublishParams{
+		ExecutionID: "exec-mechanical",
+		HeadBranch:  "feature",
+	}, "req-mechanical")
+	if result.IncomingCommitCount != 1 {
+		t.Fatalf("Expected incomingCommitCount=1, got %d", result.IncomingCommitCount)
+	}
+	if result.RebaseVerdict != RebaseVerdictMechanical {
+		t.Errorf("Expected verdict MECHANICAL, got %q", result.RebaseVerdict)
+	}
+	if len(result.RebaseConflictPaths) != 0 {
+		t.Errorf("Expected no conflict paths, got %v", result.RebaseConflictPaths)
+	}
+}
+
+func TestRebaseVerdict_LocalCommitConflictIsAgent(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	runGitCmd(t, workDir, "checkout", "-b", "feature")
+	commitWorkspaceFile(t, workDir, "README.md", "# Local change\n", "feat: local")
+	pushUpstreamChange(t, bareDir, func(dir string) {
+		writeWorkspaceFile(t, dir, "README.md", "# Upstream change\n")
+	})
+
+	client, received := connectedGitClient(t, workDir)
+	result := observePublishResult(t, client, received, GitObservePublishParams{
+		ExecutionID: "exec-commit-conflict",
+		HeadBranch:  "feature",
+	}, "req-commit-conflict")
+	if result.IncomingCommitCount != 1 {
+		t.Fatalf("Expected incomingCommitCount=1, got %d", result.IncomingCommitCount)
+	}
+	if result.RebaseVerdict != RebaseVerdictAgent {
+		t.Errorf("Expected verdict AGENT, got %q", result.RebaseVerdict)
+	}
+	if len(result.RebaseConflictPaths) != 1 || result.RebaseConflictPaths[0] != "README.md" {
+		t.Errorf("Expected conflict paths [README.md], got %v", result.RebaseConflictPaths)
+	}
+	if result.LocalCommitCount != 1 {
+		t.Errorf("Expected localCommitCount=1, got %d", result.LocalCommitCount)
+	}
+}
+
+func TestRebaseVerdict_UncommittedConflictIsAgent(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	writeWorkspaceFile(t, workDir, "README.md", "# Local change\n")
+	pushUpstreamChange(t, bareDir, func(dir string) {
+		writeWorkspaceFile(t, dir, "README.md", "# Upstream change\n")
+	})
+
+	client, received := connectedGitClient(t, workDir)
+	result := observePublishResult(t, client, received, GitObservePublishParams{
+		ExecutionID: "exec-worktree-conflict",
+		HeadBranch:  "feature",
+	}, "req-worktree-conflict")
+	if result.RebaseVerdict != RebaseVerdictAgent {
+		t.Errorf("Expected verdict AGENT, got %q", result.RebaseVerdict)
+	}
+	if len(result.RebaseConflictPaths) != 1 || result.RebaseConflictPaths[0] != "README.md" {
+		t.Errorf("Expected conflict paths [README.md], got %v", result.RebaseConflictPaths)
+	}
+	if result.LocalCommitCount != 0 {
+		t.Errorf("Expected localCommitCount=0, got %d", result.LocalCommitCount)
+	}
+}
+
+func TestRebaseVerdict_UntrackedAddAddIsAgent(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	writeWorkspaceFile(t, workDir, "new.txt", "local untracked\n")
+	pushUpstreamChange(t, bareDir, func(dir string) {
+		writeWorkspaceFile(t, dir, "new.txt", "upstream added\n")
+	})
+
+	client, received := connectedGitClient(t, workDir)
+	result := observePublishResult(t, client, received, GitObservePublishParams{
+		ExecutionID: "exec-untracked-conflict",
+		HeadBranch:  "feature",
+	}, "req-untracked-conflict")
+	if result.RebaseVerdict != RebaseVerdictAgent {
+		t.Errorf("Expected verdict AGENT, got %q", result.RebaseVerdict)
+	}
+	if len(result.RebaseConflictPaths) != 1 || result.RebaseConflictPaths[0] != "new.txt" {
+		t.Errorf("Expected conflict paths [new.txt], got %v", result.RebaseConflictPaths)
+	}
+}
+
+func TestRebaseVerdict_RevertedLocalCommitsReplayCleanly(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	writeWorkspaceFile(t, workDir, "shared.txt", "a\nb\nc\nd\ne\n")
+	runGitCmd(t, workDir, "add", "shared.txt")
+	runGitCmd(t, workDir, "commit", "-m", "chore: base shared")
+	runGitCmd(t, workDir, "push", "origin", "main")
+
+	runGitCmd(t, workDir, "checkout", "-b", "feature")
+	commitWorkspaceFile(t, workDir, "README.md", "# Local change\n", "feat: local")
+	commitWorkspaceFile(t, workDir, "README.md", "# Initial Readme\n", "revert: local")
+	// Keep a final shared-file delta so pre-filter enters the replay path.
+	commitWorkspaceFile(t, workDir, "shared.txt", "local a\nb\nc\nd\ne\n", "chore: shared")
+	pushUpstreamChange(t, bareDir, func(dir string) {
+		writeWorkspaceFile(t, dir, "shared.txt", "a\nb\nc\nd\nupstream e\n")
+	})
+
+	client, received := connectedGitClient(t, workDir)
+	result := observePublishResult(t, client, received, GitObservePublishParams{
+		ExecutionID: "exec-reverted-clean",
+		HeadBranch:  "feature",
+	}, "req-reverted-clean")
+	if result.LocalCommitCount != 3 {
+		t.Fatalf("Expected localCommitCount=3, got %d", result.LocalCommitCount)
+	}
+	if result.RebaseVerdict != RebaseVerdictMechanical {
+		t.Errorf("Expected verdict MECHANICAL, got %q", result.RebaseVerdict)
+	}
+	if len(result.RebaseConflictPaths) != 0 {
+		t.Errorf("Expected no conflict paths, got %v", result.RebaseConflictPaths)
+	}
+}
+
+func TestRebaseVerdict_SequentialReplayConflictEvenWhenTipStateMatchesBase(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	runGitCmd(t, workDir, "checkout", "-b", "feature")
+	commitWorkspaceFile(t, workDir, "README.md", "# Local change\n", "feat: local")
+	// Revert README back to base while adding a shared-file delta so pre-filter enters replay.
+	commitWorkspaceFile(t, workDir, "README.md", "# Initial Readme\n", "revert: local")
+	commitWorkspaceFile(t, workDir, "shared.txt", "local line\n", "chore: shared")
+	pushUpstreamChange(t, bareDir, func(dir string) {
+		writeWorkspaceFile(t, dir, "README.md", "# Upstream change\n")
+		writeWorkspaceFile(t, dir, "shared.txt", "upstream line\n")
+	})
+
+	client, received := connectedGitClient(t, workDir)
+	result := observePublishResult(t, client, received, GitObservePublishParams{
+		ExecutionID: "exec-sequential-conflict",
+		HeadBranch:  "feature",
+	}, "req-sequential-conflict")
+	if result.RebaseVerdict != RebaseVerdictAgent {
+		t.Errorf("Expected verdict AGENT from sequential replay, got %q", result.RebaseVerdict)
+	}
+	if len(result.RebaseConflictPaths) != 1 || result.RebaseConflictPaths[0] != "README.md" {
+		t.Errorf("Expected conflict paths [README.md], got %v", result.RebaseConflictPaths)
+	}
+}
+
+func TestRebaseVerdict_IgnoresKratisPlatformPaths(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	runGitCmd(t, workDir, "checkout", "-b", "feature")
+	commitWorkspaceFile(t, workDir, ".kratis/config.json", "{\"local\":true}\n", "chore: local kratis")
+	pushUpstreamChange(t, bareDir, func(dir string) {
+		writeWorkspaceFile(t, dir, ".kratis/config.json", "{\"upstream\":true}\n")
+	})
+
+	client, received := connectedGitClient(t, workDir)
+	result := observePublishResult(t, client, received, GitObservePublishParams{
+		ExecutionID: "exec-kratis-ignored",
+		HeadBranch:  "feature",
+	}, "req-kratis-ignored")
+	if result.RebaseVerdict != RebaseVerdictMechanical {
+		t.Errorf("Expected verdict MECHANICAL ignoring .kratis, got %q", result.RebaseVerdict)
+	}
+	if len(result.RebaseConflictPaths) != 0 {
+		t.Errorf("Expected no conflict paths, got %v", result.RebaseConflictPaths)
+	}
+}
+
+func TestRebaseVerdict_ReplayChainAboveCapIsUnknown(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	runGitCmd(t, workDir, "checkout", "-b", "feature")
+	for i := 0; i < maxRebaseReplayCommits; i++ {
+		runGitCmd(t, workDir, "commit", "--allow-empty", "-m", "empty")
+	}
+	commitWorkspaceFile(t, workDir, "README.md", "# Local change\n", "feat: local")
+	pushUpstreamChange(t, bareDir, func(dir string) {
+		writeWorkspaceFile(t, dir, "README.md", "# Upstream change\n")
+	})
+
+	client, received := connectedGitClient(t, workDir)
+	result := observePublishResult(t, client, received, GitObservePublishParams{
+		ExecutionID: "exec-replay-cap",
+		HeadBranch:  "feature",
+	}, "req-replay-cap")
+	if result.LocalCommitCount != maxRebaseReplayCommits+1 {
+		t.Fatalf("Expected localCommitCount=%d, got %d", maxRebaseReplayCommits+1, result.LocalCommitCount)
+	}
+	if result.RebaseVerdict != RebaseVerdictUnknown {
+		t.Errorf("Expected verdict UNKNOWN above replay cap, got %q", result.RebaseVerdict)
+	}
+	if len(result.RebaseConflictPaths) != 0 {
+		t.Errorf("Expected no conflict paths, got %v", result.RebaseConflictPaths)
+	}
+}
+
+func TestRebaseVerdict_UpstreamRenameConflictIsAgent(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	writeWorkspaceFile(t, workDir, "source.txt", "line1\nline2\nline3\nline4\nline5\n")
+	runGitCmd(t, workDir, "add", "source.txt")
+	runGitCmd(t, workDir, "commit", "-m", "chore: add source")
+	runGitCmd(t, workDir, "push", "origin", "main")
+
+	runGitCmd(t, workDir, "checkout", "-b", "feature")
+	writeWorkspaceFile(t, workDir, "source.txt", "line1\nlocal\nline3\nline4\nline5\n")
+	runGitCmd(t, workDir, "add", "source.txt")
+	runGitCmd(t, workDir, "commit", "-m", "feat: edit source")
+	pushUpstreamChange(t, bareDir, func(dir string) {
+		runGitCmd(t, dir, "mv", "source.txt", "renamed.txt")
+		writeWorkspaceFile(t, dir, "renamed.txt", "line1\nupstream\nline3\nline4\nline5\n")
+	})
+
+	client, received := connectedGitClient(t, workDir)
+	result := observePublishResult(t, client, received, GitObservePublishParams{
+		ExecutionID: "exec-rename-conflict",
+		HeadBranch:  "feature",
+	}, "req-rename-conflict")
+	if result.IncomingCommitCount != 1 {
+		t.Fatalf("Expected incomingCommitCount=1, got %d", result.IncomingCommitCount)
+	}
+	if result.RebaseVerdict != RebaseVerdictAgent {
+		t.Errorf("Expected verdict AGENT for rename conflict, got %q", result.RebaseVerdict)
+	}
+	if len(result.RebaseConflictPaths) != 1 || result.RebaseConflictPaths[0] != "renamed.txt" {
+		t.Errorf("Expected conflict paths [renamed.txt], got %v", result.RebaseConflictPaths)
+	}
+}
+
+func TestRunGitMergeTree_SeparatesStderrFromStdout(t *testing.T) {
+	fakeDir := t.TempDir()
+	script := `#!/bin/sh
+if [ "$FAKE_CONFLICT" = "1" ]; then
+  echo "warning: noisy stderr" >&2
+  printf '100644 1111111111111111111111111111111111111111 1\tconflict.txt\n'
+  printf '100644 2222222222222222222222222222222222222222 2\tconflict.txt\n'
+  printf '100644 3333333333333333333333333333333333333333 3\tconflict.txt\n'
+  exit 1
+fi
+echo "warning: noisy stderr" >&2
+echo "0123456789012345678901234567890123456789"
+`
+	if err := os.WriteFile(filepath.Join(fakeDir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake git: %v", err)
+	}
+	t.Setenv("PATH", fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	workspace := t.TempDir()
+
+	tree, conflicts, conflicted, err := runGitMergeTree(
+		workspace, append(os.Environ(), "FAKE_CONFLICT=0"), "base", "ours", "theirs")
+	if err != nil {
+		t.Fatalf("clean merge-tree failed: %v", err)
+	}
+	if conflicted {
+		t.Fatalf("Expected clean merge-tree, got conflict paths %v", conflicts)
+	}
+	if tree != "0123456789012345678901234567890123456789" {
+		t.Errorf("Expected tree from stdout, got %q", tree)
+	}
+
+	_, conflicts, conflicted, err = runGitMergeTree(
+		workspace, append(os.Environ(), "FAKE_CONFLICT=1"), "base", "ours", "theirs")
+	if err != nil {
+		t.Fatalf("conflicting merge-tree failed: %v", err)
+	}
+	if !conflicted {
+		t.Fatal("Expected conflicted merge-tree")
+	}
+	if len(conflicts) != 1 || conflicts[0] != "conflict.txt" {
+		t.Errorf("Expected conflict paths [conflict.txt], got %v", conflicts)
+	}
+}
+
+func TestRebaseVerdict_MergeTreeUnsupportedIsUnknown(t *testing.T) {
+	bareDir, workDir := setupTestGitRepoWithRemote(t)
+	defer func() {
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	}()
+
+	runGitCmd(t, workDir, "checkout", "-b", "feature")
+	commitWorkspaceFile(t, workDir, "README.md", "# Local change\n", "feat: local")
+	pushUpstreamChange(t, bareDir, func(dir string) {
+		writeWorkspaceFile(t, dir, "README.md", "# Upstream change\n")
+	})
+
+	client, received := connectedGitClient(t, workDir)
+	client.supportsMergeTreeWriteTree = func(string, []string) bool { return false }
+	result := observePublishResult(t, client, received, GitObservePublishParams{
+		ExecutionID: "exec-unsupported",
+		HeadBranch:  "feature",
+	}, "req-unsupported")
+	if result.RebaseVerdict != RebaseVerdictUnknown {
+		t.Errorf("Expected verdict UNKNOWN without merge-tree --write-tree, got %q", result.RebaseVerdict)
+	}
+	if len(result.RebaseConflictPaths) != 0 {
+		t.Errorf("Expected no conflict paths, got %v", result.RebaseConflictPaths)
+	}
+}

@@ -165,18 +165,18 @@ class CiAutomationServiceTest {
     }
 
     private static PublishCapabilitiesDto capabilities(
-            PublishCapabilitiesDto.PublishStatus status,
+            PublishCapabilitiesDto.RebaseVerdict verdict,
             boolean hasChanges,
             int commitCount,
             boolean hasUncommittedChanges,
             String targetBranch,
             String digest) {
         return capabilities(
-                status, hasChanges, commitCount, hasUncommittedChanges, targetBranch, digest, "feat: auto ci", "body");
+                verdict, hasChanges, commitCount, hasUncommittedChanges, targetBranch, digest, "feat: auto ci", "body");
     }
 
     private static PublishCapabilitiesDto capabilities(
-            PublishCapabilitiesDto.PublishStatus status,
+            PublishCapabilitiesDto.RebaseVerdict verdict,
             boolean hasChanges,
             int commitCount,
             boolean hasUncommittedChanges,
@@ -199,8 +199,10 @@ class CiAutomationServiceTest {
                 List.of(),
                 false,
                 null,
-                status,
-                status == PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED ? 2 : 0,
+                verdict,
+                List.of(),
+                true,
+                verdict == PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED ? 0 : 2,
                 commitCount,
                 hasUncommittedChanges,
                 new PublishCapabilitiesDto.ChangeSetSummaryDto(1, 0, List.of(), "cs-digest"),
@@ -433,7 +435,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, true, 1, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED, true, 1, false, "feat", "digest-1"));
         when(publishService.publishPullRequest(eq(USER_ID), eq(CHAT_ID), eq(EXECUTION_ID), any()))
                 .thenReturn(new PullRequestResultDto(42L, "url", "feat", "main"));
 
@@ -456,7 +458,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, true, 3, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED, true, 3, false, "feat", "digest-1"));
 
         service.handleTurnSettled(EXECUTION_ID);
 
@@ -470,7 +472,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, false, 0, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED, false, 0, false, "feat", "digest-1"));
 
         service.handleTurnSettled(EXECUTION_ID);
 
@@ -483,7 +485,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, true, 1, false, "feat", "digest-1", "", ""));
+                        PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED, true, 1, false, "feat", "digest-1", "", ""));
 
         service.handleTurnSettled(EXECUTION_ID);
 
@@ -499,7 +501,7 @@ class CiAutomationServiceTest {
         changeSet.setPrStatus(PublishedPrStatus.MERGED);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, true, 1, false, "", "digest-1", "", ""));
+                        PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED, true, 1, false, "", "digest-1", "", ""));
 
         service.handleTurnSettled(EXECUTION_ID);
 
@@ -512,11 +514,11 @@ class CiAutomationServiceTest {
     void settledTurnRebasesFirstAndPublishesThePostRebaseObservation() {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
-                .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "stale"));
+                .thenReturn(
+                        capabilities(PublishCapabilitiesDto.RebaseVerdict.MECHANICAL, true, 1, false, "feat", "stale"));
         when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(
-                        capabilities(PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, true, 1, false, "feat", "fresh"));
+                        capabilities(PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED, true, 1, false, "feat", "fresh"));
 
         service.handleTurnSettled(EXECUTION_ID);
 
@@ -535,11 +537,11 @@ class CiAutomationServiceTest {
     void settledTurnSkipsPublishingWhenTheRebaseLeavesNothingToPush() {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
-                .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "stale"));
+                .thenReturn(
+                        capabilities(PublishCapabilitiesDto.RebaseVerdict.MECHANICAL, true, 1, false, "feat", "stale"));
         when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, false, 0, false, "feat", "fresh"));
+                        PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED, false, 0, false, "feat", "fresh"));
 
         service.handleTurnSettled(EXECUTION_ID);
 
@@ -553,7 +555,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.MECHANICAL, true, 1, false, "feat", "digest-1"));
         when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenThrow(new PublishException(PublishException.ErrorCode.REBASE_CONFLICT, "conflict"));
         when(sandboxExecutionService.dispatchSystemSteering(eq(EXECUTION_ID), anyString()))
@@ -581,7 +583,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.MECHANICAL, true, 1, false, "feat", "digest-1"));
         when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenThrow(new PublishException(PublishException.ErrorCode.REBASE_CONFLICT, "conflict"));
         when(sandboxExecutionService.dispatchSystemSteering(eq(EXECUTION_ID), anyString()))
@@ -601,7 +603,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.MECHANICAL, true, 1, false, "feat", "digest-1"));
         when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenThrow(new PublishException(PublishException.ErrorCode.REBASE_CONFLICT, "conflict"));
         when(sandboxExecutionService.dispatchSystemSteering(eq(EXECUTION_ID), anyString()))
@@ -623,7 +625,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.MECHANICAL, true, 1, false, "feat", "digest-1"));
         when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenThrow(new PublishException(PublishException.ErrorCode.REBASE_CONFLICT, "conflict"));
         when(sandboxExecutionService.dispatchSystemSteering(eq(EXECUTION_ID), anyString()))
@@ -645,7 +647,7 @@ class CiAutomationServiceTest {
                 .thenReturn(0);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.MECHANICAL, true, 1, false, "feat", "digest-1"));
         when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenThrow(new PublishException(PublishException.ErrorCode.REBASE_CONFLICT, "conflict"));
 
@@ -663,7 +665,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, true, 1, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED, true, 1, false, "feat", "digest-1"));
         when(publishService.publishPullRequest(eq(USER_ID), eq(CHAT_ID), eq(EXECUTION_ID), any()))
                 .thenThrow(new DataAccessResourceFailureException("db down"));
 
@@ -679,7 +681,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, true, 1, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED, true, 1, false, "feat", "digest-1"));
         when(publishService.publishPullRequest(eq(USER_ID), eq(CHAT_ID), eq(EXECUTION_ID), any()))
                 .thenReturn(new PullRequestResultDto(42L, "url", "feat", "main"));
         when(changeSetRepository.findByExecutionIdOrderBySeqAsc(EXECUTION_ID))
@@ -700,7 +702,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED, true, 1, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.MECHANICAL, true, 1, false, "feat", "digest-1"));
         when(publishService.rebase(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenThrow(new PublishException(PublishException.ErrorCode.REBASE_CONFLICT, "conflict"));
         doThrow(new RejectedExecutionException("executor shut down"))
@@ -718,7 +720,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, true, 1, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED, true, 1, false, "feat", "digest-1"));
         when(publishService.publishPullRequest(eq(USER_ID), eq(CHAT_ID), eq(EXECUTION_ID), any()))
                 .thenThrow(new PublishException(PublishException.ErrorCode.GIT_REMOTE_UNAVAILABLE, "remote down"));
 
@@ -755,7 +757,7 @@ class CiAutomationServiceTest {
                         throw new IllegalStateException("timed out waiting for the concurrent settle");
                     }
                     return capabilities(
-                            PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, true, 1, false, "feat", "digest-1");
+                            PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED, true, 1, false, "feat", "digest-1");
                 });
 
         ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -781,7 +783,7 @@ class CiAutomationServiceTest {
         chat.setAutoSteerCiFailures(true);
         when(publishService.getPublishCapabilities(USER_ID, CHAT_ID, EXECUTION_ID))
                 .thenReturn(capabilities(
-                        PublishCapabilitiesDto.PublishStatus.UP_TO_DATE, true, 1, false, "feat", "digest-1"));
+                        PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED, true, 1, false, "feat", "digest-1"));
 
         service.handleTurnSettled(EXECUTION_ID);
         service.handleTurnSettled(EXECUTION_ID);

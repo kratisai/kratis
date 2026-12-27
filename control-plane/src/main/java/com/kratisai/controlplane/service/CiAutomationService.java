@@ -239,7 +239,7 @@ public class CiAutomationService {
                 logger.debug("Auto CI found nothing to publish for execution {}", target.executionId());
                 return;
             }
-            if (capabilities.status() == PublishCapabilitiesDto.PublishStatus.REBASE_REQUIRED) {
+            if (capabilities.rebaseVerdict() != PublishCapabilitiesDto.RebaseVerdict.NOT_NEEDED) {
                 try {
                     // rebase() re-observes the workspace on its way out, so the post-rebase title,
                     // body, and digest come back with it; the pre-rebase digest would raise PLAN_CHANGED.

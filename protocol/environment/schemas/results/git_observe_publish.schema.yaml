@@ -10,6 +10,9 @@ required:
 - hasUncommittedChanges
 - hasUnpushedChanges
 - changeSet
+- rebaseVerdict
+- rebaseConflictPaths
+- localCommitCount
 properties:
   defaultBranch:
     type: string
@@ -64,4 +67,17 @@ properties:
               type: integer
           additionalProperties: false
     additionalProperties: false
+  rebaseVerdict:
+    type: string
+    enum:
+    - "NOT_NEEDED"
+    - "MECHANICAL"
+    - "AGENT"
+    - "UNKNOWN"
+  rebaseConflictPaths:
+    type: array
+    items:
+      type: string
+  localCommitCount:
+    type: integer
 additionalProperties: false

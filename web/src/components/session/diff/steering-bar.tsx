@@ -275,7 +275,6 @@ export function SteeringBar({
         environmentId={environmentId}
         environmentStatus={environmentStatus}
         executionId={executionId}
-        executionStatus={executionStatus}
         onOpenChange={setIsPublishModalOpen}
         onWake={onWake}
         open={isPublishModalOpen}
