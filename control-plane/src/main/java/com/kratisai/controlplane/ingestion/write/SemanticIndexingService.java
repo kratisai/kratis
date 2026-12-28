@@ -46,8 +46,9 @@ public class SemanticIndexingService {
         log.info("Starting semantic indexing for batch: {}", batch.getId());
         List<CtxWikiPage> pages = wikiPageRepository.findByBatchId(batch.getId());
 
-        ModelProvider provider = team.getEmbeddingProvider();
-        String embeddingModelName = team.getEmbeddingModel();
+        Team batchTeam = batch.getRepository().getTeam();
+        ModelProvider provider = batchTeam.getEmbeddingProvider();
+        String embeddingModelName = batchTeam.getEmbeddingModel();
         if (provider == null || embeddingModelName == null) {
             throw new IllegalStateException("Embedding models are required for Semantic Indexing.");
         }
@@ -76,8 +77,9 @@ public class SemanticIndexingService {
         log.info("Starting semantic indexing for team wiki batch: {}", batch.getId());
         List<CtxWikiPage> pages = wikiPageRepository.findByTeamWikiBatchId(batch.getId());
 
-        ModelProvider provider = team.getEmbeddingProvider();
-        String embeddingModelName = team.getEmbeddingModel();
+        Team batchTeam = batch.getTeam();
+        ModelProvider provider = batchTeam.getEmbeddingProvider();
+        String embeddingModelName = batchTeam.getEmbeddingModel();
         if (provider == null || embeddingModelName == null) {
             throw new IllegalStateException("Embedding models are required for Semantic Indexing.");
         }
