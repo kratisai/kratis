@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.kratisai.controlplane.ingestion.BatchEmbeddingModelFactory;
 import com.kratisai.controlplane.model.*;
 import com.kratisai.controlplane.repository.CtxEmbeddingRepository;
 import com.kratisai.controlplane.repository.CtxWikiPageRepository;
@@ -55,7 +56,10 @@ class SemanticIndexingServiceTest {
         ModelProvider embeddingProvider = new ModelProvider("OpenAI", ProviderType.OPENAI, "dummy", null);
         team.setEmbeddingProvider(embeddingProvider);
         team.setEmbeddingModel("text-embedding-3-small");
-        batch = new IngestionBatch();
+        Repository repository =
+                new Repository("Test Repo", "https://example.invalid/repo.git", "main", RepositoryType.GENERIC);
+        repository.setTeam(team);
+        batch = new IngestionBatch(repository);
 
         EmbeddingModel embeddingModel = new EmbeddingModel() {
             @Override
@@ -82,7 +86,9 @@ class SemanticIndexingServiceTest {
                 });
 
         semanticIndexingService = new SemanticIndexingService(
-                wikiPageRepository, embeddingRepository, embeddingModelFactory, litellmProvisioningService);
+                wikiPageRepository,
+                embeddingRepository,
+                new BatchEmbeddingModelFactory(embeddingModelFactory, litellmProvisioningService));
     }
 
     @Test

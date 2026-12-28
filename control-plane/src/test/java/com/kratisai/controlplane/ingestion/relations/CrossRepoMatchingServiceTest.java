@@ -1194,7 +1194,7 @@ class CrossRepoMatchingServiceTest {
                         .infer(subject.batchId(), subject, List.of(empty), harness.logger)
                         .accepted())
                 .isEmpty();
-        verify(harness.clients, never()).chatClientFor(any());
+        verify(harness.clients, never()).chatClientFor(any(IngestionBatch.class));
         when(harness.batches.findByIdWithRepositoryAndTeam(subject.batchId())).thenReturn(Optional.empty());
         assertThatThrownBy(() -> harness.service.infer(subject.batchId(), subject, List.of(other), harness.logger))
                 .isInstanceOf(IllegalStateException.class)
@@ -1426,7 +1426,7 @@ class CrossRepoMatchingServiceTest {
             when(transactions.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
             when(batches.findByIdWithRepositoryAndTeam(subject.batchId()))
                     .thenReturn(Optional.of(mock(IngestionBatch.class)));
-            when(clients.chatClientFor(any()))
+            when(clients.chatClientFor(any(IngestionBatch.class)))
                     .thenReturn(ChatClient.builder(model).build());
             when(clients.maxPromptCharsFor(any())).thenReturn(200_000);
         }

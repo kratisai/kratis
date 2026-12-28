@@ -5,6 +5,7 @@ import com.kratisai.controlplane.agentloop.ReActLoop;
 import com.kratisai.controlplane.agentloop.ReActLoopExhaustedException;
 import com.kratisai.controlplane.agentloop.ReActLoopFatalException;
 import com.kratisai.controlplane.config.IngestionProperties;
+import com.kratisai.controlplane.ingestion.BatchChatClientFactory;
 import com.kratisai.controlplane.ingestion.relations.SynopsisFragments;
 import com.kratisai.controlplane.ingestion.teamwiki.TeamWikiSnapshotService.SnapshotDiff;
 import com.kratisai.controlplane.ingestion.write.WikiLinkStatus;
@@ -16,14 +17,11 @@ import com.kratisai.controlplane.model.CtxRepoSynopsis;
 import com.kratisai.controlplane.model.CtxWikiPage;
 import com.kratisai.controlplane.model.CtxWikiPages;
 import com.kratisai.controlplane.model.Direction;
-import com.kratisai.controlplane.model.ModelKind;
-import com.kratisai.controlplane.model.ModelProvider;
 import com.kratisai.controlplane.model.Nature;
 import com.kratisai.controlplane.model.RelationRationales;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.TeamWikiBatch;
 import com.kratisai.controlplane.model.TeamWikiBuildMode;
-import com.kratisai.controlplane.model.TeamWikiModelUsage;
 import com.kratisai.controlplane.model.TeamWikiSourceSnapshot;
 import com.kratisai.controlplane.model.TeamWikiSourceSnapshot.RelationEntry;
 import com.kratisai.controlplane.model.TeamWikiSourceSnapshot.RepoEntry;
@@ -33,8 +31,6 @@ import com.kratisai.controlplane.repository.CtxRepoRelationRepository;
 import com.kratisai.controlplane.repository.CtxRepoSynopsisRepository;
 import com.kratisai.controlplane.repository.CtxWikiPageRepository;
 import com.kratisai.controlplane.repository.TeamWikiBatchRepository;
-import com.kratisai.controlplane.service.ChatModelFactory;
-import com.kratisai.controlplane.service.LiteLLMProvisioningService;
 import com.kratisai.controlplane.validation.mermaid.MermaidGrammar;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -71,8 +67,7 @@ public class TeamWikiGenerationService {
     private static final Logger logger = LoggerFactory.getLogger(TeamWikiGenerationService.class);
     private static final int COMPLETION_TURNS = 12;
 
-    private final ChatModelFactory chatModelFactory;
-    private final LiteLLMProvisioningService litellmProvisioningService;
+    private final BatchChatClientFactory chatClients;
     private final TeamWikiBatchRepository teamWikiBatchRepository;
     private final CtxWikiPageRepository ctxWikiPageRepository;
     private final CtxRepoSynopsisRepository synopsisRepository;
@@ -89,8 +84,7 @@ public class TeamWikiGenerationService {
     private final int maxIterations;
 
     public TeamWikiGenerationService(
-            ChatModelFactory chatModelFactory,
-            LiteLLMProvisioningService litellmProvisioningService,
+            BatchChatClientFactory chatClients,
             TeamWikiBatchRepository teamWikiBatchRepository,
             CtxWikiPageRepository ctxWikiPageRepository,
             CtxRepoSynopsisRepository synopsisRepository,
@@ -108,8 +102,7 @@ public class TeamWikiGenerationService {
             @Qualifier("agentToolExecutor") Executor agentToolExecutor,
             PlatformTransactionManager transactionManager,
             IngestionProperties ingestionProperties) {
-        this.chatModelFactory = chatModelFactory;
-        this.litellmProvisioningService = litellmProvisioningService;
+        this.chatClients = chatClients;
         this.teamWikiBatchRepository = teamWikiBatchRepository;
         this.ctxWikiPageRepository = ctxWikiPageRepository;
         this.synopsisRepository = synopsisRepository;
@@ -508,7 +501,7 @@ public class TeamWikiGenerationService {
                         + " team-wide wiki documentation.";
 
         return new GenerationSetup(
-                chatClientFor(batch, team),
+                chatClients.chatClientFor(batch),
                 effectiveMode,
                 snapshot,
                 repoBatchIdsByName,
@@ -823,18 +816,6 @@ public class TeamWikiGenerationService {
                 %s
                 """.formatted(
                         teamName, MermaidGrammar.GUIDANCE, modeGuidance, deltaSection, repoInventory, relationsSection);
-    }
-
-    private ChatClient chatClientFor(TeamWikiBatch batch, Team team) {
-        ModelProvider modelProvider = team.getIngestionProvider();
-        String modelName = team.getIngestionModel();
-        String litellmModelName = litellmProvisioningService.buildLiteLLMModelName(modelProvider, modelName);
-        String virtualKey = batch.modelUsageFor(ModelKind.CHAT)
-                .map(TeamWikiModelUsage::getVirtualKey)
-                .orElse(null);
-        return ChatClient.builder(
-                        chatModelFactory.createChatModelViaLiteLLM(modelProvider, litellmModelName, virtualKey, false))
-                .build();
     }
 
     void logToolEvent(

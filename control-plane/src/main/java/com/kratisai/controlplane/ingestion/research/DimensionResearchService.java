@@ -5,6 +5,8 @@ import com.kratisai.controlplane.ingestion.IngestionBatchLogService;
 import com.kratisai.controlplane.ingestion.IngestionPipelineAbortException;
 import com.kratisai.controlplane.model.CtxDimension;
 import com.kratisai.controlplane.model.IngestionBatch;
+import com.kratisai.controlplane.model.IngestionModelUsage;
+import com.kratisai.controlplane.model.ModelKind;
 import com.kratisai.controlplane.repository.CtxDimensionRepository;
 import java.util.ArrayList;
 import java.util.List;
@@ -45,6 +47,9 @@ public class DimensionResearchService {
         // Force-initialize the (potentially lazy) ModelProvider before passing to child-threads.
         Hibernate.initialize(provider);
         var modelName = team.getIngestionModel();
+        String virtualKey = batch.modelUsageFor(ModelKind.CHAT)
+                .map(IngestionModelUsage::getVirtualKey)
+                .orElse(null);
         var batchId = batch.getId();
 
         Semaphore researchConcurrency =
@@ -53,7 +58,8 @@ public class DimensionResearchService {
 
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             for (CtxDimension dimension : dimensions) {
-                ResearchDimensionTask task = new ResearchDimensionTask(batchId, provider, modelName, dimension);
+                ResearchDimensionTask task =
+                        new ResearchDimensionTask(batchId, provider, modelName, virtualKey, dimension);
                 futures.add(executor.submit(() -> {
                     researchConcurrency.acquire();
                     try {

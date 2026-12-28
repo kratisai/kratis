@@ -3,6 +3,7 @@ package com.kratisai.controlplane.ingestion.research;
 import com.kratisai.controlplane.agentloop.ReActLoop;
 import com.kratisai.controlplane.agentloop.ReActLoopExhaustedException;
 import com.kratisai.controlplane.agentloop.ReActLoopFatalException;
+import com.kratisai.controlplane.ingestion.BatchChatClientFactory;
 import com.kratisai.controlplane.ingestion.IngestionBatchLogService;
 import com.kratisai.controlplane.ingestion.IngestionUsageTracker;
 import com.kratisai.controlplane.ingestion.ReadFileTool;
@@ -12,16 +13,10 @@ import com.kratisai.controlplane.model.CtxNode;
 import com.kratisai.controlplane.model.CtxNodeDimension;
 import com.kratisai.controlplane.model.DimensionCategory;
 import com.kratisai.controlplane.model.IngestionBatch;
-import com.kratisai.controlplane.model.IngestionModelUsage;
-import com.kratisai.controlplane.model.ModelKind;
-import com.kratisai.controlplane.model.ModelProvider;
-import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.repository.CtxArchitecturePatternRepository;
 import com.kratisai.controlplane.repository.CtxDimensionRepository;
 import com.kratisai.controlplane.repository.CtxNodeDimensionRepository;
 import com.kratisai.controlplane.repository.CtxNodeRepository;
-import com.kratisai.controlplane.service.ChatModelFactory;
-import com.kratisai.controlplane.service.LiteLLMProvisioningService;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -32,7 +27,6 @@ import java.util.UUID;
 import java.util.concurrent.Executor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -53,8 +47,7 @@ public class PatternResearchService {
     private final CtxDimensionRepository ctxDimensionRepository;
     private final CtxNodeDimensionRepository ctxNodeDimensionRepository;
     private final CtxArchitecturePatternRepository ctxArchitecturePatternRepository;
-    private final ChatModelFactory chatModelFactory;
-    private final LiteLLMProvisioningService litellmProvisioningService;
+    private final BatchChatClientFactory chatClients;
     private final IngestionUsageTracker usageTracker;
     private final ToolCallback[] toolCallbacks;
     private final Executor agentToolExecutor;
@@ -64,8 +57,7 @@ public class PatternResearchService {
             CtxDimensionRepository ctxDimensionRepository,
             CtxNodeDimensionRepository ctxNodeDimensionRepository,
             CtxArchitecturePatternRepository ctxArchitecturePatternRepository,
-            ChatModelFactory chatModelFactory,
-            LiteLLMProvisioningService litellmProvisioningService,
+            BatchChatClientFactory chatClients,
             IngestionUsageTracker usageTracker,
             ReadFileTool readFileTool,
             @Qualifier("agentToolExecutor") Executor agentToolExecutor) {
@@ -73,25 +65,11 @@ public class PatternResearchService {
         this.ctxDimensionRepository = ctxDimensionRepository;
         this.ctxNodeDimensionRepository = ctxNodeDimensionRepository;
         this.ctxArchitecturePatternRepository = ctxArchitecturePatternRepository;
-        this.chatModelFactory = chatModelFactory;
-        this.litellmProvisioningService = litellmProvisioningService;
+        this.chatClients = chatClients;
         this.usageTracker = usageTracker;
         this.agentToolExecutor = agentToolExecutor;
         this.toolCallbacks =
                 ToolCallbackProvider.from(ToolCallbacks.from(readFileTool)).getToolCallbacks();
-    }
-
-    private ChatClient chatClientFor(IngestionBatch batch) {
-        Team team = batch.getRepository().getTeam();
-        ModelProvider modelProvider = team.getIngestionProvider();
-        String modelName = team.getIngestionModel();
-        String litellmModelName = litellmProvisioningService.buildLiteLLMModelName(modelProvider, modelName);
-        String virtualKey = batch.modelUsageFor(ModelKind.CHAT)
-                .map(IngestionModelUsage::getVirtualKey)
-                .orElse(null);
-        return ChatClient.builder(
-                        chatModelFactory.createChatModelViaLiteLLM(modelProvider, litellmModelName, virtualKey, false))
-                .build();
     }
 
     @Transactional
@@ -143,7 +121,10 @@ public class PatternResearchService {
 
         int maxTurns = 10;
         ReActLoop<ArchitecturePatternResult[]> loop = ReActLoop.structured(
-                        chatClientFor(batch), toolCallbacks, ArchitecturePatternResult[].class, this::validatePatterns)
+                        chatClients.chatClientFor(batch),
+                        toolCallbacks,
+                        ArchitecturePatternResult[].class,
+                        this::validatePatterns)
                 .maxIterations(maxTurns)
                 .executor(agentToolExecutor)
                 .onToolCallCount(count -> usageTracker.recordToolCalls(batch.getId(), count))

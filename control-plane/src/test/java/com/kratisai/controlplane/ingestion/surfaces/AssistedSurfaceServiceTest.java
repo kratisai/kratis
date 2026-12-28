@@ -570,7 +570,6 @@ class AssistedSurfaceServiceTest {
                 null,
                 null,
                 null,
-                null,
                 mock(ReadFileTool.class),
                 mock(ListRepositoryFilesTool.class),
                 mock(SearchRepositoryFilesTool.class),
