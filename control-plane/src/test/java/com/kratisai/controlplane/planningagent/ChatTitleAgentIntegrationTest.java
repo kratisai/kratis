@@ -65,8 +65,7 @@ class ChatTitleAgentIntegrationTest extends AgentTestHarness {
         fakeChatModel.addMatcher(
                 PromptMatcher.builder().response("The build is fixed.").build());
 
-        planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", chat.getId(), "Fix the broken build")
+        started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chat.getId(), "Fix the broken build"))
                 .collectList()
                 .block();
 
@@ -86,8 +85,7 @@ class ChatTitleAgentIntegrationTest extends AgentTestHarness {
         fakeChatModel.addMatcher(
                 PromptMatcher.builder().response("The build is fixed.").build());
 
-        planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", chat.getId(), "Fix the broken build")
+        started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chat.getId(), "Fix the broken build"))
                 .collectList()
                 .block();
         awaitTitle(chat.getId(), "Fix the broken build pipeline in CI now");
@@ -100,8 +98,7 @@ class ChatTitleAgentIntegrationTest extends AgentTestHarness {
         fakeChatModel.addMatcher(
                 PromptMatcher.builder().response("Release deployed.").build());
 
-        planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", chat.getId(), "Deploy the release now")
+        started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chat.getId(), "Deploy the release now"))
                 .collectList()
                 .block();
 
@@ -113,8 +110,8 @@ class ChatTitleAgentIntegrationTest extends AgentTestHarness {
         fakeChatModel.addMatcher(
                 PromptMatcher.builder().response("The build is fixed.").build());
 
-        planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", UUID.randomUUID(), "Fix the broken build")
+        started(planningAgentService.submitPrompt(
+                        teamId, providerId, "gpt-4o", UUID.randomUUID(), "Fix the broken build"))
                 .collectList()
                 .block();
 

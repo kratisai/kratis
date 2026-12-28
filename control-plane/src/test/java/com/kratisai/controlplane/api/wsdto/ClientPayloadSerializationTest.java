@@ -174,5 +174,35 @@ class ClientPayloadSerializationTest {
         assertThat(deserialized.status()).isEqualTo("paused");
         assertThat(deserialized.reason()).isEqualTo("max_iterations");
         assertThat(deserialized.metadata()).containsEntry("directive", "Continue planning");
+        assertThat(json.has("turnActive")).isFalse();
+    }
+
+    @Test
+    void chatErrorResult_omitsNullTurnActiveAndSerializesSupersededFlag() throws Exception {
+        UUID chatId = UUID.randomUUID();
+        ClientPayload.ChatErrorResult plain = new ClientPayload.ChatErrorResult(chatId, "msg-1", 500, "Failed");
+        JsonNode plainJson = objectMapper.valueToTree(plain);
+        assertThat(plainJson.path("type").asText()).isEqualTo("chat_error");
+        assertThat(plainJson.has("turnActive")).isFalse();
+
+        ClientPayload.ChatErrorResult superseded =
+                new ClientPayload.ChatErrorResult(chatId, "msg-1", 500, "Failed", true);
+        JsonNode supersededJson = objectMapper.valueToTree(superseded);
+        assertThat(supersededJson.path("turnActive").asBoolean()).isTrue();
+        ClientPayload.ChatErrorResult deserialized =
+                objectMapper.treeToValue(supersededJson, ClientPayload.ChatErrorResult.class);
+        assertThat(deserialized.turnActive()).isTrue();
+    }
+
+    @Test
+    void planningStatusResult_serializesSupersededFlag() throws Exception {
+        UUID chatId = UUID.randomUUID();
+        ClientPayload.PlanningStatusResult superseded = new ClientPayload.PlanningStatusResult(
+                chatId, "paused", "max_iterations", java.util.Map.of("directive", "Continue planning"), true);
+        JsonNode json = objectMapper.valueToTree(superseded);
+        assertThat(json.path("turnActive").asBoolean()).isTrue();
+        ClientPayload.PlanningStatusResult deserialized =
+                objectMapper.treeToValue(json, ClientPayload.PlanningStatusResult.class);
+        assertThat(deserialized.turnActive()).isTrue();
     }
 }

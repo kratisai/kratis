@@ -87,8 +87,8 @@ class AgentUsageIntegrationTest extends AgentTestHarness {
 
     @Test
     void basicChatUsageTrackingAndPersistence() {
-        List<ClientPayload.ChatStreamPayload> results = planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", chat.getId(), "Hello, track usage")
+        List<ClientPayload.ChatStreamPayload> results = started(planningAgentService.submitPrompt(
+                        teamId, providerId, "gpt-4o", chat.getId(), "Hello, track usage"))
                 .collectList()
                 .block();
 
@@ -136,8 +136,8 @@ class AgentUsageIntegrationTest extends AgentTestHarness {
                 .keyInfo("sk-new-virtual-key");
         doReturn(List.of(new SpendLogEntry(10L, 6L, 4L))).when(liteLLMClient).spendLogs("sk-new-virtual-key");
 
-        List<ClientPayload.ChatStreamPayload> results = planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", chat.getId(), "After inactivity")
+        List<ClientPayload.ChatStreamPayload> results = started(planningAgentService.submitPrompt(
+                        teamId, providerId, "gpt-4o", chat.getId(), "After inactivity"))
                 .collectList()
                 .block();
 
@@ -172,8 +172,8 @@ class AgentUsageIntegrationTest extends AgentTestHarness {
                 .keyInfo("sk-regenerated-key");
         doReturn(List.of(new SpendLogEntry(42L, 22L, 20L))).when(liteLLMClient).spendLogs("sk-regenerated-key");
 
-        List<ClientPayload.ChatStreamPayload> results = planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", chat.getId(), "Test key expiry")
+        List<ClientPayload.ChatStreamPayload> results = started(planningAgentService.submitPrompt(
+                        teamId, providerId, "gpt-4o", chat.getId(), "Test key expiry"))
                 .collectList()
                 .block();
 

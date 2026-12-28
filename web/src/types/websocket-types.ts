@@ -96,6 +96,11 @@ export interface CanvasResult {
   type: 'canvas'
 }
 
+export interface ChatCancelParams {
+  chatId: string
+  teamId?: string
+}
+
 export interface ChatContinueParams {
   chatId: string
   modelName?: string
@@ -108,6 +113,7 @@ export interface ChatErrorResult {
   code: number
   message: string
   messageId: string
+  turnActive?: boolean
   type: 'chat_error'
 }
 export interface ChatSendParams {
@@ -141,6 +147,7 @@ export interface ChatUsageChangedResult {
 
 export interface ClientRpcMethods {
   auth: AuthParams
+  'chat.cancel': ChatCancelParams
   'chat.continue': ChatContinueParams
   'chat.send': ChatSendParams
   'chat.subscribe': ChatSubscribeParams
@@ -164,6 +171,7 @@ export interface CompleteResult {
   chatId?: string
   messageCount?: number
   messageId?: string
+  turnActive?: boolean
   type: 'complete'
 }
 
@@ -375,6 +383,7 @@ export interface PlanningStatusResult {
   metadata?: Record<string, unknown>
   reason?: string
   status: 'paused' | 'resumed' | 'running'
+  turnActive?: boolean
   type: 'planning_status'
 }
 

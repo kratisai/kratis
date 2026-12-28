@@ -125,7 +125,7 @@ public sealed interface ClientPayload {
         }
     }
 
-    record CompleteResult(ClientPayloadType type, String messageId, UUID chatId, int messageCount)
+    record CompleteResult(ClientPayloadType type, String messageId, UUID chatId, int messageCount, Boolean turnActive)
             implements ClientPayload, ChatStreamPayload, ChatHistoryPayload {
 
         public CompleteResult {
@@ -133,19 +133,30 @@ public sealed interface ClientPayload {
         }
 
         public CompleteResult(UUID chatId, String messageId) {
+            this(chatId, messageId, null);
+        }
+
+        public CompleteResult(UUID chatId, String messageId, Boolean turnActive) {
             this(
                     ClientPayloadType.COMPLETE,
                     Objects.requireNonNull(messageId, "messageId is required"),
                     Objects.requireNonNull(chatId, "chatId is required"),
-                    0);
+                    0,
+                    turnActive);
         }
 
         public CompleteResult(UUID chatId, int messageCount) {
-            this(ClientPayloadType.COMPLETE, null, chatId, messageCount);
+            this(chatId, messageCount, null);
+        }
+
+        public CompleteResult(UUID chatId, int messageCount, Boolean turnActive) {
+            this(ClientPayloadType.COMPLETE, null, chatId, messageCount, turnActive);
         }
     }
 
-    record ChatErrorResult(ClientPayloadType type, UUID chatId, String messageId, int code, String message)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record ChatErrorResult(
+            ClientPayloadType type, UUID chatId, String messageId, int code, String message, Boolean turnActive)
             implements ClientPayload, ChatStreamPayload {
         public ChatErrorResult {
             Objects.requireNonNull(type, "type is required");
@@ -155,7 +166,11 @@ public sealed interface ClientPayload {
         }
 
         public ChatErrorResult(UUID chatId, String messageId, int code, String message) {
-            this(ClientPayloadType.CHAT_ERROR, chatId, messageId, code, message);
+            this(ClientPayloadType.CHAT_ERROR, chatId, messageId, code, message, null);
+        }
+
+        public ChatErrorResult(UUID chatId, String messageId, int code, String message, Boolean turnActive) {
+            this(ClientPayloadType.CHAT_ERROR, chatId, messageId, code, message, turnActive);
         }
     }
 
@@ -375,8 +390,14 @@ public sealed interface ClientPayload {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     record PlanningStatusResult(
-            ClientPayloadType type, UUID chatId, String status, String reason, Map<String, Object> metadata)
+            ClientPayloadType type,
+            UUID chatId,
+            String status,
+            String reason,
+            Map<String, Object> metadata,
+            Boolean turnActive)
             implements ClientPayload, ChatStreamPayload, ChatHistoryPayload {
         public PlanningStatusResult {
             Objects.requireNonNull(type, "type is required");
@@ -388,7 +409,24 @@ public sealed interface ClientPayload {
         }
 
         public PlanningStatusResult(UUID chatId, String status, String reason, Map<String, Object> metadata) {
-            this(ClientPayloadType.PLANNING_STATUS, chatId, status, reason, metadata != null ? metadata : Map.of());
+            this(
+                    ClientPayloadType.PLANNING_STATUS,
+                    chatId,
+                    status,
+                    reason,
+                    metadata != null ? metadata : Map.of(),
+                    null);
+        }
+
+        public PlanningStatusResult(
+                UUID chatId, String status, String reason, Map<String, Object> metadata, Boolean turnActive) {
+            this(
+                    ClientPayloadType.PLANNING_STATUS,
+                    chatId,
+                    status,
+                    reason,
+                    metadata != null ? metadata : Map.of(),
+                    turnActive);
         }
     }
 }

@@ -132,8 +132,8 @@ class WikiToolIntegrationTest extends AgentTestHarness {
                 .response("I found the wiki pages.")
                 .build());
 
-        var result =
-                planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Please list wiki pages");
+        var result = started(
+                planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Please list wiki pages"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -164,8 +164,8 @@ class WikiToolIntegrationTest extends AgentTestHarness {
                 .response("I read the wiki page.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Read the overview wiki page");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Read the overview wiki page"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -196,8 +196,8 @@ class WikiToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Read the nonexistent wiki page");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Read the nonexistent wiki page"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -235,8 +235,8 @@ class WikiToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "List wiki pages for nonexistent repo");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "List wiki pages for nonexistent repo"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -277,8 +277,8 @@ class WikiToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Read wiki page from nonexistent repo");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Read wiki page from nonexistent repo"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -319,8 +319,8 @@ class WikiToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Search wiki in nonexistent repo");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Search wiki in nonexistent repo"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -361,8 +361,8 @@ class WikiToolIntegrationTest extends AgentTestHarness {
                 .response("I searched the wiki.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Search wiki for architecture");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Search wiki for architecture"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -396,8 +396,8 @@ class WikiToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "List wiki pages for repo without batch");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "List wiki pages for repo without batch"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -445,8 +445,8 @@ class WikiToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Read wiki page from repo without batch");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Read wiki page from repo without batch"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -494,8 +494,8 @@ class WikiToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Search wiki in repo without batch");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Search wiki in repo without batch"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();

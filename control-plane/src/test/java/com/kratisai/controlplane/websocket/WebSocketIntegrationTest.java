@@ -6,6 +6,7 @@ import static org.springframework.security.test.web.servlet.setup.SecurityMockMv
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kratisai.controlplane.api.restdto.LoginRequest;
 import com.kratisai.controlplane.api.restdto.RegisterUserRequest;
@@ -31,10 +32,14 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.web.servlet.MockMvc;
@@ -47,6 +52,7 @@ import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
+import reactor.core.publisher.Flux;
 
 @SpringIntegrationTest
 class WebSocketIntegrationTest {
@@ -589,6 +595,150 @@ class WebSocketIntegrationTest {
 
         assertThat(firstChatMessagePayload).isNotNull();
         assertThat(firstChatMessagePayload).contains(testSession.getId().toString());
+    }
+
+    @Test
+    void cancelTurn_clearsTurnActiveMarkerOnReconnectReplay() throws Exception {
+        User user = userRepository
+                .findByEmail("wsuser@example.com")
+                .orElseThrow(() -> new AssertionError("User should have been registered in setUp"));
+        Team team = teamMemberRepository.findByUserId(user.getId()).getFirst().getTeam();
+
+        ModelProvider provider = new ModelProvider("Integration Cancel", ProviderType.OPENAI, "dummy-key", null);
+        provider.setTeam(team);
+        provider = modelProviderRepository.save(provider);
+
+        fakeChatModel.reset();
+        fakeChatModel.addMatcher(PromptMatcher.builder()
+                .contains("Slow cancel test")
+                .responseStream(prompt -> Flux.concat(
+                        Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage("partial answer"))))),
+                        Flux.never()))
+                .maxMatches(1)
+                .build());
+
+        ChatEntity chat = chatService.createChat(team.getId(), user.getId(), "Cancel Replay Test");
+        UUID chatId = chat.getId();
+        UUID teamId = team.getId();
+        UUID providerId = provider.getId();
+
+        AtomicBoolean cancelSent = new AtomicBoolean();
+        CountDownLatch firstComplete = new CountDownLatch(1);
+        List<JsonNode> firstReceived = new CopyOnWriteArrayList<>();
+
+        WebSocketHandler firstHandler = new TextWebSocketHandler() {
+            @Override
+            public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+                session.sendMessage(new TextMessage(objectMapper.writeValueAsString(new JsonRpcInboundRequest(
+                        ClientRpcPayload.Auth.METHOD, objectMapper.valueToTree(Map.of("token", authToken)), 1))));
+            }
+
+            @Override
+            protected void handleTextMessage(@NonNull WebSocketSession session, TextMessage message) {
+                try {
+                    JsonNode node = objectMapper.readTree(message.getPayload());
+                    firstReceived.add(node);
+                    JsonNode result = node.path("result");
+                    String type = result.path("type").asText();
+                    if (type.equals("auth")) {
+                        session.sendMessage(new TextMessage(objectMapper.writeValueAsString(new JsonRpcInboundRequest(
+                                ClientRpcPayload.ChatSend.METHOD,
+                                objectMapper.valueToTree(Map.of(
+                                        "chatId", chatId.toString(),
+                                        "message", "Slow cancel test",
+                                        "teamId", teamId.toString(),
+                                        "providerId", providerId.toString(),
+                                        "modelName", "gpt-4o")),
+                                42))));
+                    }
+                    if (type.equals("message_chunk") && cancelSent.compareAndSet(false, true)) {
+                        session.sendMessage(new TextMessage(objectMapper.writeValueAsString(new JsonRpcInboundRequest(
+                                ClientRpcPayload.ChatCancel.METHOD,
+                                objectMapper.valueToTree(
+                                        Map.of("chatId", chatId.toString(), "teamId", teamId.toString())),
+                                43))));
+                    }
+                    if (type.equals("complete")) {
+                        firstComplete.countDown();
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }
+        };
+
+        StandardWebSocketClient client = new StandardWebSocketClient();
+        WebSocketSession firstSession = client.execute(firstHandler, "ws://localhost:" + port + "/ws/client")
+                .get(10, TimeUnit.SECONDS);
+        try {
+            assertThat(firstComplete.await(15, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            firstSession.close();
+        }
+
+        assertThat(cancelSent).isTrue();
+        assertThat(firstReceived)
+                .filteredOn(node -> node.path("result").path("type").asText().equals("complete"))
+                .singleElement()
+                .satisfies(node -> assertThat(
+                                node.path("result").path("turnActive").asBoolean())
+                        .isFalse());
+        assertThat(firstReceived)
+                .anyMatch(node -> node.path("result").path("type").asText().equals("message_retract"));
+        assertThat(firstReceived).noneMatch(node -> node.path("id").asInt() == 43);
+
+        CountDownLatch replayComplete = new CountDownLatch(1);
+        List<JsonNode> replayReceived = new CopyOnWriteArrayList<>();
+        WebSocketHandler replayHandler = new TextWebSocketHandler() {
+            @Override
+            public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+                session.sendMessage(new TextMessage(objectMapper.writeValueAsString(new JsonRpcInboundRequest(
+                        ClientRpcPayload.Auth.METHOD, objectMapper.valueToTree(Map.of("token", authToken)), 1))));
+            }
+
+            @Override
+            protected void handleTextMessage(@NonNull WebSocketSession session, TextMessage message) {
+                try {
+                    JsonNode node = objectMapper.readTree(message.getPayload());
+                    replayReceived.add(node);
+                    JsonNode result = node.path("result");
+                    String type = result.path("type").asText();
+                    if (type.equals("auth")) {
+                        session.sendMessage(new TextMessage(objectMapper.writeValueAsString(new JsonRpcInboundRequest(
+                                ClientRpcPayload.ChatSubscribe.METHOD,
+                                objectMapper.valueToTree(
+                                        Map.of("chatId", chatId.toString(), "teamId", teamId.toString())),
+                                50))));
+                    }
+                    if (type.equals("complete")) {
+                        replayComplete.countDown();
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }
+        };
+
+        WebSocketSession replaySession = client.execute(replayHandler, "ws://localhost:" + port + "/ws/client")
+                .get(10, TimeUnit.SECONDS);
+        try {
+            assertThat(replayComplete.await(15, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            replaySession.close();
+        }
+
+        assertThat(replayReceived)
+                .filteredOn(node -> node.path("result").path("type").asText().equals("complete"))
+                .singleElement()
+                .satisfies(node -> assertThat(
+                                node.path("result").path("turnActive").asBoolean())
+                        .isFalse());
+        assertThat(replayReceived)
+                .noneMatch(node -> node.path("result").has("turnActive")
+                        && node.path("result").path("turnActive").asBoolean());
+        assertThat(replayReceived)
+                .noneMatch(node -> node.path("result").path("type").asText().equals("message")
+                        && node.path("result").path("content").asText().equals("Slow cancel test"));
     }
 
     @Test

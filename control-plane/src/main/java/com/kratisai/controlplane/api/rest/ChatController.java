@@ -125,7 +125,7 @@ public class ChatController {
 
         // Start execution in background. The turn registers its live stream so subscribers
         // (including later reconnect attempts) can attach via the chat.subscribe WS channel.
-        planningAgentService.streamMessage(
+        planningAgentService.submitPrompt(
                 request.teamId(), request.providerId(), request.modelName(), chat.getId(), message);
 
         planningAgentService.evaluateInitialTitleAsync(

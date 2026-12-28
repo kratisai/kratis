@@ -14,11 +14,13 @@ import com.kratisai.controlplane.model.CanvasEntity;
 import com.kratisai.controlplane.model.ChatMemoryEntity;
 import com.kratisai.controlplane.repository.AgentChatMemoryRepository;
 import com.kratisai.controlplane.repository.TeamMemberRepository;
+import com.kratisai.controlplane.service.ActiveTurn;
 import com.kratisai.controlplane.service.CanvasService;
 import com.kratisai.controlplane.service.ChatFluxRegistry;
 import com.kratisai.controlplane.service.ChatService;
 import com.kratisai.controlplane.service.ChatSubscriptionRegistry;
 import com.kratisai.controlplane.service.ClientSessionRegistry;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -93,28 +95,38 @@ public class ClientChatSubscribeRpcHandler implements ClientRpcHandler<ClientRpc
                 return Flux.just(new ClientPayload.ChatSubscriptionResult("subscribed", chatId));
             }
 
-            List<ChatMemoryEntity> entities = chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId);
+            return Flux.defer(() -> {
+                ChatFluxRegistry.TurnCapture capture = chatFluxRegistry.captureTurns(chatId);
+                List<ChatMemoryEntity> entities;
+                List<CanvasEntity> canvases;
+                try {
+                    entities = chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId);
+                    canvases = canvasService.getCanvasesForChat(chatId);
+                } catch (RuntimeException e) {
+                    capture.cancel();
+                    throw e;
+                }
 
-            Flux<ClientPayload> history =
-                    Flux.fromIterable(entities).map(entity -> buildHistoryPayload(entity, chatId));
+                Flux<ClientPayload> history =
+                        Flux.fromIterable(entities).map(entity -> buildHistoryPayload(entity, chatId));
+                Flux<ClientPayload> canvasFlux = Flux.fromIterable(canvases)
+                        .map(canvas -> new ClientPayload.CanvasResult(CanvasEvent.Create.of(canvas)));
 
-            List<CanvasEntity> canvases = canvasService.getCanvasesForChat(chatId);
-            Flux<ClientPayload> canvasFlux = Flux.fromIterable(canvases)
-                    .map(canvas -> new ClientPayload.CanvasResult(CanvasEvent.Create.of(canvas)));
+                Flux<ClientPayload> tail = Flux.defer(() -> {
+                    ChatFluxRegistry.CaptureSnapshot snapshot = capture.close();
+                    boolean turnActive = snapshot.active() != null;
+                    return Flux.concat(
+                            Flux.just(new ClientPayload.CompleteResult(chatId, entities.size(), turnActive)),
+                            liveFlux(snapshot.turns(), snapshot.active()));
+                });
 
-            Flux<ClientPayload> complete = Flux.just(new ClientPayload.CompleteResult(chatId, entities.size()));
-
-            Flux<ClientPayload> liveFlux = Flux.defer(() -> {
-                Flux<ClientPayload.ChatStreamPayload> live = chatFluxRegistry.get(chatId);
-                return live != null ? live.cast(ClientPayload.class) : Flux.empty();
+                return Flux.concat(
+                                Flux.just(new ClientPayload.ChatSubscriptionResult("subscribed", chatId)),
+                                history,
+                                canvasFlux,
+                                tail)
+                        .doFinally(signal -> capture.cancel());
             });
-
-            return Flux.concat(
-                    Flux.just(new ClientPayload.ChatSubscriptionResult("subscribed", chatId)),
-                    history,
-                    canvasFlux,
-                    complete,
-                    liveFlux);
         } catch (IllegalArgumentException e) {
             throw new RpcErrorException(JsonRpcError.InvalidParams(e.getMessage()));
         } catch (ResponseStatusException e) {
@@ -123,6 +135,40 @@ public class ClientChatSubscribeRpcHandler implements ClientRpcHandler<ClientRpc
                     : JsonRpcErrorCodes.INTERNAL_ERROR;
             throw new RpcErrorException(new JsonRpcError(code, e.getReason(), e.getMessage()));
         }
+    }
+
+    private static Flux<ClientPayload> liveFlux(List<ActiveTurn> turns, ActiveTurn activeTurn) {
+        if (turns.isEmpty()) {
+            return Flux.empty();
+        }
+        List<Flux<ClientPayload>> streams = new ArrayList<>(turns.size());
+        for (ActiveTurn turn : turns) {
+            Flux<ClientPayload> stream = turn.flux().cast(ClientPayload.class);
+            if (activeTurn != null && !turn.sharesStreamWith(activeTurn)) {
+                stream = stream.map(ClientChatSubscribeRpcHandler::neutralizeInactivePayload);
+            }
+            streams.add(stream);
+        }
+        return Flux.concat(streams);
+    }
+
+    private static ClientPayload neutralizeInactivePayload(ClientPayload payload) {
+        if (payload instanceof ClientPayload.CompleteResult complete) {
+            if (Boolean.TRUE.equals(complete.turnActive())) {
+                return complete;
+            }
+            return new ClientPayload.CompleteResult(
+                    complete.type(), complete.messageId(), complete.chatId(), complete.messageCount(), true);
+        }
+        if (payload instanceof ClientPayload.ChatErrorResult error) {
+            return new ClientPayload.ChatErrorResult(
+                    error.type(), error.chatId(), error.messageId(), error.code(), error.message(), true);
+        }
+        if (payload instanceof ClientPayload.PlanningStatusResult status && "paused".equals(status.status())) {
+            return new ClientPayload.PlanningStatusResult(
+                    status.type(), status.chatId(), status.status(), status.reason(), status.metadata(), true);
+        }
+        return payload;
     }
 
     public static ClientPayload buildMessagePayload(ChatMemoryEntity entity, UUID chatId) {

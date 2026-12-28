@@ -36,6 +36,13 @@ export const chatSendParamsSchema = z
   })
   .strict()
 
+export const chatCancelParamsSchema = z
+  .object({
+    chatId: z.string(),
+    teamId: z.string().optional(),
+  })
+  .strict()
+
 export const chatContinueParamsSchema = z
   .object({
     chatId: z.string(),
@@ -90,6 +97,11 @@ export const CLIENT_METHODS = {
     direction: Direction.WebToControlPlane,
     messageKind: MessageKind.Request,
     paramsSchema: authParamsSchema,
+  },
+  'chat.cancel': {
+    direction: Direction.WebToControlPlane,
+    messageKind: MessageKind.Request,
+    paramsSchema: chatCancelParamsSchema,
   },
   'chat.continue': {
     direction: Direction.WebToControlPlane,

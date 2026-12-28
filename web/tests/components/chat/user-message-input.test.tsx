@@ -156,19 +156,31 @@ describe('UserMessageInput', () => {
     expect(getSendButton()).toBeDisabled()
   })
 
-  it('shows a working spinner and blocks send when isWorking', async () => {
+  it('keeps send enabled while isWorking and shows Stop only while working', async () => {
     const user = userEvent.setup()
     const onSend = vi.fn()
-    render(<ControlledUserMessageInput isWorking onSend={onSend} />)
+    const onStop = vi.fn()
+    render(<ControlledUserMessageInput isWorking onSend={onSend} onStop={onStop} />)
 
     expect(screen.getByLabelText('Agent working')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop agent' })).toBeInTheDocument()
 
     const textarea = screen.getByPlaceholderText(/type a message/i)
     await user.type(textarea, 'Hello world')
 
-    expect(getSendButton()).toBeDisabled()
+    expect(getSendButton()).not.toBeDisabled()
     await user.click(getSendButton())
-    expect(onSend).not.toHaveBeenCalled()
+    expect(onSend).toHaveBeenCalledWith('Hello world')
+
+    await user.click(screen.getByRole('button', { name: 'Stop agent' }))
+    expect(onStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not render the Stop button while idle', () => {
+    render(<ControlledUserMessageInput onSend={vi.fn()} onStop={vi.fn()} />)
+
+    expect(screen.queryByRole('button', { name: 'Stop agent' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
   })
 
   it('renders textarea with minimum rows', () => {

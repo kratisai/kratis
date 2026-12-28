@@ -8,16 +8,16 @@ import { CanvasPanel } from '@/components/canvas/canvas-panel'
 import { ChatMessageRow } from '@/components/chat/chat-message-row'
 import { PLAN_REQUEST_MESSAGE, PlanShortcut } from '@/components/chat/plan-shortcut'
 import { UserMessageInput } from '@/components/chat/user-message-input'
+import { Card, CardContent } from '@/components/ui/card'
 import { useDraft } from '@/hooks/use-draft'
 import { useIsMobile } from '@/hooks/use-is-mobile'
 import { useResetAfterDelay } from '@/hooks/use-reset-after-delay'
 import { copyToClipboard } from '@/lib/clipboard'
-import { uuid } from '@/lib/id'
 import { canonicalizeMermaidMarkdown } from '@/lib/mermaid/markdown'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/store/auth-store'
 import { useCanvasStore } from '@/store/canvas-store'
-import { type ChatMessage, useChatStore } from '@/store/chat-store'
+import { type ChatMessage, type PendingMessage, useChatStore } from '@/store/chat-store'
 import { draftKeys } from '@/store/draft-store'
 import { useWebSocketStore } from '@/store/websocket-store'
 
@@ -27,16 +27,19 @@ interface DesignStageViewProps {
 
 const NO_MESSAGES: ChatMessage[] = []
 const NO_CANVASES: CanvasDocument[] = []
+const NO_PENDING_MESSAGES: PendingMessage[] = []
 
 export const DesignStageView = memo(function DesignStageView({ chatId }: DesignStageViewProps) {
   const { docId } = useParams({ strict: false })
   const queryClient = useQueryClient()
   const currentTeamId = useAuthStore((state) => state.currentTeamId)
-  const addMessage = useChatStore((state) => state.addMessage)
   const sendMessage = useChatStore((state) => state.sendMessage)
   const isConnected = useWebSocketStore((state) => state.isConnected)
   const chatMessages =
     useChatStore((state): ChatMessage[] | undefined => state.messages[chatId]) ?? NO_MESSAGES
+  const pendingMessages =
+    useChatStore((state): PendingMessage[] | undefined => state.pendingMessages[chatId]) ??
+    NO_PENDING_MESSAGES
   const sendingChatIds = useChatStore((state) => state.sendingChatIds)
   const chatCanvases =
     useCanvasStore((state): CanvasDocument[] | undefined => state.canvases[chatId]) ?? NO_CANVASES
@@ -105,7 +108,7 @@ export const DesignStageView = memo(function DesignStageView({ chatId }: DesignS
   useEffect(() => {
     if (!isNearBottomRef.current) return
     messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
-  }, [chatMessages])
+  }, [chatMessages, pendingMessages])
 
   useEffect(() => {
     if (!chatId) return
@@ -128,17 +131,10 @@ export const DesignStageView = memo(function DesignStageView({ chatId }: DesignS
     if (!chatId) return
 
     isNearBottomRef.current = true
-    addMessage(chatId, {
-      content: message,
-      id: uuid(),
-      role: 'user',
-      timestamp: new Date(),
-    })
-    messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
-
     if (!isConnected) return
 
     sendMessage(chatId, message)
+    messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
     void queryClient.invalidateQueries({ queryKey: ['chats', currentTeamId] })
   }
 
@@ -164,21 +160,42 @@ export const DesignStageView = memo(function DesignStageView({ chatId }: DesignS
             data-testid="design-chat-history"
             ref={messagesScrollRef}
           >
-            <div className={cn('space-y-4', !hasCanvases && 'mx-auto max-w-3xl')}>
-              {!hasMessages && (
-                <p className="text-muted-foreground py-8 text-center text-sm">
-                  Start a conversation to refine requirements and generate canvas specs.
-                </p>
+            <div
+              className={cn('flex min-h-full flex-col', !hasCanvases && 'mx-auto w-full max-w-3xl')}
+            >
+              <div className="space-y-4">
+                {!hasMessages && (
+                  <p className="text-muted-foreground py-8 text-center text-sm">
+                    Start a conversation to refine requirements and generate canvas specs.
+                  </p>
+                )}
+                {chatMessages.map((msg) => (
+                  <ChatMessageRow
+                    chatId={chatId}
+                    isCopied={copiedMessageId === msg.id}
+                    key={msg.id}
+                    message={msg}
+                    onCopy={handleCopyMessage}
+                  />
+                ))}
+              </div>
+              {pendingMessages.length > 0 && (
+                <div className="mt-auto space-y-4 pt-4">
+                  {pendingMessages.map((pending, index) => (
+                    <div
+                      className="flex justify-end opacity-60"
+                      data-testid="pending-message"
+                      key={`${pending.localId}-${index}`}
+                    >
+                      <Card className="ml-auto max-w-[85%]">
+                        <CardContent className="p-3">
+                          <p className="text-sm whitespace-pre-wrap">{pending.content}</p>
+                        </CardContent>
+                      </Card>
+                    </div>
+                  ))}
+                </div>
               )}
-              {chatMessages.map((msg) => (
-                <ChatMessageRow
-                  chatId={chatId}
-                  isCopied={copiedMessageId === msg.id}
-                  key={msg.id}
-                  message={msg}
-                  onCopy={handleCopyMessage}
-                />
-              ))}
               <div ref={messagesEndRef} />
             </div>
           </div>
@@ -201,6 +218,7 @@ export const DesignStageView = memo(function DesignStageView({ chatId }: DesignS
                 isWorking={isAgentResponding}
                 onChange={setComposerDraft}
                 onSend={handleSendMessage}
+                onStop={() => useChatStore.getState().cancelTurn(chatId)}
                 placeholder={
                   isConnected ? 'Type a message... (Ctrl+Enter for new line)' : 'Connecting...'
                 }

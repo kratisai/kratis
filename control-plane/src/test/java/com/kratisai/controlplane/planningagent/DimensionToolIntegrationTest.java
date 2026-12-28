@@ -140,8 +140,8 @@ class DimensionToolIntegrationTest extends AgentTestHarness {
                 .response("I found the dimensions.")
                 .build());
 
-        var result =
-                planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Please list dimensions");
+        var result = started(
+                planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Please list dimensions"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -172,8 +172,8 @@ class DimensionToolIntegrationTest extends AgentTestHarness {
                 .response("I retrieved the dimension details.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Get details for Booking Management dimension");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Get details for Booking Management dimension"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -203,8 +203,8 @@ class DimensionToolIntegrationTest extends AgentTestHarness {
                 .response("I found the architecture patterns.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "List architecture patterns");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "List architecture patterns"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -237,8 +237,8 @@ class DimensionToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Get details for nonexistent dimension");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Get details for nonexistent dimension"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -276,8 +276,8 @@ class DimensionToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "List dimensions for nonexistent repo");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "List dimensions for nonexistent repo"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -318,8 +318,8 @@ class DimensionToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "List architecture patterns for nonexistent repo");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "List architecture patterns for nonexistent repo"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -360,8 +360,8 @@ class DimensionToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Get dimension from nonexistent repo");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Get dimension from nonexistent repo"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -405,8 +405,8 @@ class DimensionToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "List dimensions for repo without batch");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "List dimensions for repo without batch"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -454,8 +454,8 @@ class DimensionToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Get dimension from repo without batch");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Get dimension from repo without batch"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -503,8 +503,8 @@ class DimensionToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "List architecture patterns for repo without batch");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "List architecture patterns for repo without batch"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();

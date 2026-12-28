@@ -215,6 +215,7 @@ export const CLIENT_RESULTS = {
       code: z.number().int(),
       message: z.string(),
       messageId: z.string(),
+      turnActive: z.boolean().optional(),
       type: z.literal('chat_error'),
     })
     .strict(),
@@ -233,6 +234,7 @@ export const CLIENT_RESULTS = {
       chatId: uuid.nullable().optional(),
       messageCount: z.number().int(),
       messageId: z.string().nullable().optional(),
+      turnActive: z.boolean().optional(),
       type: z.literal('complete'),
     })
     .strict(),
@@ -343,6 +345,7 @@ export const CLIENT_RESULTS = {
       metadata: z.record(z.string(), z.unknown()).optional(),
       reason: z.string().optional(),
       status: z.string(),
+      turnActive: z.boolean().optional(),
       type: z.literal('planning_status'),
     })
     .strict(),

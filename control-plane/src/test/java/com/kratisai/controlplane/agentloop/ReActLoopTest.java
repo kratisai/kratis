@@ -35,6 +35,7 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Sinks;
 
 class ReActLoopTest {
 
@@ -390,6 +391,45 @@ class ReActLoopTest {
         assertThat(model.getInvocations())
                 .allSatisfy(invocation ->
                         assertThat(invocation.prompt().getContents()).contains("status-final-turn"));
+    }
+
+    @Test
+    void cancelSignal_abortsInFlightStream_throwsWithoutRetryOrFeedback() {
+        Sinks.Empty<Void> cancel = Sinks.empty();
+        FakeChatModel model = new FakeChatModel();
+        model.addMatcher(
+                PromptMatcher.builder().response("partial").maxMatches(1).build());
+        model.addMatcher(
+                PromptMatcher.builder().response("should not run").maxMatches(1).build());
+        List<Integer> abortedAttempts = new ArrayList<>();
+
+        assertThatThrownBy(() -> ReActLoop.text(client(model), noTools())
+                        .executor(Runnable::run)
+                        .cancelSignal(cancel.asMono().flux())
+                        .onAnswerChunk((attempt, text) -> cancel.tryEmitEmpty())
+                        .onAttemptAborted(abortedAttempts::add)
+                        .run(List.of(new SystemMessage("base"), new UserMessage("go")), TOOL_CONTEXT))
+                .isInstanceOf(ReActLoopCancelledException.class);
+
+        assertThat(abortedAttempts).containsExactly(1);
+        assertThat(model.getInvocations()).hasSize(1);
+    }
+
+    @Test
+    void cancelSignal_alreadyCompleted_throwsBeforeRetainingPartialAnswer() {
+        Sinks.Empty<Void> cancel = Sinks.empty();
+        cancel.tryEmitEmpty();
+        FakeChatModel model = model(assistant("never final"));
+        List<Integer> abortedAttempts = new ArrayList<>();
+
+        assertThatThrownBy(() -> ReActLoop.text(client(model), noTools())
+                        .executor(Runnable::run)
+                        .cancelSignal(cancel.asMono().flux())
+                        .onAttemptAborted(abortedAttempts::add)
+                        .run(List.of(new UserMessage("go")), TOOL_CONTEXT))
+                .isInstanceOf(ReActLoopCancelledException.class);
+
+        assertThat(abortedAttempts).containsExactly(1);
     }
 
     @Test

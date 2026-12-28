@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
@@ -28,6 +29,7 @@ import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.converter.BeanOutputConverter;
 import org.springframework.ai.model.tool.DefaultToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
+import reactor.core.publisher.Flux;
 
 public final class ReActLoop<T> {
 
@@ -71,6 +73,7 @@ public final class ReActLoop<T> {
     private @Nullable IntConsumer onToolCallCount;
     private @Nullable IntConsumer onAttemptAborted;
     private @Nullable Supplier<String> turnFeedbackSupplier;
+    private @Nullable Flux<?> cancelSignal;
 
     private ReActLoop(
             ChatClient chatClient,
@@ -134,6 +137,16 @@ public final class ReActLoop<T> {
 
     public ReActLoop<T> turnFeedbackSupplier(Supplier<String> turnFeedbackSupplier) {
         this.turnFeedbackSupplier = Objects.requireNonNull(turnFeedbackSupplier, "turnFeedbackSupplier");
+        return this;
+    }
+
+    /**
+     * Opt-in hard-cancel hook. Completing the signal aborts an in-flight LLM stream. A tool batch
+     * that is already dispatched is not interrupted; cancellation is observed at the next turn
+     * boundary.
+     */
+    public ReActLoop<T> cancelSignal(Flux<?> cancelSignal) {
+        this.cancelSignal = Objects.requireNonNull(cancelSignal, "cancelSignal");
         return this;
     }
 
@@ -205,6 +218,9 @@ public final class ReActLoop<T> {
                     onToolCallCount.accept(toolCalls.size());
                 }
                 history.add(toolInvoker.executeParallel(assistantMessage, toolContext, executor, llmTurn.attempt()));
+            } catch (ReActLoopCancelledException cancelled) {
+                log.info("ReAct loop cancelled: {}", cancelled.getMessage());
+                throw cancelled;
             } catch (ReActLoopPausedException paused) {
                 // Do not retry the LLM: the executor cannot accept further tool batches.
                 log.info("ReAct loop paused: {}", paused.getMessage());
@@ -272,8 +288,9 @@ public final class ReActLoop<T> {
                 throw new IllegalStateException("ReAct loop cancelled by thread interruption");
             }
             int attempt = attemptSequence.incrementAndGet();
+            AtomicBoolean cancelled = new AtomicBoolean();
             try {
-                List<ChatResponse> chunks = chatClient
+                Flux<ChatResponse> responseStream = chatClient
                         .prompt()
                         .messages(history)
                         .toolCallbacks(turnTools)
@@ -281,10 +298,20 @@ public final class ReActLoop<T> {
                         .options(DefaultToolCallingChatOptions.builder().internalToolExecutionEnabled(false))
                         .stream()
                         .chatResponse()
-                        .doOnNext(chunk -> handleChunk(attempt, chunk))
-                        .collectList()
-                        .block();
+                        .doOnNext(chunk -> handleChunk(attempt, chunk));
+                Flux<?> signal = cancelSignal;
+                if (signal != null) {
+                    responseStream = responseStream.takeUntilOther(
+                            signal.doOnNext(ignored -> cancelled.set(true)).doOnComplete(() -> cancelled.set(true)));
+                }
+                List<ChatResponse> chunks = responseStream.collectList().block();
+                if (cancelled.get()) {
+                    throw new ReActLoopCancelledException("ReAct loop cancelled");
+                }
                 return mergeChunks(chunks, attempt);
+            } catch (ReActLoopCancelledException e) {
+                abortAttempt(attempt);
+                throw e;
             } catch (RuntimeException e) {
                 abortAttempt(attempt);
                 if (Thread.currentThread().isInterrupted() || hasInterruptedException(e)) {

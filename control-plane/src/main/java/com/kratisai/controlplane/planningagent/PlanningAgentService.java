@@ -3,24 +3,32 @@ package com.kratisai.controlplane.planningagent;
 import com.kratisai.controlplane.agentloop.AgentActivityListener;
 import com.kratisai.controlplane.agentloop.ChatResponseAssembler;
 import com.kratisai.controlplane.agentloop.LlmErrorCategory;
+import com.kratisai.controlplane.agentloop.ReActLoopCancelledException;
 import com.kratisai.controlplane.agentloop.ReActLoopExhaustedException;
 import com.kratisai.controlplane.agentloop.ReActLoopFatalException;
 import com.kratisai.controlplane.agentloop.ReActLoopPausedException;
 import com.kratisai.controlplane.api.wsdto.ClientPayload;
+import com.kratisai.controlplane.api.wsdto.ClientPayloadType;
 import com.kratisai.controlplane.api.wsdto.JsonRpcErrorCodes;
+import com.kratisai.controlplane.api.wsdto.MessageRole;
 import com.kratisai.controlplane.config.PlanningProperties;
 import com.kratisai.controlplane.model.ModelProvider;
 import com.kratisai.controlplane.repository.ModelProviderRepository;
+import com.kratisai.controlplane.service.ActiveTurn;
 import com.kratisai.controlplane.service.ChatFluxRegistry;
+import com.kratisai.controlplane.service.ChatFluxRegistry.Claim;
+import com.kratisai.controlplane.service.ChatFluxRegistry.Handover;
 import com.kratisai.controlplane.service.ChatModelFactory;
 import com.kratisai.controlplane.service.ChatService;
 import com.kratisai.controlplane.service.ChatTurnEventService;
 import com.kratisai.controlplane.service.ChatUsageSessionService;
 import com.kratisai.controlplane.service.LiteLLMProvisioningService;
+import com.kratisai.controlplane.service.QueuedPrompt;
 import com.kratisai.controlplane.service.ScratchpadService;
 import com.kratisai.controlplane.validation.MermaidDiagramValidator;
 import com.kratisai.controlplane.validation.mermaid.MermaidDiagramRepairer;
 import com.kratisai.controlplane.validation.mermaid.MermaidNormalizer;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -47,7 +55,6 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Sinks;
 
 @Service
 public class PlanningAgentService {
@@ -117,6 +124,7 @@ public class PlanningAgentService {
         this.orchestrationLoop = new PlanningAgentLoop(
                 chatMemory,
                 scratchpadService,
+                chatService,
                 toolCallbacks,
                 agentToolExecutor,
                 mermaidRepairExecutor,
@@ -138,18 +146,61 @@ public class PlanningAgentService {
         return wrappedProvider.getToolCallbacks();
     }
 
+    public sealed interface Submission {
+        record Started(Flux<ClientPayload.ChatStreamPayload> flux) implements Submission {}
+
+        record Queued() implements Submission {}
+    }
+
+    public static class TurnAlreadyActiveException extends RuntimeException {
+        private final UUID chatId;
+
+        public TurnAlreadyActiveException(UUID chatId) {
+            super("A turn is already running");
+            this.chatId = chatId;
+        }
+
+        public UUID chatId() {
+            return chatId;
+        }
+    }
+
     /**
-     * Stream a message to the LLM and return a reactive Flux. Uses the full ReAct
-     * loop with parallel tool execution.
+     * Deliver a prompt to a chat: either start a new turn or queue it on the active turn.
+     * Claiming the chat slot happens before provider resolution or persistence so a queued prompt
+     * never touches the running turn's provider, model, or usage session.
      */
-    public Flux<ClientPayload.ChatStreamPayload> streamMessage(
-            UUID teamId, UUID providerId, String modelName, UUID sessionId, String userQuery) {
-        return startTurn(
-                teamId,
-                providerId,
-                modelName,
-                PlanningContext.user(teamId, sessionId, planningProperties.getMaxIterations()),
-                userQuery);
+    public Submission submitPrompt(UUID teamId, UUID providerId, String modelName, UUID chatId, String message) {
+        ActiveTurn turn = new ActiveTurn();
+        Claim claim = chatFluxRegistry.claim(chatId, turn);
+        if (claim instanceof Claim.Busy) {
+            QueuedPrompt queued = new QueuedPrompt(teamId, providerId, modelName, message);
+            while (true) {
+                if (chatFluxRegistry.enqueue(chatId, queued)) {
+                    return new Submission.Queued();
+                }
+                ActiveTurn fresh = new ActiveTurn();
+                Claim retry = chatFluxRegistry.claim(chatId, fresh);
+                if (retry instanceof Claim.Claimed) {
+                    turn = fresh;
+                    break;
+                }
+            }
+        }
+        try {
+            Flux<ClientPayload.ChatStreamPayload> flux = startClaimedTurn(
+                    turn,
+                    teamId,
+                    providerId,
+                    modelName,
+                    PlanningContext.user(teamId, chatId, planningProperties.getMaxIterations()),
+                    message);
+            return new Submission.Started(flux);
+        } catch (RuntimeException e) {
+            chatFluxRegistry.release(chatId, turn);
+            chatService.publishChatsChanged(teamId);
+            throw e;
+        }
     }
 
     /** Continue a paused planning execution; the directive is injected into history, not persisted. */
@@ -160,19 +211,35 @@ public class PlanningAgentService {
             UUID sessionId,
             String directive,
             @Nullable Integer storedBudget) {
-        logger.debug(
-                "Continuing planning execution for team {}, session {}, directive {}", teamId, sessionId, directive);
-        int maxIterations =
-                storedBudget != null && storedBudget > 0 ? storedBudget : planningProperties.getMaxIterations();
-        return startTurn(
-                teamId,
-                providerId,
-                modelName,
-                PlanningContext.continuation(teamId, sessionId, directive, maxIterations),
-                null);
+        ActiveTurn turn = new ActiveTurn();
+        Claim claim = chatFluxRegistry.claim(sessionId, turn);
+        if (claim instanceof Claim.Busy) {
+            throw new TurnAlreadyActiveException(sessionId);
+        }
+        try {
+            logger.debug(
+                    "Continuing planning execution for team {}, session {}, directive {}",
+                    teamId,
+                    sessionId,
+                    directive);
+            int maxIterations =
+                    storedBudget != null && storedBudget > 0 ? storedBudget : planningProperties.getMaxIterations();
+            return startClaimedTurn(
+                    turn,
+                    teamId,
+                    providerId,
+                    modelName,
+                    PlanningContext.continuation(teamId, sessionId, directive, maxIterations),
+                    null);
+        } catch (RuntimeException e) {
+            chatFluxRegistry.release(sessionId, turn);
+            chatService.publishChatsChanged(teamId);
+            throw e;
+        }
     }
 
-    private Flux<ClientPayload.ChatStreamPayload> startTurn(
+    private Flux<ClientPayload.ChatStreamPayload> startClaimedTurn(
+            ActiveTurn turn,
             UUID teamId,
             UUID providerId,
             String modelName,
@@ -180,7 +247,7 @@ public class PlanningAgentService {
             @Nullable String userQueryToPersist) {
         ModelProvider modelProvider = resolveProvider(teamId, providerId);
         if (!modelProvider.isActive()) {
-            return Flux.error(() -> new LlmProviderInactiveException(modelProvider.getId()));
+            throw new LlmProviderInactiveException(modelProvider.getId());
         }
         UUID chatId = context.chatId();
 
@@ -188,7 +255,17 @@ public class PlanningAgentService {
             // Synchronously save and commit user prompt in DB before starting ReAct loop or returning Flux.
             // This runs eagerly on the calling (servlet/virtual) thread, not a reactive scheduler.
             //noinspection BlockingMethodInNonBlockingContext
-            chatService.saveUserMessage(chatId, userQueryToPersist);
+            String messageId = chatService.saveUserMessage(chatId, userQueryToPersist);
+            if (messageId != null) {
+                turn.trackUserRowId(messageId);
+                turn.emitNext(new ClientPayload.MessageResult(
+                        ClientPayloadType.MESSAGE,
+                        userQueryToPersist,
+                        chatId,
+                        messageId,
+                        MessageRole.USER,
+                        Instant.now().toString()));
+            }
         }
 
         logger.info(
@@ -198,8 +275,7 @@ public class PlanningAgentService {
                 teamId,
                 modelProvider.getId(),
                 modelName);
-        PlanningStream stream = new PlanningStream(Sinks.many().replay().all());
-        Flux<ClientPayload.ChatStreamPayload> streamFlux = stream.flux();
+        Flux<ClientPayload.ChatStreamPayload> streamFlux = turn.flux();
 
         String litellmModelName = liteLLMProvisioningService.buildLiteLLMModelName(modelProvider, modelName);
         String virtualKey = chatUsageSessionService
@@ -210,18 +286,10 @@ public class PlanningAgentService {
                 chatModelFactory.createChatModelViaLiteLLM(modelProvider, litellmModelName, virtualKey, true);
         ChatClient chatClient = ChatClient.builder(chatModel).build();
 
-        // The turn owns the registry entry. Subscriber disconnects must not cancel the run or
+        // The turn owns the registry claim. Subscriber disconnects must not cancel the run or
         // remove the entry, so reconnecting clients can replay the stream while it is active.
-        chatFluxRegistry.register(chatId, streamFlux);
         chatService.publishChatsChanged(teamId);
-        try {
-            planningAgentExecutor.execute(
-                    () -> execute(chatClient, context, stream, streamFlux, modelProvider, modelName, virtualKey));
-        } catch (RuntimeException e) {
-            chatFluxRegistry.remove(chatId, streamFlux);
-            chatService.publishChatsChanged(teamId);
-            throw e;
-        }
+        planningAgentExecutor.execute(() -> execute(chatClient, context, turn, modelProvider, modelName, virtualKey));
         return streamFlux;
     }
 
@@ -410,48 +478,125 @@ public class PlanningAgentService {
     private void execute(
             ChatClient chatClient,
             PlanningContext context,
-            PlanningStream stream,
-            Flux<ClientPayload.ChatStreamPayload> streamFlux,
+            ActiveTurn turn,
             ModelProvider provider,
             String modelName,
             String virtualKey) {
         boolean pausedByShutdown = false;
+        boolean cancelled = false;
+        boolean completedNormally = false;
+        ClientPayload.ChatErrorResult errorResult = null;
+        ClientPayload.ChatStreamPayload terminalPayload = null;
+        boolean handedOver = false;
         try {
-            orchestrationLoop.run(chatClient, context, stream);
-            if (Thread.currentThread().isInterrupted()) {
-                logger.info("Planning agent cancelled by thread interruption for chat {}", context.chatId());
-                stream.emitComplete();
-                return;
-            }
-            stream.emitNext(new ClientPayload.CompleteResult(context.chatId(), context.messageId()));
-            stream.emitComplete();
-        } catch (ReActLoopExhaustedException exhausted) {
-            logger.info("Planning agent reached maximum iterations for chat {}", context.chatId());
-            String directive = evaluateContinuationDirective(chatClient, exhausted.history());
-            pauseTurn(context, stream, "max_iterations", directive, growBudget(exhausted.maxIterations()));
-        } catch (ReActLoopPausedException paused) {
-            // The executor is shutting down, so skip LLM work like title generation or a
-            // directive digest; the persisted scratchpad carries the findings across restart.
-            logger.info("Planning agent paused for chat {} because the server is shutting down", context.chatId());
-            pausedByShutdown = true;
-            pauseTurn(context, stream, PAUSED_REASON_SHUTDOWN, DEFAULT_CONTINUATION_DIRECTIVE, context.maxIterations());
-        } catch (Exception e) {
-            if (isCancellation(e)) {
-                logger.info("Planning agent cancelled for chat {}", context.chatId());
-                stream.emitComplete();
-            } else {
-                logger.error("Planning agent failed for chat {}", context.chatId(), e);
-                ClientPayload.ChatErrorResult error = chatErrorResult(context, e);
-                try {
-                    chatService.saveAssistantErrorMessage(context.chatId(), error.message(), error.code());
-                } catch (Exception persistError) {
-                    logger.warn("Failed to persist chat error for chat {}", context.chatId(), persistError);
+            try {
+                orchestrationLoop.run(chatClient, context, turn);
+                if (turn.isCancelled()) {
+                    logger.info("Planning agent cancelled for chat {}", context.chatId());
+                    cancelled = true;
+                } else if (Thread.currentThread().isInterrupted()) {
+                    logger.info("Planning agent cancelled by thread interruption for chat {}", context.chatId());
+                    cancelled = true;
+                } else {
+                    completedNormally = true;
                 }
-                stream.emitNext(error);
-                stream.emitComplete();
+            } catch (ReActLoopCancelledException e) {
+                logger.info("Planning agent cancelled for chat {}", context.chatId());
+                cancelled = true;
+            } catch (ReActLoopExhaustedException exhausted) {
+                logger.info("Planning agent reached maximum iterations for chat {}", context.chatId());
+                String directive = evaluateContinuationDirective(chatClient, exhausted.history());
+                terminalPayload =
+                        pauseTurn(context, "max_iterations", directive, growBudget(exhausted.maxIterations()));
+            } catch (ReActLoopPausedException paused) {
+                // The executor is shutting down, so skip LLM work like title generation or a
+                // directive digest; the persisted scratchpad carries the findings across restart.
+                logger.info("Planning agent paused for chat {} because the server is shutting down", context.chatId());
+                pausedByShutdown = true;
+                terminalPayload = pauseTurn(
+                        context, PAUSED_REASON_SHUTDOWN, DEFAULT_CONTINUATION_DIRECTIVE, context.maxIterations());
+            } catch (Exception e) {
+                if (isCancellation(e)) {
+                    logger.info("Planning agent cancelled for chat {}", context.chatId());
+                    cancelled = true;
+                } else {
+                    logger.error("Planning agent failed for chat {}", context.chatId(), e);
+                    ClientPayload.ChatErrorResult error = chatErrorResult(context, e);
+                    try {
+                        chatService.saveAssistantErrorMessage(context.chatId(), error.message(), error.code());
+                    } catch (Exception persistError) {
+                        logger.warn("Failed to persist chat error for chat {}", context.chatId(), persistError);
+                    }
+                    errorResult = error;
+                }
+            }
+
+            if (cancelled) {
+                deleteTurnUserRows(context.chatId(), turn);
+            }
+
+            boolean successorActive = false;
+            boolean successorFailed = false;
+            ActiveTurn failedSuccessor = null;
+            ClientPayload.ChatErrorResult successorError = null;
+            if (pausedByShutdown) {
+                chatFluxRegistry.releaseWithTerminal(context.chatId(), turn, terminalPayload);
+                handedOver = true;
+            } else {
+                Handover handover = chatFluxRegistry.handover(context.chatId(), turn);
+                handedOver = true;
+                if (handover instanceof Handover.Successor successor) {
+                    // Close the finished turn on the shared stream before the successor starts.
+                    if (errorResult != null) {
+                        turn.emitNext(new ClientPayload.ChatErrorResult(
+                                errorResult.chatId(),
+                                errorResult.messageId(),
+                                errorResult.code(),
+                                errorResult.message(),
+                                true));
+                    }
+                    turn.emitNext(new ClientPayload.CompleteResult(context.chatId(), context.messageId(), true));
+                    try {
+                        startClaimedTurn(
+                                successor.turn(),
+                                successor.prompt().teamId(),
+                                successor.prompt().providerId(),
+                                successor.prompt().modelName(),
+                                PlanningContext.user(
+                                        successor.prompt().teamId(),
+                                        context.chatId(),
+                                        planningProperties.getMaxIterations()),
+                                successor.prompt().message());
+                        successorActive = true;
+                    } catch (RuntimeException e) {
+                        logger.error("Failed to start queued turn for chat {}", context.chatId(), e);
+                        successorFailed = true;
+                        failedSuccessor = successor.turn();
+                        deleteTurnUserRows(context.chatId(), successor.turn());
+                        successorError = chatErrorResult(context, e);
+                    }
+                }
+            }
+
+            // A successor continues on the same sink and completes it when the chain ends.
+            if (!successorActive && !pausedByShutdown) {
+                if (successorFailed) {
+                    chatFluxRegistry.releaseWithTerminal(context.chatId(), failedSuccessor, successorError);
+                } else if (terminalPayload != null) {
+                    turn.emitNext(terminalPayload);
+                    turn.emitComplete();
+                } else if (errorResult != null) {
+                    turn.emitNext(errorResult);
+                    turn.emitComplete();
+                } else if (cancelled || completedNormally) {
+                    turn.emitNext(new ClientPayload.CompleteResult(context.chatId(), context.messageId(), false));
+                    turn.emitComplete();
+                }
             }
         } finally {
-            chatFluxRegistry.remove(context.chatId(), streamFlux);
+            if (!handedOver) {
+                chatFluxRegistry.release(context.chatId(), turn);
+            }
             chatUsageSessionService.syncUsage(context.chatId(), virtualKey);
             try {
                 chatTurnEventService.publishTurnCompleted(context.teamId(), context.chatId());
@@ -464,11 +609,21 @@ public class PlanningAgentService {
                 logger.warn("Failed to publish chats changed for team {}", context.teamId(), e);
             }
         }
-        if (!Thread.currentThread().isInterrupted() && !pausedByShutdown) {
+        if (!Thread.currentThread().isInterrupted() && !pausedByShutdown && !cancelled) {
             try {
                 chatTitleService.maybeUpdateTitle(provider, modelName, context.teamId(), context.chatId());
             } catch (Exception e) {
                 logger.warn("Failed to auto-generate title for chat {}", context.chatId(), e);
+            }
+        }
+    }
+
+    private void deleteTurnUserRows(UUID chatId, ActiveTurn turn) {
+        for (String messageId : turn.userRowIds()) {
+            try {
+                chatService.deleteMessage(chatId, messageId);
+            } catch (Exception e) {
+                logger.warn("Failed to delete cancelled user message {} for chat {}", messageId, chatId, e);
             }
         }
     }
@@ -482,12 +637,8 @@ public class PlanningAgentService {
         return (int) Math.min(grown, Integer.MAX_VALUE);
     }
 
-    private void pauseTurn(
-            PlanningContext context,
-            PlanningStream stream,
-            String reason,
-            String directive,
-            @Nullable Integer nextMaxIterations) {
+    private ClientPayload.PlanningStatusResult pauseTurn(
+            PlanningContext context, String reason, String directive, @Nullable Integer nextMaxIterations) {
         Map<String, Object> metadata =
                 Map.of("interstitial", true, "status", "paused", "reason", reason, "directive", directive);
         try {
@@ -495,19 +646,21 @@ public class PlanningAgentService {
         } catch (Exception persistError) {
             logger.warn("Failed to persist interstitial status for chat {}", context.chatId(), persistError);
         }
-        stream.emitNext(new ClientPayload.PlanningStatusResult(context.chatId(), "paused", reason, metadata));
-        stream.emitComplete();
+        return new ClientPayload.PlanningStatusResult(context.chatId(), "paused", reason, metadata);
     }
 
     private static boolean isCancellation(Exception e) {
         if (Thread.currentThread().isInterrupted()
                 || e instanceof InterruptedException
-                || e instanceof CancellationException) {
+                || e instanceof CancellationException
+                || e instanceof ReActLoopCancelledException) {
             return true;
         }
         Throwable curr = e;
         while (curr != null) {
-            if (curr instanceof InterruptedException || curr instanceof CancellationException) {
+            if (curr instanceof InterruptedException
+                    || curr instanceof CancellationException
+                    || curr instanceof ReActLoopCancelledException) {
                 return true;
             }
             if (curr.getMessage() != null && curr.getMessage().contains("cancelled by thread interruption")) {
@@ -522,6 +675,14 @@ public class PlanningAgentService {
         if (e instanceof ReActLoopFatalException fatal) {
             return new ClientPayload.ChatErrorResult(
                     context.chatId(), context.messageId(), chatErrorCode(fatal.category()), fatal.getMessage());
+        }
+        if (e instanceof LlmProviderNotFoundException) {
+            return new ClientPayload.ChatErrorResult(
+                    context.chatId(), context.messageId(), JsonRpcErrorCodes.LLM_PROVIDER_NOT_FOUND, e.getMessage());
+        }
+        if (e instanceof LlmProviderInactiveException) {
+            return new ClientPayload.ChatErrorResult(
+                    context.chatId(), context.messageId(), JsonRpcErrorCodes.LLM_PROVIDER_INACTIVE, e.getMessage());
         }
         return new ClientPayload.ChatErrorResult(
                 context.chatId(),

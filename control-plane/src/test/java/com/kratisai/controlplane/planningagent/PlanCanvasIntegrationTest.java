@@ -96,8 +96,8 @@ class PlanCanvasIntegrationTest extends AgentTestHarness {
                         "I've created the plan. You can review it in the canvas panel, discuss refinements, or click 'Run' to authorize execution.")
                 .build());
 
-        List<ClientPayload.ChatStreamPayload> results = planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", sessionId, "I want to build a REST API with Spring Boot")
+        List<ClientPayload.ChatStreamPayload> results = started(planningAgentService.submitPrompt(
+                        teamId, providerId, "gpt-4o", sessionId, "I want to build a REST API with Spring Boot"))
                 .collectList()
                 .block();
 
@@ -150,8 +150,8 @@ class PlanCanvasIntegrationTest extends AgentTestHarness {
                 .response("I've updated the plan with a testing section. You can review it in the canvas panel.")
                 .build());
 
-        List<ClientPayload.ChatStreamPayload> results = planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", sessionId, "Add a section about testing")
+        List<ClientPayload.ChatStreamPayload> results = started(planningAgentService.submitPrompt(
+                        teamId, providerId, "gpt-4o", sessionId, "Add a section about testing"))
                 .collectList()
                 .block();
 

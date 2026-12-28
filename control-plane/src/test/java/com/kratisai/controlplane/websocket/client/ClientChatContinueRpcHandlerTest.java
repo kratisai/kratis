@@ -2,6 +2,7 @@ package com.kratisai.controlplane.websocket.client;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -19,6 +20,8 @@ import com.kratisai.controlplane.repository.ChatRepository;
 import com.kratisai.controlplane.repository.ChatUsageSessionRepository;
 import com.kratisai.controlplane.repository.ModelProviderRepository;
 import com.kratisai.controlplane.repository.TeamMemberRepository;
+import com.kratisai.controlplane.service.ActiveTurn;
+import com.kratisai.controlplane.service.ChatFluxRegistry;
 import com.kratisai.controlplane.service.ChatService;
 import com.kratisai.controlplane.service.ClientSessionRegistry;
 import java.util.List;
@@ -38,6 +41,7 @@ class ClientChatContinueRpcHandlerTest {
     private TeamMemberRepository teamMemberRepository;
     private ModelProviderRepository modelProviderRepository;
     private ChatUsageSessionRepository chatUsageSessionRepository;
+    private ChatFluxRegistry chatFluxRegistry;
     private ClientChatContinueRpcHandler handler;
 
     private UUID userId;
@@ -54,6 +58,7 @@ class ClientChatContinueRpcHandlerTest {
         ChatRepository chatRepository = mock(ChatRepository.class);
         modelProviderRepository = mock(ModelProviderRepository.class);
         chatUsageSessionRepository = mock(ChatUsageSessionRepository.class);
+        chatFluxRegistry = new ChatFluxRegistry();
 
         handler = new ClientChatContinueRpcHandler(
                 planningAgentService,
@@ -62,7 +67,8 @@ class ClientChatContinueRpcHandlerTest {
                 teamMemberRepository,
                 chatRepository,
                 modelProviderRepository,
-                chatUsageSessionRepository);
+                chatUsageSessionRepository,
+                chatFluxRegistry);
 
         userId = UUID.randomUUID();
         teamId = UUID.randomUUID();
@@ -117,6 +123,48 @@ class ClientChatContinueRpcHandlerTest {
         ClientRpcPayload.ChatContinue params = new ClientRpcPayload.ChatContinue(chatId.toString());
 
         StepVerifier.create(handler.handle("ws-1", 1, params)).verifyComplete();
+    }
+
+    @Test
+    void handle_activeTurn_throwsResourceConflict() {
+        chatFluxRegistry.claim(chatId, new ActiveTurn());
+        ClientRpcPayload.ChatContinue params = new ClientRpcPayload.ChatContinue(
+                chatId.toString(), teamId.toString(), providerId.toString(), "gpt-4o");
+
+        assertThatThrownBy(() -> handler.handle("ws-1", 1, params))
+                .isInstanceOf(RpcErrorException.class)
+                .satisfies(ex -> {
+                    var error = ((RpcErrorException) ex).error();
+                    assertThat(error.code()).isEqualTo(JsonRpcErrorCodes.RESOURCE_CONFLICT);
+                    assertThat(error.message()).isEqualTo("A turn is already running");
+                    assertThat(error.data()).isEqualTo(chatId);
+                });
+        verify(planningAgentService, never()).continuePlanning(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void handle_continuePlanningRaceConflict_throwsResourceConflict() {
+        when(chatService.readInterstitialPause(chatId)).thenReturn(Optional.empty());
+        when(planningAgentService.continuePlanning(
+                        teamId,
+                        providerId,
+                        "gpt-4o",
+                        chatId,
+                        PlanningAgentService.DEFAULT_CONTINUATION_DIRECTIVE,
+                        null))
+                .thenThrow(new PlanningAgentService.TurnAlreadyActiveException(chatId));
+        ClientRpcPayload.ChatContinue params = new ClientRpcPayload.ChatContinue(
+                chatId.toString(), teamId.toString(), providerId.toString(), "gpt-4o");
+
+        assertThatThrownBy(() -> handler.handle("ws-1", 1, params))
+                .isInstanceOf(RpcErrorException.class)
+                .satisfies(ex -> {
+                    var error = ((RpcErrorException) ex).error();
+                    assertThat(error.code()).isEqualTo(JsonRpcErrorCodes.RESOURCE_CONFLICT);
+                    assertThat(error.message()).isEqualTo("A turn is already running");
+                    assertThat(error.data()).isEqualTo(chatId);
+                });
+        verify(chatService, never()).readAndResolveInterstitialPause(chatId);
     }
 
     @Test

@@ -13,6 +13,7 @@ import com.kratisai.controlplane.repository.ChatRepository;
 import com.kratisai.controlplane.repository.ChatUsageSessionRepository;
 import com.kratisai.controlplane.repository.ModelProviderRepository;
 import com.kratisai.controlplane.repository.TeamMemberRepository;
+import com.kratisai.controlplane.service.ChatFluxRegistry;
 import com.kratisai.controlplane.service.ChatService;
 import com.kratisai.controlplane.service.ClientSessionRegistry;
 import java.util.HashMap;
@@ -37,6 +38,7 @@ public class ClientChatContinueRpcHandler
     private final ChatRepository chatRepository;
     private final ModelProviderRepository modelProviderRepository;
     private final ChatUsageSessionRepository chatUsageSessionRepository;
+    private final ChatFluxRegistry chatFluxRegistry;
 
     public ClientChatContinueRpcHandler(
             PlanningAgentService planningAgentService,
@@ -45,7 +47,8 @@ public class ClientChatContinueRpcHandler
             TeamMemberRepository teamMemberRepository,
             ChatRepository chatRepository,
             ModelProviderRepository modelProviderRepository,
-            ChatUsageSessionRepository chatUsageSessionRepository) {
+            ChatUsageSessionRepository chatUsageSessionRepository,
+            ChatFluxRegistry chatFluxRegistry) {
         this.planningAgentService = planningAgentService;
         this.chatService = chatService;
         this.sessionRegistry = sessionRegistry;
@@ -53,6 +56,7 @@ public class ClientChatContinueRpcHandler
         this.chatRepository = chatRepository;
         this.modelProviderRepository = modelProviderRepository;
         this.chatUsageSessionRepository = chatUsageSessionRepository;
+        this.chatFluxRegistry = chatFluxRegistry;
     }
 
     @Override
@@ -107,6 +111,11 @@ public class ClientChatContinueRpcHandler
 
         chatService.verifyChat(chatId, teamId);
 
+        if (chatFluxRegistry.containsKey(chatId)) {
+            throw new RpcErrorException(
+                    new JsonRpcError(JsonRpcErrorCodes.RESOURCE_CONFLICT, "A turn is already running", chatId));
+        }
+
         UUID providerId;
         if (params.providerId() != null && !params.providerId().isBlank()) {
             try {
@@ -148,6 +157,9 @@ public class ClientChatContinueRpcHandler
                 logger.error("Error streaming continued response", error);
                 return Flux.error(new RpcErrorException(errorWithChatId(error.getMessage(), chatId)));
             });
+        } catch (PlanningAgentService.TurnAlreadyActiveException e) {
+            throw new RpcErrorException(
+                    new JsonRpcError(JsonRpcErrorCodes.RESOURCE_CONFLICT, "A turn is already running", chatId));
         } catch (PlanningAgentService.LlmProviderNotFoundException e) {
             logger.warn("LLM provider not found: {}", e.getMessage());
             throw new RpcErrorException(new JsonRpcError(

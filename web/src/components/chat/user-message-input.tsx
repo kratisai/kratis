@@ -1,4 +1,4 @@
-import { Loader2, Send } from 'lucide-react'
+import { Loader2, Send, Square } from 'lucide-react'
 import { useCallback, useEffect, useRef } from 'react'
 
 import { ModelSelectorDropdown } from '@/components/chat/model-selector-dropdown'
@@ -11,6 +11,7 @@ interface UserMessageInputProps {
   isWorking?: boolean
   onChange: (value: string) => void
   onSend: (message: string) => boolean | Promise<boolean> | void
+  onStop?: () => void
   placeholder?: string
   value: string
 }
@@ -25,6 +26,7 @@ export function UserMessageInput({
   isWorking = false,
   onChange,
   onSend,
+  onStop,
   placeholder = 'Type a message...',
   value: input,
 }: UserMessageInputProps) {
@@ -62,7 +64,7 @@ export function UserMessageInput({
   }, [resizeTextarea])
 
   const handleSend = () => {
-    if (!input.trim() || disabled || isWorking || !isModelSelected) return
+    if (!input.trim() || disabled || !isModelSelected) return
     const result = onSend(input.trim())
     if (result instanceof Promise) {
       void result
@@ -108,16 +110,35 @@ export function UserMessageInput({
         </div>
       </div>
 
+      {/* Working indicator + Stop button - only while the agent works */}
+      {isWorking && (
+        <>
+          <Loader2
+            aria-label="Agent working"
+            className="text-muted-foreground mb-1 h-4 w-4 flex-shrink-0 animate-spin self-center"
+          />
+          <Button
+            aria-label="Stop agent"
+            className="mb-5 h-10 w-10 flex-shrink-0 self-end"
+            onClick={onStop}
+            size="icon"
+            type="button"
+          >
+            <Square className="h-4 w-4" />
+          </Button>
+        </>
+      )}
+
       {/* Send Button - outside wrapper */}
       <Button
-        aria-label={isWorking ? 'Agent working' : 'Send'}
+        aria-label="Send"
         className="mb-5 h-10 w-10 flex-shrink-0 self-end"
-        disabled={!input.trim() || disabled || isWorking || !isModelSelected}
+        disabled={!input.trim() || disabled || !isModelSelected}
         onClick={handleSend}
         size="icon"
         type="button"
       >
-        {isWorking ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+        <Send className="h-4 w-4" />
       </Button>
     </div>
   )

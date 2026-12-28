@@ -108,11 +108,11 @@ public class ChatService {
         return saved;
     }
 
-    /** Synchronously persist a user prompt to chat memory. */
+    /** Synchronously persist a user prompt to chat memory and return its row id. */
     @Transactional
-    public void saveUserMessage(UUID chatId, String userMessage) {
+    public @Nullable String saveUserMessage(UUID chatId, String userMessage) {
         if (userMessage == null || userMessage.isBlank()) {
-            return;
+            return null;
         }
         List<ChatMemoryEntity> existing = chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId);
         int nextIndex = existing.size();
@@ -120,6 +120,25 @@ public class ChatService {
                 new ChatMemoryEntity(chatId, nextIndex, MessageRole.USER, userMessage, null, null, null);
         chatMemoryRepository.save(entity);
         chatRepository.touchUpdatedAt(chatId, entity.getCreatedAt());
+        return String.valueOf(entity.getId());
+    }
+
+    /** Delete a message row, scoped to the owning chat. Unknown ids are ignored. */
+    @Transactional
+    public void deleteMessage(UUID chatId, String messageId) {
+        if (messageId == null || messageId.isBlank()) {
+            return;
+        }
+        long id;
+        try {
+            id = Long.parseLong(messageId);
+        } catch (NumberFormatException ignored) {
+            return;
+        }
+        chatMemoryRepository.findByIdAndChatId(id, chatId).ifPresent(entity -> {
+            chatMemoryRepository.delete(entity);
+            chatRepository.touchUpdatedAt(chatId, Instant.now());
+        });
     }
 
     /** Persist an assistant error message so a failed turn is visible after reconnect/reload. */

@@ -2,6 +2,7 @@ package com.kratisai.controlplane.planningagent;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.kratisai.controlplane.api.wsdto.ClientPayload;
 import com.kratisai.controlplane.model.ModelProvider;
 import com.kratisai.controlplane.model.ProviderType;
 import com.kratisai.controlplane.model.Team;
@@ -14,6 +15,7 @@ import java.util.UUID;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import reactor.core.publisher.Flux;
 
 /**
  * Shared test harness for agent integration tests. Provides pre-configured beans, mock LLM, and
@@ -72,6 +74,14 @@ public abstract class AgentTestHarness {
         modelProviderRepo.save(provider);
 
         return team;
+    }
+
+    protected static Flux<ClientPayload.ChatStreamPayload> started(PlanningAgentService.Submission submission) {
+        return switch (submission) {
+            case PlanningAgentService.Submission.Started started -> started.flux();
+            case PlanningAgentService.Submission.Queued ignored ->
+                throw new AssertionError("Expected a started turn but prompt was queued");
+        };
     }
 
     /** Clean the database state by deleting all test data. */

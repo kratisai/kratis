@@ -8,13 +8,19 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.kratisai.controlplane.agentloop.AgentActivityListener;
 import com.kratisai.controlplane.agentloop.ReActLoopExhaustedException;
 import com.kratisai.controlplane.api.wsdto.ClientPayload;
+import com.kratisai.controlplane.api.wsdto.ClientPayloadType;
+import com.kratisai.controlplane.api.wsdto.MessageRole;
 import com.kratisai.controlplane.planningagent.telemetry.TelemetryEvent;
+import com.kratisai.controlplane.service.ActiveTurn;
+import com.kratisai.controlplane.service.ChatService;
+import com.kratisai.controlplane.service.QueuedPrompt;
 import com.kratisai.controlplane.service.ScratchpadService;
 import com.kratisai.controlplane.testsupport.PlanningTestStubs;
 import com.kratisai.controlplane.testsupport.llm.FakeChatModel;
@@ -27,6 +33,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +46,7 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -45,7 +57,6 @@ import org.springframework.ai.retry.TransientAiException;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Sinks;
 
 class PlanningAgentLoopTest {
 
@@ -54,7 +65,8 @@ class PlanningAgentLoopTest {
     private ChatClient chatClient;
     private PlanningContext context;
     private List<ClientPayload.ChatStreamPayload> emissions;
-    private PlanningStream stream;
+    private ActiveTurn turn;
+    private ChatService chatService;
     private UUID chatId;
     private AgentActivityListener activityListener;
     private List<UUID> activityChats;
@@ -67,9 +79,10 @@ class PlanningAgentLoopTest {
         chatId = UUID.randomUUID();
         when(chatMemory.get(chatId.toString())).thenReturn(List.of());
         context = PlanningContext.user(UUID.randomUUID(), chatId, 25);
-        stream = new PlanningStream(Sinks.many().replay().all());
+        turn = new ActiveTurn();
+        chatService = mock(ChatService.class);
         emissions = new ArrayList<>();
-        stream.flux().subscribe(emissions::add);
+        turn.flux().subscribe(emissions::add);
         activityChats = new ArrayList<>();
         activityListener = activityChats::add;
     }
@@ -91,7 +104,7 @@ class PlanningAgentLoopTest {
                 PromptMatcher.builder().response("answer").maxMatches(1).build());
         PlanningAgentLoop loop = loop(new ToolCallback[] {tool}, PlanningTestStubs.emptyScratchpad(), activityListener);
 
-        loop.run(chatClient, context, stream);
+        loop.run(chatClient, context, turn);
 
         assertThat(activityChats).isNotEmpty().containsOnly(chatId);
         assertThat(activityChats).hasSize((int) emissions.stream()
@@ -105,7 +118,7 @@ class PlanningAgentLoopTest {
     void absentActivityListenerDoesNotInterruptLoop() {
         fakeChatModel.addMatcher(
                 PromptMatcher.builder().response("answer").maxMatches(1).build());
-        loop(noTools(), PlanningTestStubs.emptyScratchpad(), null).run(chatClient, context, stream);
+        loop(noTools(), PlanningTestStubs.emptyScratchpad(), null).run(chatClient, context, turn);
         assertThat(emissions).anyMatch(ClientPayload.MessageChunkResult.class::isInstance);
     }
 
@@ -117,7 +130,7 @@ class PlanningAgentLoopTest {
             throw new IllegalStateException("scheduler unavailable");
         };
 
-        loop(noTools(), PlanningTestStubs.emptyScratchpad(), failingListener).run(chatClient, context, stream);
+        loop(noTools(), PlanningTestStubs.emptyScratchpad(), failingListener).run(chatClient, context, turn);
 
         assertThat(emissions)
                 .anyMatch(payload ->
@@ -138,7 +151,7 @@ class PlanningAgentLoopTest {
                 .maxMatches(1)
                 .build());
 
-        loop(noTools()).run(chatClient, context, stream);
+        loop(noTools()).run(chatClient, context, turn);
 
         assertThat(firstPrompt.get()).contains("previous answer");
         assertThat(emissions)
@@ -151,7 +164,7 @@ class PlanningAgentLoopTest {
     void nullAssistantResponse_skipsMemoryAndEmitsNothing() {
         fakeChatModel.addMatcher(
                 PromptMatcher.builder().responses(p -> List.of()).maxMatches(1).build());
-        loop(noTools()).run(chatClient, context, stream);
+        loop(noTools()).run(chatClient, context, turn);
         verify(chatMemory, never()).add(any(), (Message) any());
         verify(chatMemory, never()).add(any(), anyList());
         assertThat(emissions).isEmpty();
@@ -170,7 +183,7 @@ class PlanningAgentLoopTest {
         fakeChatModel.addMatcher(
                 PromptMatcher.builder().response("final answer").maxMatches(1).build());
 
-        loop(new ToolCallback[] {tool}).run(chatClient, context, stream);
+        loop(new ToolCallback[] {tool}).run(chatClient, context, turn);
 
         List<TelemetryEvent> events = telemetryEvents();
         assertThat(events).hasSize(2);
@@ -197,7 +210,7 @@ class PlanningAgentLoopTest {
         fakeChatModel.addMatcher(
                 PromptMatcher.builder().response("recovered").maxMatches(1).build());
 
-        loop(new ToolCallback[] {tool}).run(chatClient, context, stream);
+        loop(new ToolCallback[] {tool}).run(chatClient, context, turn);
 
         List<TelemetryEvent> events = telemetryEvents();
         assertThat(events).hasSize(2);
@@ -220,7 +233,7 @@ class PlanningAgentLoopTest {
                 .maxMatches(1)
                 .build());
 
-        loop(noTools()).run(chatClient, context, stream);
+        loop(noTools()).run(chatClient, context, turn);
 
         List<TelemetryEvent> thoughts = telemetryEvents().stream()
                 .filter(TelemetryEvent.Thought.class::isInstance)
@@ -245,7 +258,7 @@ class PlanningAgentLoopTest {
                 .run(
                         chatClient,
                         PlanningContext.continuation(context.teamId(), chatId, "build on existing findings", 25),
-                        stream);
+                        turn);
 
         assertThat(prompt.get()).contains("build on existing findings");
         assertThat(emissions)
@@ -265,7 +278,7 @@ class PlanningAgentLoopTest {
                 .build());
         PlanningContext budgetOne = PlanningContext.user(context.teamId(), chatId, 1);
 
-        assertThatThrownBy(() -> loop(new ToolCallback[] {tool}).run(chatClient, budgetOne, stream))
+        assertThatThrownBy(() -> loop(new ToolCallback[] {tool}).run(chatClient, budgetOne, turn))
                 .isInstanceOf(ReActLoopExhaustedException.class)
                 .satisfies(ex -> assertThat(((ReActLoopExhaustedException) ex).maxIterations())
                         .isEqualTo(1));
@@ -276,6 +289,7 @@ class PlanningAgentLoopTest {
         PlanningAgentLoop loop = new PlanningAgentLoop(
                 chatMemory,
                 PlanningTestStubs.emptyScratchpad(),
+                chatService,
                 noTools(),
                 Runnable::run,
                 Runnable::run,
@@ -284,7 +298,7 @@ class PlanningAgentLoopTest {
                 new MermaidDiagramRepairer(new MermaidNormalizer()),
                 activityListener);
 
-        loop.run(ChatClient.builder(new FlakyStreamingChatModel()).build(), context, stream);
+        loop.run(ChatClient.builder(new FlakyStreamingChatModel()).build(), context, turn);
 
         assertThat(emissions)
                 .filteredOn(ClientPayload.MessageRetractResult.class::isInstance)
@@ -313,7 +327,7 @@ class PlanningAgentLoopTest {
                 ```""";
         ChatClient client =
                 ChatClient.builder(new MermaidRepairChatModel(streamed, null)).build();
-        loop(noTools()).run(client, context, stream);
+        loop(noTools()).run(client, context, turn);
         String expected = """
                 Here is the flow:
                 ```mermaid
@@ -349,7 +363,7 @@ class PlanningAgentLoopTest {
                 ```""";
         ChatClient client = ChatClient.builder(new MermaidRepairChatModel(streamed, repaired))
                 .build();
-        loop(noTools()).run(client, context, stream);
+        loop(noTools()).run(client, context, turn);
         String expected = """
                 Architecture:
                 ```mermaid
@@ -368,6 +382,202 @@ class PlanningAgentLoopTest {
     }
 
     @Test
+    void queuedSteerPrompt_isDrainedAtNextBoundary_persistedEmittedAndInjectedOnce() {
+        when(chatService.saveUserMessage(chatId, "focus on tests now")).thenReturn("row-steer");
+        AssistantMessage.ToolCall toolCall =
+                new AssistantMessage.ToolCall("call_1", "function", "list_repositories", "{}");
+        fakeChatModel.addMatcher(PromptMatcher.builder()
+                .response(
+                        AssistantMessage.builder().toolCalls(List.of(toolCall)).build())
+                .maxMatches(1)
+                .build());
+        List<String> prompts = new ArrayList<>();
+        List<Boolean> hasToolResponse = new ArrayList<>();
+        fakeChatModel.addMatcher(PromptMatcher.builder()
+                .response(prompt -> {
+                    prompts.add(prompt.getContents());
+                    hasToolResponse.add(
+                            prompt.getInstructions().stream().anyMatch(ToolResponseMessage.class::isInstance));
+                    return new ChatResponse(List.of(new Generation(new AssistantMessage("final answer"))));
+                })
+                .maxMatches(1)
+                .build());
+        ToolCallback steeringTool = new ToolCallback() {
+            @Override
+            public @NonNull ToolDefinition getToolDefinition() {
+                return ToolDefinition.builder()
+                        .name("list_repositories")
+                        .description("list repositories")
+                        .inputSchema("{}")
+                        .build();
+            }
+
+            @Override
+            public @NonNull String call(@NonNull String input) {
+                assertThat(turn.enqueue(
+                                new QueuedPrompt(context.teamId(), UUID.randomUUID(), "gpt-4o", "focus on tests now")))
+                        .isTrue();
+                return "tool-data";
+            }
+        };
+
+        loop(new ToolCallback[] {steeringTool}).run(chatClient, context, turn);
+
+        verify(chatService, times(1)).saveUserMessage(chatId, "focus on tests now");
+        assertThat(turn.drainPending()).isEmpty();
+        assertThat(turn.userRowIds()).containsExactly("row-steer");
+        assertThat(prompts).hasSize(1);
+        assertThat(prompts.getFirst()).contains("<user_guidance>").contains("focus on tests now");
+        assertThat(hasToolResponse).containsExactly(true);
+        assertThat(emissions)
+                .anyMatch(p -> p instanceof ClientPayload.MessageResult message
+                        && message.type() == ClientPayloadType.MESSAGE
+                        && message.role() == MessageRole.USER
+                        && message.messageId().equals("row-steer")
+                        && message.content().equals("focus on tests now"));
+        int settleIndex = -1;
+        int answerChunkIndex = -1;
+        for (int i = 0; i < emissions.size(); i++) {
+            ClientPayload.ChatStreamPayload payload = emissions.get(i);
+            if (payload instanceof ClientPayload.MessageResult message
+                    && message.messageId().equals("row-steer")) {
+                settleIndex = i;
+            }
+            if (payload instanceof ClientPayload.MessageChunkResult chunk
+                    && chunk.content().equals("final answer")) {
+                answerChunkIndex = i;
+            }
+        }
+        assertThat(settleIndex).isGreaterThanOrEqualTo(0).isLessThan(answerChunkIndex);
+        verify(chatMemory).add(eq(chatId.toString()), argThat(isAssistantText("final answer")));
+    }
+
+    @Test
+    void queuedSteerPrompt_saveFailure_continuesWithGuidanceForAllDrainedPrompts() {
+        when(chatService.saveUserMessage(chatId, "first steer"))
+                .thenThrow(new IllegalStateException("database unavailable"));
+        when(chatService.saveUserMessage(chatId, "second steer")).thenReturn("row-second");
+        AssistantMessage.ToolCall toolCall =
+                new AssistantMessage.ToolCall("call_1", "function", "list_repositories", "{}");
+        fakeChatModel.addMatcher(PromptMatcher.builder()
+                .response(
+                        AssistantMessage.builder().toolCalls(List.of(toolCall)).build())
+                .maxMatches(1)
+                .build());
+        List<String> prompts = new ArrayList<>();
+        fakeChatModel.addMatcher(PromptMatcher.builder()
+                .response(prompt -> {
+                    prompts.add(prompt.getContents());
+                    return new ChatResponse(List.of(new Generation(new AssistantMessage("final answer"))));
+                })
+                .maxMatches(1)
+                .build());
+        AtomicBoolean enqueued = new AtomicBoolean();
+        ToolCallback steeringTool = new ToolCallback() {
+            @Override
+            public @NonNull ToolDefinition getToolDefinition() {
+                return ToolDefinition.builder()
+                        .name("list_repositories")
+                        .description("list repositories")
+                        .inputSchema("{}")
+                        .build();
+            }
+
+            @Override
+            public @NonNull String call(@NonNull String input) {
+                if (enqueued.compareAndSet(false, true)) {
+                    assertThat(turn.enqueue(
+                                    new QueuedPrompt(context.teamId(), UUID.randomUUID(), "gpt-4o", "first steer")))
+                            .isTrue();
+                    assertThat(turn.enqueue(
+                                    new QueuedPrompt(context.teamId(), UUID.randomUUID(), "gpt-4o", "second steer")))
+                            .isTrue();
+                }
+                return "tool-data";
+            }
+        };
+
+        loop(new ToolCallback[] {steeringTool}).run(chatClient, context, turn);
+
+        verify(chatService).saveUserMessage(chatId, "first steer");
+        verify(chatService).saveUserMessage(chatId, "second steer");
+        assertThat(prompts).hasSize(1);
+        assertThat(prompts.getFirst())
+                .contains("<user_guidance>")
+                .contains("first steer")
+                .contains("second steer");
+        assertThat(turn.drainPending()).isEmpty();
+        assertThat(turn.userRowIds()).containsExactly("row-second");
+        assertThat(emissions)
+                .filteredOn(ClientPayload.MessageResult.class::isInstance)
+                .map(ClientPayload.MessageResult.class::cast)
+                .singleElement()
+                .satisfies(message -> {
+                    assertThat(message.role()).isEqualTo(MessageRole.USER);
+                    assertThat(message.messageId()).isEqualTo("row-second");
+                    assertThat(message.content()).isEqualTo("second steer");
+                });
+        verify(chatMemory).add(eq(chatId.toString()), argThat(isAssistantText("final answer")));
+    }
+
+    @Test
+    void cancellationDuringMermaidFinalize_skipsEmittingAndPersistingAnswer() throws Exception {
+        String streamed = """
+                Architecture:
+                ```mermaid
+                flowchart LR
+                A -> B
+                ```""";
+        CountDownLatch repairStarted = new CountDownLatch(1);
+        CountDownLatch releaseRepair = new CountDownLatch(1);
+        ChatModel blockingRepairModel = new ChatModel() {
+            private final ChatModel delegate = new FakeChatModel();
+
+            @Override
+            public @NonNull ChatResponse call(@NonNull Prompt prompt) {
+                repairStarted.countDown();
+                try {
+                    if (!releaseRepair.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("timed out waiting for cancel");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+                return new ChatResponse(List.of(new Generation(
+                        new AssistantMessage("```mermaid\nflowchart LR\nA[\"quoted\"] --> B[\"API\"]\n```"))));
+            }
+
+            @Override
+            public @NonNull Flux<ChatResponse> stream(@NonNull Prompt prompt) {
+                return Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage(streamed)))));
+            }
+
+            @Override
+            public @NonNull ChatOptions getDefaultOptions() {
+                return delegate.getDefaultOptions();
+            }
+        };
+        ChatClient client = ChatClient.builder(blockingRepairModel).build();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            var execution = executor.submit(() -> loop(noTools()).run(client, context, turn));
+            assertThat(repairStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            turn.cancel();
+            releaseRepair.countDown();
+            execution.get(5, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertThat(emissions)
+                .filteredOn(ClientPayload.MessageResult.class::isInstance)
+                .isEmpty();
+        verify(chatMemory, never()).add(any(), (Message) any());
+        verify(chatMemory, never()).add(any(), anyList());
+    }
+
+    @Test
     void scratchpadFeedback_appendsFactsToTheSystemMessageExactlyOnce() {
         ScratchpadService scratchpad = mock(ScratchpadService.class);
         when(scratchpad.getFactsAsString(chatId)).thenReturn("\n- write the API page");
@@ -379,7 +589,7 @@ class PlanningAgentLoopTest {
                 })
                 .maxMatches(1)
                 .build());
-        loop(noTools(), scratchpad).run(chatClient, context, stream);
+        loop(noTools(), scratchpad).run(chatClient, context, turn);
         assertThat(countOccurrences(firstPrompt.get(), "<scratchpad>")).isEqualTo(1);
         assertThat(firstPrompt.get()).contains("- write the API page");
     }
@@ -395,7 +605,7 @@ class PlanningAgentLoopTest {
                 .maxMatches(1)
                 .build());
 
-        loop(noTools()).run(chatClient, context, stream);
+        loop(noTools()).run(chatClient, context, turn);
 
         assertThat(firstPrompt.get())
                 .contains("UI Screenshot and Visual Verification Rules for SPEC Canvases")
@@ -429,7 +639,7 @@ class PlanningAgentLoopTest {
                 })
                 .maxMatches(1)
                 .build());
-        loop(new ToolCallback[] {saveTool}, scratchpad).run(chatClient, context, stream);
+        loop(new ToolCallback[] {saveTool}, scratchpad).run(chatClient, context, turn);
         assertThat(prompts).hasSize(2);
         assertThat(prompts.getFirst()).doesNotContain("<scratchpad>");
         assertThat(prompts.getLast()).contains("<scratchpad>").contains("- step one done");
@@ -471,6 +681,7 @@ class PlanningAgentLoopTest {
         return new PlanningAgentLoop(
                 chatMemory,
                 scratchpadService,
+                chatService,
                 tools,
                 Runnable::run,
                 Runnable::run,

@@ -10,6 +10,7 @@ import com.kratisai.controlplane.api.wsdto.MessageRole;
 import com.kratisai.controlplane.model.ChatMemoryEntity;
 import com.kratisai.controlplane.repository.AgentChatMemoryRepository;
 import com.kratisai.controlplane.repository.TeamMemberRepository;
+import com.kratisai.controlplane.service.ActiveTurn;
 import com.kratisai.controlplane.service.CanvasService;
 import com.kratisai.controlplane.service.ChatFluxRegistry;
 import com.kratisai.controlplane.service.ChatService;
@@ -24,7 +25,6 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.socket.WebSocketSession;
-import reactor.core.publisher.Sinks;
 
 @SpringIntegrationTest
 class ChatSubscribeLateJoinerIntegrationTest {
@@ -76,17 +76,17 @@ class ChatSubscribeLateJoinerIntegrationTest {
         userMsgEntity.setId(100L);
         when(chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(chatId)).thenReturn(List.of(userMsgEntity));
 
-        Sinks.Many<ClientPayload.ChatStreamPayload> sink = Sinks.many().replay().all();
-        chatFluxRegistry.register(chatId, sink.asFlux());
+        ActiveTurn turn = new ActiveTurn();
+        chatFluxRegistry.claim(chatId, turn);
 
-        sink.tryEmitNext(new ClientPayload.MessageChunkResult(chatId, "msg-assistant", 1, "Chunk 1 "));
+        turn.emitNext(new ClientPayload.MessageChunkResult(chatId, "msg-assistant", 1, "Chunk 1 "));
 
         ClientRpcPayload.ChatSubscribe params =
                 new ClientRpcPayload.ChatSubscribe(chatId.toString(), teamId.toString());
         List<ClientPayload> payloads1 = new ArrayList<>();
         handler.handle(session1.getId(), 1, params).subscribe(payloads1::add);
 
-        sink.tryEmitNext(new ClientPayload.MessageChunkResult(chatId, "msg-assistant", 1, "Chunk 2 "));
+        turn.emitNext(new ClientPayload.MessageChunkResult(chatId, "msg-assistant", 1, "Chunk 2 "));
 
         WebSocketSession session2 = mock(WebSocketSession.class);
         when(session2.getId()).thenReturn("sess-2");
@@ -95,9 +95,9 @@ class ChatSubscribeLateJoinerIntegrationTest {
         List<ClientPayload> payloads2 = new ArrayList<>();
         handler.handle(session2.getId(), 2, params).subscribe(payloads2::add);
 
-        sink.tryEmitNext(new ClientPayload.MessageChunkResult(chatId, "msg-assistant", 1, "Chunk 3"));
-        sink.tryEmitNext(new ClientPayload.CompleteResult(chatId, "msg-assistant"));
-        sink.tryEmitComplete();
+        turn.emitNext(new ClientPayload.MessageChunkResult(chatId, "msg-assistant", 1, "Chunk 3"));
+        turn.emitNext(new ClientPayload.CompleteResult(chatId, "msg-assistant"));
+        turn.emitComplete();
 
         assertThat(payloads1)
                 .anyMatch(p -> p instanceof ClientPayload.MessageResult mr
