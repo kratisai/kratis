@@ -2,6 +2,9 @@ import { fireEvent, within } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ActivityHitl, ElicitationActivity } from '@/types/execution-activity-types'
+import type { ExecutionActivityResult, WireActivityStatus } from '@/types/websocket-types'
+
 import { ExecutionActivityLog } from '@/components/session/execution-activity-log'
 import { CLIENT_RESULTS } from '@/protocol/client-results'
 import { useActivityStore } from '@/store/activity-store'
@@ -1357,6 +1360,324 @@ describe('Execution Activity Log', () => {
     expect(content).toBeInTheDocument()
     expect(content).toHaveClass('line-clamp-3')
   })
+
+  it('renders an answered question with its description and answer but not other options', async () => {
+    setQuestionActivity()
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByText('Question answered: Choose a deployment target'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Answered by Ada Lovelace')).toBeInTheDocument()
+    expect(screen.getByText('Deployment target')).toBeInTheDocument()
+    expect(screen.getByText('Where should the release go?')).toBeInTheDocument()
+    expect(screen.getByText('Selected: Deploy to staging')).toBeInTheDocument()
+    expect(screen.queryByText(/Deploy to production/)).not.toBeInTheDocument()
+    expect(screen.getByText('1 question')).toBeInTheDocument()
+    expect(document.querySelector('pre')).toBeNull()
+  })
+
+  it('marks an optional question without an answer as not answered', async () => {
+    setQuestionActivity({
+      content: { answers: { target: { optionId: 'staging' } } },
+      questions: [DEPLOY_QUESTION, NOTIFY_QUESTION],
+    })
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByText('Question answered: Choose a deployment target'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Answered by Ada Lovelace')).toBeInTheDocument()
+    expect(screen.getByText('Deployment target')).toBeInTheDocument()
+    expect(screen.getByText('Where should the release go?')).toBeInTheDocument()
+    expect(screen.getByText('Notify channel')).toBeInTheDocument()
+    expect(screen.getByText('Where should the status go?')).toBeInTheDocument()
+    expect(screen.getByText('Not answered — No answer recorded')).toBeInTheDocument()
+    expect(screen.getByText(/Email status/)).toBeInTheDocument()
+    expect(screen.getByText('2 questions · 1 unanswered')).toBeInTheDocument()
+    expect(document.querySelector('pre')).toBeNull()
+  })
+
+  it('renders a declined question with its question and offered options', async () => {
+    setQuestionActivity({
+      content: {},
+      resolvedBy: { displayName: 'Grace Hopper', kind: 'user' },
+      response: 'declined',
+    })
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByText('Question declined: Choose a deployment target'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Declined by Grace Hopper')).toBeInTheDocument()
+    expect(screen.getByText('Deployment target')).toBeInTheDocument()
+    expect(screen.getByText('Where should the release go?')).toBeInTheDocument()
+    expect(screen.getByText('Not answered — Declined')).toBeInTheDocument()
+    expect(screen.getByText(/Deploy to staging/)).toBeInTheDocument()
+    expect(screen.getByText(/Deploy to production/)).toBeInTheDocument()
+    expect(screen.getByText('1 question · none answered')).toBeInTheDocument()
+    expect(document.querySelector('pre')).toBeNull()
+  })
+
+  it('renders a question cancelled by the user', async () => {
+    setQuestionActivity({
+      content: {},
+      resolvedBy: { displayName: 'Grace Hopper', kind: 'user' },
+      response: 'cancelled',
+    })
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByText('Question cancelled: Choose a deployment target'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Cancelled by Grace Hopper')).toBeInTheDocument()
+    expect(screen.getByText('Deployment target')).toBeInTheDocument()
+    expect(screen.getByText('Where should the release go?')).toBeInTheDocument()
+    expect(screen.getByText('Not answered — Cancelled by user')).toBeInTheDocument()
+    expect(screen.getByText(/Deploy to staging/)).toBeInTheDocument()
+    expect(screen.getByText(/Deploy to production/)).toBeInTheDocument()
+    expect(document.querySelector('pre')).toBeNull()
+  })
+
+  it('renders a timed-out question with the elapsed duration and full choices', async () => {
+    const store = useActivityStore.getState()
+    const createdAt = '2026-10-20T17:30:00.000Z'
+    store.handleActivityEvent(
+      questionFrame({
+        actionId: 'question-timeout',
+        createdAt,
+        hitl: { questions: [DEPLOY_QUESTION], state: 'awaiting_human' },
+      }),
+    )
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-10-20T18:00:00.000Z'))
+      store.handleActivityEvent(
+        questionFrame({
+          actionId: 'question-timeout',
+          createdAt,
+          hitl: {
+            questions: [DEPLOY_QUESTION],
+            resolvedBy: { kind: 'timeout' },
+            response: 'cancelled',
+            state: 'resolved',
+          },
+          status: 'completed',
+        }),
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(useActivityStore.getState().activitiesByExecution[EXECUTION_ID][0]).toMatchObject({
+      endedAt: '2026-10-20T18:00:00.000Z',
+      resolvedBy: { kind: 'timeout' },
+      startedAt: createdAt,
+      state: 'completed',
+    })
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByText('Question timed out: Choose a deployment target'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Timed out after 30 minutes')).toBeInTheDocument()
+    expect(screen.getByText('Deployment target')).toBeInTheDocument()
+    expect(screen.getByText('Where should the release go?')).toBeInTheDocument()
+    expect(screen.getByText('Not answered — Timed out')).toBeInTheDocument()
+    expect(screen.getByText(/Deploy to staging/)).toBeInTheDocument()
+    expect(screen.getByText(/Deploy to production/)).toBeInTheDocument()
+    expect(document.querySelector('pre')).toBeNull()
+  })
+
+  it('does not report a zero-second timeout for a replayed terminal question', async () => {
+    useActivityStore.getState().handleActivityEvent(
+      questionFrame({
+        actionId: 'question-replay-timeout',
+        createdAt: '2026-10-20T17:30:00.000Z',
+        hitl: {
+          questions: [DEPLOY_QUESTION],
+          resolvedBy: { kind: 'timeout' },
+          response: 'cancelled',
+          state: 'resolved',
+        },
+        status: 'completed',
+      }),
+    )
+
+    const [activity] = useActivityStore.getState().activitiesByExecution[EXECUTION_ID]
+    expect(activity.endedAt).toBeUndefined()
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByText('Question timed out: Choose a deployment target'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Timed out')).toBeInTheDocument()
+    expect(screen.queryByText(/0 seconds/)).not.toBeInTheDocument()
+  })
+
+  it('renders a question cancelled by the system', async () => {
+    setQuestionActivity({
+      content: {},
+      resolvedBy: { kind: 'system' },
+      response: 'cancelled',
+    })
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByText('Question cancelled by system: Choose a deployment target'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Cancelled by system')).toBeInTheDocument()
+    expect(screen.getByText('Deployment target')).toBeInTheDocument()
+    expect(screen.getByText('Where should the release go?')).toBeInTheDocument()
+    expect(screen.getByText('Not answered — Cancelled by system')).toBeInTheDocument()
+    expect(screen.getByText(/Deploy to staging/)).toBeInTheDocument()
+    expect(screen.getByText(/Deploy to production/)).toBeInTheDocument()
+    expect(document.querySelector('pre')).toBeNull()
+  })
+
+  it('renders a form-only elicitation with a labelled JSON block', async () => {
+    setQuestionActivity({
+      content: { target: 'staging' },
+      form: { properties: { target: { type: 'string' } }, type: 'object' },
+      questions: undefined,
+    })
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByText('Question answered: Choose a deployment target'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Answered by Ada Lovelace')).toBeInTheDocument()
+    expect(screen.getByText('Form values')).toBeInTheDocument()
+    expect(document.querySelector('pre')?.textContent).toContain('"target": "staging"')
+    expect(screen.queryByText('Deployment target')).not.toBeInTheDocument()
+  })
+
+  it('renders a suggestion form with a labelled JSON block', async () => {
+    setQuestionActivity({
+      content: { suggestion: 'Add dark mode' },
+      form: {
+        properties: { suggestion: { type: 'string' } },
+        type: 'object',
+        'x-kratis-suggestion': true,
+      },
+      questions: undefined,
+    })
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByText('Question answered: Choose a deployment target'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Form values')).toBeInTheDocument()
+    expect(document.querySelector('pre')?.textContent).toContain('Add dark mode')
+  })
+
+  it('shows reply and answer errors against an answered question', async () => {
+    setQuestionActivity({
+      content: {
+        answers: {
+          notify: { answerError: 'Answer rejected by validator', optionId: 'email' },
+          target: {
+            optionId: 'staging',
+            replyError: 'Could not post reply: 403',
+            replyPosted: false,
+            text: 'Use staging',
+          },
+        },
+      },
+      questions: [DEPLOY_QUESTION, NOTIFY_QUESTION],
+    })
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    expect(
+      await screen.findByText('Question answered: Choose a deployment target'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Deployment target')).toBeInTheDocument()
+    expect(screen.getByText('Answer: Use staging')).toBeInTheDocument()
+    const replyError = screen.getByText('Could not post reply: 403')
+    expect(replyError).toBeInTheDocument()
+    expect(replyError).toHaveClass('text-red-600')
+    const answerError = screen.getByText('Answer rejected by validator')
+    expect(answerError).toBeInTheDocument()
+    expect(answerError).toHaveClass('text-red-600')
+  })
+
+  it('gives a resolved question the question accent and blue icon', async () => {
+    setQuestionActivity()
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    await screen.findByText('Question answered: Choose a deployment target')
+    const row = document.querySelector('[data-activity-accent="question"]')
+    expect(row).not.toBeNull()
+    expect(row?.querySelector('.text-blue-600')).not.toBeNull()
+    expect(row?.querySelector('.dark\\:text-blue-400')).not.toBeNull()
+  })
+
+  it('keeps a resolved question expanded when the next activity arrives', async () => {
+    const store = useActivityStore.getState()
+    store.handleActivityEvent(
+      questionFrame({
+        actionId: 'question-stays-open',
+        createdAt: '2026-10-20T17:30:00.000Z',
+        hitl: { questions: [DEPLOY_QUESTION], state: 'awaiting_human' },
+      }),
+    )
+    store.handleActivityEvent(
+      questionFrame({
+        actionId: 'question-stays-open',
+        createdAt: '2026-10-20T17:32:00.000Z',
+        hitl: {
+          content: { answers: { target: { optionId: 'staging' } } },
+          questions: [DEPLOY_QUESTION],
+          resolvedBy: { displayName: 'Ada Lovelace', kind: 'user' },
+          response: 'answered',
+          state: 'resolved',
+        },
+        status: 'completed',
+      }),
+    )
+    store.handleActivityEvent({
+      actionId: 'turn:after-question',
+      activityType: 'END_TURN',
+      createdAt: '2026-10-20T17:33:00.000Z',
+      description: 'Agent turn complete',
+      executionId: EXECUTION_ID,
+      status: 'completed',
+      type: 'execution_activity',
+    })
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    const title = await screen.findByText('Question answered: Choose a deployment target')
+    expect(screen.getByText('Selected: Deploy to staging')).toBeInTheDocument()
+    expect(title.closest('[aria-expanded="false"]')).toBeNull()
+  })
+
+  it('uses a neutral CircleSlash icon for a cancelled question', async () => {
+    setQuestionActivity({
+      content: {},
+      resolvedBy: { displayName: 'Grace Hopper', kind: 'user' },
+      response: 'cancelled',
+    })
+
+    renderWithProviders(<ExecutionActivityLog executionId={EXECUTION_ID} />)
+
+    await screen.findByText('Question cancelled: Choose a deployment target')
+    const row = document.querySelector('[data-activity-accent="question"]')
+    expect(row?.querySelector('.lucide-circle-slash')).not.toBeNull()
+    expect(row?.querySelector('.lucide-circle-x')).toBeNull()
+    expect(row?.querySelector('.text-red-500')).toBeNull()
+  })
 })
 
 function attachmentFrame(id: string, kind: 'image' | 'markdown', title: string) {
@@ -1378,4 +1699,89 @@ function attachmentFrame(id: string, kind: 'image' | 'markdown', title: string) 
     status: 'completed' as const,
     type: 'execution_activity' as const,
   }
+}
+
+const QUESTION_MESSAGE = 'Choose a deployment target'
+
+const DEPLOY_QUESTION = {
+  description: 'Where should the release go?',
+  id: 'target',
+  options: [
+    {
+      description: 'Staging environment',
+      id: 'staging',
+      kind: 'decision' as const,
+      label: 'Deploy to staging',
+    },
+    {
+      description: 'Production environment',
+      id: 'prod',
+      kind: 'decision' as const,
+      label: 'Deploy to production',
+    },
+  ],
+  title: 'Deployment target',
+}
+
+const NOTIFY_QUESTION = {
+  description: 'Where should the status go?',
+  id: 'notify',
+  options: [
+    { id: 'email', kind: 'decision' as const, label: 'Email status' },
+    { id: 'slack', kind: 'decision' as const, label: 'Post to Slack' },
+  ],
+  required: false,
+  title: 'Notify channel',
+}
+
+function questionFrame({
+  actionId,
+  createdAt,
+  description = QUESTION_MESSAGE,
+  hitl,
+  status = 'pending',
+}: {
+  actionId: string
+  createdAt: string
+  description?: string
+  hitl: Partial<ActivityHitl>
+  status?: WireActivityStatus
+}): ExecutionActivityResult {
+  return {
+    actionId,
+    activityType: 'ELICITATION',
+    createdAt,
+    description,
+    detail: {
+      hitl: {
+        kind: 'question',
+        message: description,
+        ...hitl,
+      },
+    },
+    executionId: EXECUTION_ID,
+    status,
+    type: 'execution_activity',
+  }
+}
+
+function setQuestionActivity(overrides: Partial<ElicitationActivity> = {}) {
+  const activity: ElicitationActivity = {
+    actionId: 'question-1',
+    collapsed: false,
+    content: { answers: { target: { optionId: 'staging' } } },
+    endedAt: '2026-10-20T17:40:00.000Z',
+    executionId: EXECUTION_ID,
+    id: 'question-1',
+    message: QUESTION_MESSAGE,
+    questions: [DEPLOY_QUESTION],
+    resolvedBy: { displayName: 'Ada Lovelace', kind: 'user' },
+    response: 'answered',
+    startedAt: '2026-10-20T17:30:00.000Z',
+    state: 'completed',
+    type: 'elicitation',
+    ...overrides,
+  }
+  useActivityStore.setState({ activitiesByExecution: { [EXECUTION_ID]: [activity] } })
+  return activity
 }

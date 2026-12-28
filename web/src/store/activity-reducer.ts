@@ -481,19 +481,25 @@ function applyActivityEvent(
   )
   if (idx >= 0) {
     const current = items[idx] as ElicitationActivity
+    const nextState = activityStateFrom(status, detail)
     setIndexed(items, index, idx, {
       ...current,
       actionId: current.actionId ?? actionId,
-      collapsed: collapsedOnTransition(current, activityStateFrom(status, detail)),
+      collapsed: collapsedOnTransition(current, nextState),
       content: hitl?.content ?? current.content,
       detail,
+      endedAt: isTerminalState(nextState)
+        ? (current.endedAt ?? new Date().toISOString())
+        : current.endedAt,
       form: hitl?.form ?? current.form,
       questions: hitl?.questions ?? current.questions,
+      resolvedBy: hitl?.resolvedBy ?? current.resolvedBy,
       response: hitl?.response ?? current.response,
-      state: activityStateFrom(status, detail),
+      state: nextState,
     })
     return true
   }
+  const nextState = activityStateFrom(status, detail)
   const activity: ElicitationActivity = {
     actionId,
     collapsed: false,
@@ -504,9 +510,10 @@ function applyActivityEvent(
     id: nextActivityId(),
     message: messageText,
     questions: hitl?.questions,
+    resolvedBy: hitl?.resolvedBy,
     response: hitl?.response,
     startedAt: result.createdAt,
-    state: activityStateFrom(status, detail),
+    state: nextState,
     type: 'elicitation',
   }
   appendIndexed(items, index, activity)
@@ -548,11 +555,11 @@ function bucketFor(activityType: Activity['type']): ActivityBucket {
 }
 
 function collapsedOnTransition(
-  current: { collapsed: boolean; state: ActivityState },
+  current: Pick<Activity, 'collapsed' | 'state' | 'type'>,
   next: ActivityState,
 ): boolean {
   if (!isTerminalState(current.state) && isTerminalState(next)) {
-    return true
+    return !staysExpandedType(current.type)
   }
   return current.collapsed
 }
@@ -696,11 +703,16 @@ function setIndexed(
 }
 
 function staysExpanded(activity: Activity): boolean {
+  return staysExpandedType(activity.type)
+}
+
+function staysExpandedType(type: Activity['type']): boolean {
   return (
-    activity.type === 'attachment' ||
-    activity.type === 'plan' ||
-    activity.type === 'preview' ||
-    activity.type === 'publish'
+    type === 'attachment' ||
+    type === 'elicitation' ||
+    type === 'plan' ||
+    type === 'preview' ||
+    type === 'publish'
   )
 }
 

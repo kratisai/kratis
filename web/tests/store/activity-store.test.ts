@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PlanActivity, PublishActivity } from '@/types/execution-activity-types'
 import type {
@@ -50,11 +50,16 @@ function approvalActivity(
 }
 
 function questionActivity(
-  options: { hitl?: Partial<ActivityHitl>; status?: WireActivityStatus } = {},
+  options: {
+    createdAt?: string
+    hitl?: Partial<ActivityHitl>
+    status?: WireActivityStatus
+  } = {},
 ): ExecutionActivityResult {
   return activityResult({
     actionId: 'el-1',
     activityType: 'ELICITATION',
+    ...(options.createdAt === undefined ? {} : { createdAt: options.createdAt }),
     description: 'Choose a deployment target',
     detail: {
       hitl: {
@@ -833,6 +838,7 @@ describe('activity-store', () => {
         actionId: 'el-1',
         form: { properties: { target: { type: 'string' } } },
         message: 'Choose a deployment target',
+        startedAt: '2026-10-20T17:32:12.672Z',
         state: 'active',
         type: 'elicitation',
       })
@@ -896,6 +902,7 @@ describe('activity-store', () => {
       expect(activities[0]).toMatchObject({
         actionId: 'el-replay',
         message: 'Pick a target',
+        startedAt: '2026-10-20T17:32:12.672Z',
         state: 'active',
         type: 'elicitation',
       })
@@ -925,6 +932,49 @@ describe('activity-store', () => {
         response: 'answered',
         state: 'completed',
         type: 'elicitation',
+      })
+      expect(activities[0].endedAt).toBeUndefined()
+    })
+
+    it('records the resolution time, not createdAt, when a live question ends', () => {
+      const store = useActivityStore.getState()
+      const createdAt = '2026-10-20T17:30:00.000Z'
+      store.handleActivityEvent(
+        questionActivity({
+          createdAt,
+          hitl: { questions: [{ id: 'target', options: [], title: 'Target' }] },
+        }),
+      )
+
+      vi.useFakeTimers()
+      try {
+        vi.setSystemTime(new Date('2026-10-20T18:00:00.000Z'))
+        store.handleActivityEvent(
+          activityResult({
+            actionId: 'el-1',
+            activityType: 'ELICITATION',
+            createdAt,
+            description: 'Choose a deployment target',
+            detail: {
+              hitl: {
+                kind: 'question',
+                message: 'Choose a deployment target',
+                questions: [{ id: 'target', options: [], title: 'Target' }],
+                resolvedBy: { kind: 'timeout' },
+                response: 'cancelled',
+                state: 'resolved',
+              },
+            },
+            status: 'completed',
+          }),
+        )
+      } finally {
+        vi.useRealTimers()
+      }
+
+      expect(useActivityStore.getState().activitiesByExecution['exec-1'][0]).toMatchObject({
+        endedAt: '2026-10-20T18:00:00.000Z',
+        startedAt: createdAt,
       })
     })
 

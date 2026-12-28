@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  CircleSlash,
   ExternalLink,
   Files,
   FileText,
@@ -132,6 +133,7 @@ const RELATIVE_TIME_REFRESH_MS = 30_000
 const RelativeNowContext = createContext<null | number>(null)
 
 interface ResolvedAnswerRecord {
+  answerError?: string
   kind?: string
   optionId?: string
   replyBody?: string
@@ -474,6 +476,11 @@ const ActivityItem = memo(function ActivityItem({
 interface ApprovalResolution {
   detail: string
   titlePrefix?: string
+}
+
+interface QuestionResolution {
+  label: string
+  note?: string
 }
 
 function ActivityItemShell({
@@ -873,32 +880,28 @@ function ElicitationActivityItem({
     return <ActivityElicitation activity={activity} executionId={executionId} />
   }
 
+  const countLabel = questionCountLabel(activity)
   return (
     <ActivityItemShell
+      accent="question"
       activity={activity}
       content={<ResolvedElicitationContent activity={activity} />}
       executionId={executionId}
       icon={
         <>
-          {statusIcon(activity)}
-          <HelpCircle className="text-muted-foreground h-3 w-3 shrink-0" />
+          {questionStatusIcon(activity)}
+          <HelpCircle className="h-3 w-3 shrink-0" />
         </>
       }
       title={elicitationTitle(activity)}
+      trailing={countLabel ? <AccentChip accent="question">{countLabel}</AccentChip> : undefined}
     />
   )
 }
 
 function elicitationTitle(activity: ElicitationActivity): string {
-  const label =
-    activity.response === 'answered'
-      ? 'Question answered'
-      : activity.response === 'declined'
-        ? 'Question declined'
-        : activity.response === 'cancelled'
-          ? 'Question cancelled'
-          : 'Question'
-  return `${label}: ${activity.message}`
+  const resolution = questionResolution(activity)
+  return `${resolution.label}: ${activity.message}`
 }
 
 function EndTurnActivityItem({
@@ -956,6 +959,68 @@ function ErrorActivityItem({
       title={activityTitle(activity)}
     />
   )
+}
+
+function questionElapsed(activity: ElicitationActivity): string | undefined {
+  if (!activity.endedAt) return undefined
+  const startedAt = new Date(activity.startedAt).getTime()
+  const endedAt = new Date(activity.endedAt).getTime()
+  if (!Number.isFinite(startedAt) || !Number.isFinite(endedAt) || endedAt <= startedAt) {
+    return undefined
+  }
+  return formatDistanceStrict(new Date(startedAt), new Date(endedAt))
+}
+
+function questionResolution(activity: ElicitationActivity): QuestionResolution {
+  const resolvedBy = activity.resolvedBy
+  const displayName = resolvedBy?.displayName?.trim()
+  switch (activity.response) {
+    case 'answered':
+      return {
+        label: 'Question answered',
+        note: displayName ? `Answered by ${displayName}` : 'Answered',
+      }
+    case 'declined':
+      return {
+        label: 'Question declined',
+        note: displayName ? `Declined by ${displayName}` : 'Declined',
+      }
+    case 'cancelled':
+      switch (resolvedBy?.kind) {
+        case 'system':
+          return {
+            label: 'Question cancelled by system',
+            note: 'Cancelled by system',
+          }
+        case 'timeout': {
+          const elapsed = questionElapsed(activity)
+          return {
+            label: 'Question timed out',
+            note: elapsed ? `Timed out after ${elapsed}` : 'Timed out',
+          }
+        }
+        default:
+          return {
+            label: 'Question cancelled',
+            note: displayName ? `Cancelled by ${displayName}` : 'Cancelled',
+          }
+      }
+    default:
+      return { label: 'Question' }
+  }
+}
+
+function questionStatusIcon(activity: ElicitationActivity): ReactNode {
+  switch (activity.response) {
+    case 'answered':
+      return <CheckCircle2 className="h-3 w-3 shrink-0 text-green-500" />
+    case 'cancelled':
+      return <CircleSlash className="text-muted-foreground h-3 w-3 shrink-0" />
+    case 'declined':
+      return <XCircle className="h-3 w-3 shrink-0 text-red-500" />
+    default:
+      return statusIcon(activity)
+  }
 }
 
 const RETRY_PROMPT =
@@ -1356,53 +1421,121 @@ function PublishActivityItem({
   )
 }
 
+function questionCountLabel(activity: ElicitationActivity): string | undefined {
+  const questions = activity.questions ?? []
+  if (questions.length === 0) return undefined
+  const answers = extractResolvedAnswers(activity)
+  const answered = questions.filter(
+    (question) => answers !== null && Object.prototype.hasOwnProperty.call(answers, question.id),
+  ).length
+  const total = questions.length
+  const noun = total === 1 ? 'question' : 'questions'
+  if (answered === total) return `${total} ${noun}`
+  if (answered === 0) return `${total} ${noun} · none answered`
+  return `${total} ${noun} · ${total - answered} unanswered`
+}
+
+function QuestionResolutionNote({ activity }: { activity: ElicitationActivity }) {
+  const resolution = questionResolution(activity)
+  if (!resolution.note) return null
+  return (
+    <div className="text-muted-foreground mt-1 flex items-center gap-1 text-xs">
+      <ShieldCheck className="h-3 w-3 shrink-0" />
+      <span>{resolution.note}</span>
+    </div>
+  )
+}
+
 function ResolvedElicitationContent({ activity }: { activity: ElicitationActivity }) {
   const answers = extractResolvedAnswers(activity)
   const feedback =
     typeof activity.content?.feedback === 'string' ? activity.content.feedback.trim() : ''
   const questions = activity.questions ?? []
-
-  if (answers && questions.length > 0) {
-    return (
-      <div className="space-y-2 text-xs">
-        {questions.map((question) => {
-          const entry = answers[question.id]
-          const selectedOpt = question.options.find((opt) => opt.id === entry?.optionId)
-          const answerText = entry?.text?.trim() || selectedOpt?.label || entry?.optionId || '—'
-          return (
-            <div
-              className="border-border/60 bg-background/60 space-y-1 rounded border p-2"
-              key={question.id}
-            >
-              <div className="text-foreground font-medium">{question.title}</div>
-              <div className="text-muted-foreground">Selected: {answerText}</div>
-              {entry?.replyPosted === true && entry.replyUrl && isSafeHttpUrl(entry.replyUrl) && (
-                <a
-                  className="inline-flex items-center gap-1 text-emerald-600 hover:underline dark:text-emerald-400"
-                  href={entry.replyUrl}
-                  rel="noopener noreferrer"
-                  target="_blank"
-                >
-                  Reply posted
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-            </div>
-          )
-        })}
-        {feedback && <div className="text-muted-foreground">Feedback: {feedback}</div>}
-      </div>
-    )
-  }
-
-  if (!activity.content || Object.keys(activity.content).length === 0) {
-    return null
-  }
+  const hasContent = Boolean(activity.content && Object.keys(activity.content).length > 0)
 
   return (
-    <pre className="text-muted-foreground overflow-x-auto text-xs whitespace-pre-wrap">
-      {JSON.stringify(activity.content, null, 2)}
-    </pre>
+    <div className="mt-1 space-y-2 text-xs">
+      <QuestionResolutionNote activity={activity} />
+      {questions.length > 0 ? (
+        <>
+          {questions.map((question) => {
+            const entry = answers?.[question.id]
+            const selectedOption =
+              entry?.optionId === undefined
+                ? undefined
+                : question.options.find((opt) => opt.id === entry.optionId)
+            const selectedLabel = selectedOption?.label || entry?.optionId || entry?.text?.trim()
+            const answerText = entry?.text?.trim()
+            return (
+              <div
+                className="border-border/60 bg-background/60 space-y-1 rounded border p-2"
+                key={question.id}
+              >
+                <div className="text-foreground font-medium">{question.title}</div>
+                {question.description && (
+                  <div className="text-muted-foreground break-words">{question.description}</div>
+                )}
+                {entry ? (
+                  <>
+                    <div className="text-muted-foreground">Selected: {selectedLabel || '—'}</div>
+                    {answerText && answerText !== selectedLabel && (
+                      <div className="break-words">Answer: {answerText}</div>
+                    )}
+                    {entry.replyPosted === true &&
+                      entry.replyUrl &&
+                      isSafeHttpUrl(entry.replyUrl) && (
+                        <a
+                          className="inline-flex items-center gap-1 text-emerald-600 hover:underline dark:text-emerald-400"
+                          href={entry.replyUrl}
+                          rel="noopener noreferrer"
+                          target="_blank"
+                        >
+                          Reply posted
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    {entry.replyPosted === false && entry.replyError && (
+                      <div className="break-words text-red-600 dark:text-red-400">
+                        {entry.replyError}
+                      </div>
+                    )}
+                    {entry.answerError && (
+                      <div className="break-words text-red-600 dark:text-red-400">
+                        {entry.answerError}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div>Not answered — {unansweredReason(activity)}</div>
+                    {question.options.length > 0 && (
+                      <div className="text-muted-foreground break-words">
+                        Options: {question.options.map((option) => option.label).join(' · ')}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )
+          })}
+          {feedback && <div className="text-muted-foreground">Feedback: {feedback}</div>}
+        </>
+      ) : (
+        <>
+          {hasContent && (
+            <div className="border-border/60 bg-background/60 overflow-hidden rounded border">
+              <div className="text-muted-foreground border-border/60 border-b px-2 py-1 font-medium">
+                Form values
+              </div>
+              <pre className="overflow-x-auto p-2 whitespace-pre-wrap">
+                {JSON.stringify(activity.content, null, 2)}
+              </pre>
+            </div>
+          )}
+          {feedback && <div className="text-muted-foreground">Feedback: {feedback}</div>}
+        </>
+      )}
+    </div>
   )
 }
 
@@ -1537,6 +1670,23 @@ function ToolExecutionActivityItem({
       trailing={activity.detail?.diff && <DiffSummaryChip diff={activity.detail.diff} />}
     />
   )
+}
+
+function unansweredReason(activity: ElicitationActivity): string {
+  if (activity.response === 'declined') return 'Declined'
+  if (activity.response === 'cancelled') {
+    switch (activity.resolvedBy?.kind) {
+      case 'system':
+        return 'Cancelled by system'
+      case 'timeout':
+        return 'Timed out'
+      case 'user':
+        return 'Cancelled by user'
+      default:
+        return 'Cancelled'
+    }
+  }
+  return 'No answer recorded'
 }
 
 /**

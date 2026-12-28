@@ -6,7 +6,10 @@ import type {
   Activity,
   AttachmentActivity,
   CommandExecutionActivity,
+  ElicitationActivity,
+  PlanActivity,
   ThinkingActivity,
+  ToolExecutionActivity,
 } from '@/types/execution-activity-types'
 
 import { ExecutionActivityLog } from '@/components/session/execution-activity-log'
@@ -216,6 +219,230 @@ function seedImages() {
   })
 }
 
+const DEPLOY_QUESTION = {
+  description: 'Where should this release go?',
+  id: 'target',
+  options: [
+    {
+      description: 'Staging environment',
+      id: 'staging',
+      kind: 'decision' as const,
+      label: 'Deploy to staging',
+    },
+    {
+      description: 'Production environment',
+      id: 'prod',
+      kind: 'decision' as const,
+      label: 'Deploy to production',
+    },
+  ],
+  title: 'Deployment target',
+}
+
+const NOTIFY_QUESTION = {
+  description: 'Where should the status go?',
+  id: 'notify',
+  options: [
+    { id: 'email', kind: 'decision' as const, label: 'Email status' },
+    { id: 'slack', kind: 'decision' as const, label: 'Post to Slack' },
+  ],
+  required: false,
+  title: 'Notify channel',
+}
+
+const ROLLBACK_QUESTION = {
+  description: 'When should the rollback run?',
+  id: 'window',
+  options: [
+    { id: 'now', kind: 'decision' as const, label: 'Roll back immediately' },
+    { id: 'later', kind: 'decision' as const, label: 'Wait for next window' },
+  ],
+  title: 'Rollback window',
+}
+
+const REPLY_QUESTION = {
+  description: 'How should the agent respond to the reviewer?',
+  id: 'reply',
+  options: [{ id: 'post-reply', kind: 'reply' as const, label: 'Post reply' }],
+  title: 'Review reply',
+}
+
+function elicitationActivity(
+  id: string,
+  message: string,
+  overrides: Partial<ElicitationActivity> = {},
+): ElicitationActivity {
+  return {
+    actionId: id,
+    collapsed: false,
+    content: { answers: { target: { optionId: 'staging' } } },
+    endedAt: new Date(Date.UTC(2026, 9, 20, 18, 5, 0)).toISOString(),
+    executionId: EXECUTION_ID,
+    id,
+    message,
+    questions: [DEPLOY_QUESTION],
+    resolvedBy: { displayName: 'Ada Lovelace', kind: 'user' },
+    response: 'answered',
+    startedAt: new Date(Date.UTC(2026, 9, 20, 18, 0, 0)).toISOString(),
+    state: 'completed',
+    type: 'elicitation',
+    ...overrides,
+  }
+}
+
+function seedQuestionPending() {
+  const pending: ElicitationActivity = {
+    actionId: 'question-pending-e2e',
+    collapsed: false,
+    executionId: EXECUTION_ID,
+    id: 'question-pending-e2e',
+    message: 'Choose a deployment target',
+    questions: [DEPLOY_QUESTION],
+    startedAt: new Date(Date.UTC(2026, 9, 20, 18, 0, 0)).toISOString(),
+    state: 'active',
+    type: 'elicitation',
+  }
+  useActivityStore.setState({ activitiesByExecution: { [EXECUTION_ID]: [pending] } })
+}
+
+function seedQuestionStates() {
+  const startedAt = new Date(Date.UTC(2026, 9, 20, 18, 0, 0)).toISOString()
+  const answeredAt = new Date(Date.UTC(2026, 9, 20, 18, 5, 0)).toISOString()
+  const timedOutAt = new Date(Date.UTC(2026, 9, 20, 18, 30, 0)).toISOString()
+  const questionActivities: ElicitationActivity[] = [
+    elicitationActivity(
+      'question-answered',
+      'Choose a deployment target',
+      {
+        content: { answers: { target: { optionId: 'staging' } } },
+        endedAt: answeredAt,
+        startedAt,
+      },
+    ),
+    elicitationActivity('question-partial', 'Confirm release checks', {
+      content: { answers: { target: { optionId: 'staging' } } },
+      endedAt: answeredAt,
+      questions: [DEPLOY_QUESTION, NOTIFY_QUESTION],
+      startedAt,
+    }),
+    elicitationActivity('question-declined', 'Approve production deploy', {
+      content: {},
+      endedAt: answeredAt,
+      questions: [DEPLOY_QUESTION],
+      resolvedBy: { displayName: 'Grace Hopper', kind: 'user' },
+      response: 'declined',
+      startedAt,
+    }),
+    elicitationActivity('question-cancelled-user', 'Run database migration', {
+      content: {},
+      endedAt: answeredAt,
+      questions: [DEPLOY_QUESTION],
+      resolvedBy: { displayName: 'Grace Hopper', kind: 'user' },
+      response: 'cancelled',
+      startedAt,
+    }),
+    elicitationActivity('question-timeout', 'Pick a rollback window', {
+      content: {},
+      endedAt: timedOutAt,
+      questions: [ROLLBACK_QUESTION],
+      resolvedBy: { kind: 'timeout' },
+      response: 'cancelled',
+      startedAt,
+    }),
+    elicitationActivity('question-cancelled-system', 'Check dependency approval', {
+      content: {},
+      endedAt: answeredAt,
+      questions: [DEPLOY_QUESTION],
+      resolvedBy: { kind: 'system' },
+      response: 'cancelled',
+      startedAt,
+    }),
+    elicitationActivity('question-form', 'Name the preview environment', {
+      content: { environment: 'staging-preview' },
+      endedAt: answeredAt,
+      form: {
+        properties: { environment: { title: 'Environment', type: 'string' } },
+        type: 'object',
+      },
+      questions: undefined,
+      startedAt,
+    }),
+    elicitationActivity('question-suggestion', 'Suggest a workflow improvement', {
+      content: { suggestion: 'Cache dependency downloads' },
+      endedAt: answeredAt,
+      form: {
+        properties: { suggestion: { title: 'Suggestion', type: 'string' } },
+        type: 'object',
+        'x-kratis-suggestion': true,
+      },
+      questions: undefined,
+      startedAt,
+    }),
+    elicitationActivity('question-reply-failed', 'Reply to review thread', {
+      content: {
+        answers: {
+          reply: {
+            optionId: 'post-reply',
+            replyError: 'Could not post reply: 403',
+            replyPosted: false,
+            text: 'The null check is fixed in src/App.tsx.',
+          },
+        },
+      },
+      endedAt: answeredAt,
+      questions: [REPLY_QUESTION],
+      startedAt,
+    }),
+  ]
+  const plan: PlanActivity = {
+    actionId: 'plan-e2e',
+    collapsed: false,
+    executionId: EXECUTION_ID,
+    id: 'plan-e2e',
+    plan: [
+      { content: 'Inspect the activity log', priority: 'high', status: 'in_progress' },
+      { content: 'Render resolved questions', priority: 'medium', status: 'pending' },
+    ],
+    startedAt,
+    state: 'active',
+    type: 'plan',
+  }
+  const command: CommandExecutionActivity = {
+    actionId: 'command-e2e',
+    approvalRequired: false,
+    collapsed: true,
+    command: 'pnpm test --runInBand activity-log',
+    detail: { output: 'Tests passed' },
+    executionId: EXECUTION_ID,
+    exitCode: 0,
+    id: 'command-e2e',
+    startedAt,
+    state: 'completed',
+    type: 'command_execution',
+  }
+  const fileRead: ToolExecutionActivity = {
+    actionId: 'read-e2e',
+    collapsed: true,
+    detail: {
+      kind: 'read',
+      locations: [{ path: 'web/src/components/session/execution-activity-log.tsx' }],
+    },
+    executionId: EXECUTION_ID,
+    id: 'read-e2e',
+    startedAt,
+    state: 'completed',
+    taskId: '',
+    thought: '',
+    toolName: 'Read activity log',
+    type: 'tool_execution',
+  }
+  useActivityStore.setState({
+    activitiesByExecution: {
+      [EXECUTION_ID]: [...questionActivities, plan, command, fileRead],
+    },
+  })
+}
+
 async function simulateInPlaceTokenRefresh() {
   useAuthStore.getState().login(USER, 'token-1', 'refresh-1', 3600)
   useAuthStore.getState().setCurrentTeamId('team-e2e')
@@ -265,6 +492,8 @@ declare global {
       flush: () => Promise<void>;
       seed: (count: number) => Promise<void>;
       seedImages: () => Promise<void>;
+      seedQuestionPending: () => Promise<void>;
+      seedQuestionStates: () => Promise<void>;
       simulateInPlaceTokenRefresh: () => Promise<{ activities: number; methods: string[] }>;
     };
   }
@@ -286,6 +515,14 @@ window.__activityLogE2E = {
   },
   seedImages: async () => {
     seedImages()
+    await flushReact()
+  },
+  seedQuestionPending: async () => {
+    seedQuestionPending()
+    await flushReact()
+  },
+  seedQuestionStates: async () => {
+    seedQuestionStates()
     await flushReact()
   },
   simulateInPlaceTokenRefresh,
