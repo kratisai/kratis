@@ -2,17 +2,12 @@ package com.kratisai.controlplane.ingestion.parse;
 
 import com.kratisai.controlplane.agentloop.ChatResponseAssembler;
 import com.kratisai.controlplane.config.IngestionProperties;
+import com.kratisai.controlplane.ingestion.BatchChatClientFactory;
 import com.kratisai.controlplane.ingestion.IngestionBatchLogService;
 import com.kratisai.controlplane.model.CtxDimension;
 import com.kratisai.controlplane.model.DimensionCategory;
 import com.kratisai.controlplane.model.IngestionBatch;
-import com.kratisai.controlplane.model.IngestionModelUsage;
-import com.kratisai.controlplane.model.ModelKind;
-import com.kratisai.controlplane.model.ModelProvider;
-import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.repository.CtxDimensionRepository;
-import com.kratisai.controlplane.service.ChatModelFactory;
-import com.kratisai.controlplane.service.LiteLLMProvisioningService;
 import java.io.IOException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -23,7 +18,6 @@ import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.converter.BeanOutputConverter;
 import org.springframework.stereotype.Service;
@@ -72,8 +66,7 @@ public class DimensionDiscoveryService {
     private final CtxDimensionRepository ctxDimensionRepository;
     private final GraphFrontierQuery graphFrontierQuery;
     private final DimensionGraphPropagator dimensionGraphPropagator;
-    private final ChatModelFactory chatModelFactory;
-    private final LiteLLMProvisioningService litellmProvisioningService;
+    private final BatchChatClientFactory chatClients;
     private final TreeHelper treeHelper;
     private final String baseCloneDir;
 
@@ -81,28 +74,15 @@ public class DimensionDiscoveryService {
             CtxDimensionRepository ctxDimensionRepository,
             GraphFrontierQuery graphFrontierQuery,
             DimensionGraphPropagator dimensionGraphPropagator,
-            ChatModelFactory chatModelFactory,
-            LiteLLMProvisioningService litellmProvisioningService,
+            BatchChatClientFactory chatClients,
             TreeHelper treeHelper,
             IngestionProperties ingestionProperties) {
         this.ctxDimensionRepository = ctxDimensionRepository;
         this.graphFrontierQuery = graphFrontierQuery;
         this.dimensionGraphPropagator = dimensionGraphPropagator;
-        this.chatModelFactory = chatModelFactory;
-        this.litellmProvisioningService = litellmProvisioningService;
+        this.chatClients = chatClients;
         this.treeHelper = treeHelper;
         this.baseCloneDir = ingestionProperties.getCloneDir();
-    }
-
-    private ChatModel getChatModel(IngestionBatch batch) {
-        Team team = batch.getRepository().getTeam();
-        ModelProvider modelProvider = team.getIngestionProvider();
-        String modelName = team.getIngestionModel();
-        String litellmModelName = litellmProvisioningService.buildLiteLLMModelName(modelProvider, modelName);
-        String virtualKey = batch.modelUsageFor(ModelKind.CHAT)
-                .map(IngestionModelUsage::getVirtualKey)
-                .orElse(null);
-        return chatModelFactory.createChatModelViaLiteLLM(modelProvider, litellmModelName, virtualKey, false);
     }
 
     static String responseText(ChatResponse response) {
@@ -423,8 +403,7 @@ public class DimensionDiscoveryService {
         }
         renderedShot1Prompt = renderedShot1Prompt + parseFailureFeedback;
 
-        ChatModel chatModel = getChatModel(batch);
-        ChatClient chatClient = ChatClient.builder(chatModel).build();
+        ChatClient chatClient = chatClients.chatClientFor(batch);
         ChatResponse shot1Response =
                 chatClient.prompt(renderedShot1Prompt).call().chatResponse();
         if (shot1Response == null) {

@@ -1,18 +1,14 @@
 package com.kratisai.controlplane.ingestion.write;
 
+import com.kratisai.controlplane.ingestion.BatchEmbeddingModelFactory;
 import com.kratisai.controlplane.model.CtxEmbedding;
 import com.kratisai.controlplane.model.CtxWikiPage;
 import com.kratisai.controlplane.model.IngestionBatch;
-import com.kratisai.controlplane.model.IngestionModelUsage;
-import com.kratisai.controlplane.model.ModelKind;
 import com.kratisai.controlplane.model.ModelProvider;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.TeamWikiBatch;
-import com.kratisai.controlplane.model.TeamWikiModelUsage;
 import com.kratisai.controlplane.repository.CtxEmbeddingRepository;
 import com.kratisai.controlplane.repository.CtxWikiPageRepository;
-import com.kratisai.controlplane.service.EmbeddingModelFactory;
-import com.kratisai.controlplane.service.LiteLLMProvisioningService;
 import java.util.ArrayList;
 import java.util.List;
 import org.slf4j.Logger;
@@ -34,18 +30,15 @@ public class SemanticIndexingService {
 
     private final CtxWikiPageRepository wikiPageRepository;
     private final CtxEmbeddingRepository embeddingRepository;
-    private final EmbeddingModelFactory embeddingModelFactory;
-    private final LiteLLMProvisioningService litellmProvisioningService;
+    private final BatchEmbeddingModelFactory embeddingModels;
 
     public SemanticIndexingService(
             CtxWikiPageRepository wikiPageRepository,
             CtxEmbeddingRepository embeddingRepository,
-            EmbeddingModelFactory embeddingModelFactory,
-            LiteLLMProvisioningService litellmProvisioningService) {
+            BatchEmbeddingModelFactory embeddingModels) {
         this.wikiPageRepository = wikiPageRepository;
         this.embeddingRepository = embeddingRepository;
-        this.embeddingModelFactory = embeddingModelFactory;
-        this.litellmProvisioningService = litellmProvisioningService;
+        this.embeddingModels = embeddingModels;
     }
 
     @Transactional
@@ -59,12 +52,7 @@ public class SemanticIndexingService {
             throw new IllegalStateException("Embedding models are required for Semantic Indexing.");
         }
 
-        String litellmModelName = litellmProvisioningService.buildLiteLLMModelName(provider, embeddingModelName);
-        String virtualKey = batch.modelUsageFor(ModelKind.EMBEDDING)
-                .map(IngestionModelUsage::getVirtualKey)
-                .orElse(null);
-        EmbeddingModel embeddingModel =
-                embeddingModelFactory.createEmbeddingModelViaLiteLLM(provider, litellmModelName, virtualKey);
+        EmbeddingModel embeddingModel = embeddingModels.embeddingModelFor(batch);
 
         List<CtxEmbedding> embeddingsToSave = new ArrayList<>();
 
@@ -94,12 +82,7 @@ public class SemanticIndexingService {
             throw new IllegalStateException("Embedding models are required for Semantic Indexing.");
         }
 
-        String litellmModelName = litellmProvisioningService.buildLiteLLMModelName(provider, embeddingModelName);
-        String virtualKey = batch.modelUsageFor(ModelKind.EMBEDDING)
-                .map(TeamWikiModelUsage::getVirtualKey)
-                .orElse(null);
-        EmbeddingModel embeddingModel =
-                embeddingModelFactory.createEmbeddingModelViaLiteLLM(provider, litellmModelName, virtualKey);
+        EmbeddingModel embeddingModel = embeddingModels.embeddingModelFor(batch);
 
         List<CtxEmbedding> embeddingsToSave = new ArrayList<>();
         for (CtxWikiPage page : pages) {

@@ -6,6 +6,7 @@ import com.kratisai.controlplane.agentloop.ReActLoop;
 import com.kratisai.controlplane.agentloop.ReActLoopExhaustedException;
 import com.kratisai.controlplane.agentloop.ReActLoopFatalException;
 import com.kratisai.controlplane.config.IngestionProperties;
+import com.kratisai.controlplane.ingestion.BatchChatClientFactory;
 import com.kratisai.controlplane.ingestion.IngestionBatchLogService;
 import com.kratisai.controlplane.ingestion.IngestionUsageTracker;
 import com.kratisai.controlplane.ingestion.ListWikiPagesTool;
@@ -15,13 +16,7 @@ import com.kratisai.controlplane.ingestion.WriteWikiPageTool;
 import com.kratisai.controlplane.model.CtxWikiPage;
 import com.kratisai.controlplane.model.CtxWikiPages;
 import com.kratisai.controlplane.model.IngestionBatch;
-import com.kratisai.controlplane.model.IngestionModelUsage;
-import com.kratisai.controlplane.model.ModelKind;
-import com.kratisai.controlplane.model.ModelProvider;
-import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.repository.CtxWikiPageRepository;
-import com.kratisai.controlplane.service.ChatModelFactory;
-import com.kratisai.controlplane.service.LiteLLMProvisioningService;
 import com.kratisai.controlplane.service.ProcessExecutor;
 import com.kratisai.controlplane.service.RepositoryIntelligenceTools;
 import com.kratisai.controlplane.validation.mermaid.MermaidGrammar;
@@ -58,8 +53,7 @@ public class WikiGenerationService {
     private static final int MAX_TURNS = 30;
     private static final int COMPLETION_TURNS = 12;
 
-    private final ChatModelFactory chatModelFactory;
-    private final LiteLLMProvisioningService litellmProvisioningService;
+    private final BatchChatClientFactory chatClients;
     private final RepositoryIntelligenceTools repositoryIntelligenceTools;
     private final ToolCallback[] toolCallbacks;
     private final IngestionUsageTracker usageTracker;
@@ -72,8 +66,7 @@ public class WikiGenerationService {
     private final Executor agentToolExecutor;
 
     public WikiGenerationService(
-            ChatModelFactory chatModelFactory,
-            LiteLLMProvisioningService litellmProvisioningService,
+            BatchChatClientFactory chatClients,
             RepositoryIntelligenceTools repositoryIntelligenceTools,
             ReadFileTool readFileTool,
             ReadWikiPageTool readWikiPageTool,
@@ -86,8 +79,7 @@ public class WikiGenerationService {
             WikiPageLinkExtractor wikiPageLinkExtractor,
             @Qualifier("agentToolExecutor") Executor agentToolExecutor,
             IngestionProperties ingestionProperties) {
-        this.chatModelFactory = chatModelFactory;
-        this.litellmProvisioningService = litellmProvisioningService;
+        this.chatClients = chatClients;
         this.repositoryIntelligenceTools = repositoryIntelligenceTools;
         this.toolCallbacks = ToolCallbackProvider.from(ToolCallbacks.from(
                         repositoryIntelligenceTools,
@@ -106,19 +98,6 @@ public class WikiGenerationService {
         this.sccBinaryPath = ingestionProperties.getParser().getSccBinaryPath();
     }
 
-    private ChatClient chatClientFor(IngestionBatch batch) {
-        Team team = batch.getRepository().getTeam();
-        ModelProvider modelProvider = team.getIngestionProvider();
-        String modelName = team.getIngestionModel();
-        String litellmModelName = litellmProvisioningService.buildLiteLLMModelName(modelProvider, modelName);
-        String virtualKey = batch.modelUsageFor(ModelKind.CHAT)
-                .map(IngestionModelUsage::getVirtualKey)
-                .orElse(null);
-        return ChatClient.builder(
-                        chatModelFactory.createChatModelViaLiteLLM(modelProvider, litellmModelName, virtualKey, false))
-                .build();
-    }
-
     public String generateWiki(IngestionBatch batch, IngestionBatchLogService.BatchLogger batchLogger) {
         ToolContext toolContext = new ToolContext(Map.of("batchId", batch.getId(), "wikiBatchLogger", batchLogger));
         String patternsContext = repositoryIntelligenceTools.getArchitecturalPatterns(toolContext);
@@ -129,7 +108,7 @@ public class WikiGenerationService {
         String classification = getComplexityClassification(stats.linesOfCode(), stats.filesCount());
 
         String systemPrompt = buildSystemPrompt(stats, classification, targetPages, patternsContext, dimensionsContext);
-        ChatClient chatClient = chatClientFor(batch);
+        ChatClient chatClient = chatClients.chatClientFor(batch);
 
         List<Message> history = new ArrayList<>();
         history.add(new SystemMessage(systemPrompt));

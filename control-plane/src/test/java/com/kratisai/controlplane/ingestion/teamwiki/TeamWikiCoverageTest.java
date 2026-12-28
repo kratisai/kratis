@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import com.kratisai.controlplane.agentloop.ReActLoop.ToolPhase;
 import com.kratisai.controlplane.config.IngestionProperties;
+import com.kratisai.controlplane.ingestion.BatchEmbeddingModelFactory;
 import com.kratisai.controlplane.ingestion.write.SemanticIndexingService;
 import com.kratisai.controlplane.ingestion.write.WikiPageLinkExtractor;
 import com.kratisai.controlplane.model.Ceiling;
@@ -153,7 +154,8 @@ class TeamWikiCoverageTest {
         LiteLLMProvisioningService litellm = mock(LiteLLMProvisioningService.class);
         EmbeddingModel embModel = mock(EmbeddingModel.class);
 
-        SemanticIndexingService service = new SemanticIndexingService(pageRepo, embRepo, embFactory, litellm);
+        SemanticIndexingService service =
+                new SemanticIndexingService(pageRepo, embRepo, new BatchEmbeddingModelFactory(embFactory, litellm));
 
         Team team = new Team();
         team.setId(UUID.randomUUID());
@@ -250,7 +252,6 @@ class TeamWikiCoverageTest {
     void buildDeltaSection_rendersAllDiffCategories() {
         var snapshotService = new TeamWikiSnapshotService(null, null, null);
         var genService = new TeamWikiGenerationService(
-                null,
                 null,
                 null,
                 null,

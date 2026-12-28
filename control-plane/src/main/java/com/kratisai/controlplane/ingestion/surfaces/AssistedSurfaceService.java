@@ -4,6 +4,7 @@ import com.kratisai.controlplane.agentloop.ReActLoop;
 import com.kratisai.controlplane.agentloop.ReActLoopExhaustedException;
 import com.kratisai.controlplane.agentloop.ReActLoopFatalException;
 import com.kratisai.controlplane.config.IngestionProperties;
+import com.kratisai.controlplane.ingestion.BatchChatClientFactory;
 import com.kratisai.controlplane.ingestion.IngestionBatchLogService;
 import com.kratisai.controlplane.ingestion.IngestionUsageTracker;
 import com.kratisai.controlplane.ingestion.ListRepositoryFilesTool;
@@ -14,19 +15,13 @@ import com.kratisai.controlplane.model.CtxNode;
 import com.kratisai.controlplane.model.CtxSurface;
 import com.kratisai.controlplane.model.CtxSurfaceAttribute;
 import com.kratisai.controlplane.model.IngestionBatch;
-import com.kratisai.controlplane.model.IngestionModelUsage;
-import com.kratisai.controlplane.model.ModelKind;
-import com.kratisai.controlplane.model.ModelProvider;
 import com.kratisai.controlplane.model.SurfaceDetection;
 import com.kratisai.controlplane.model.SurfaceRole;
-import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.repository.CtxEdgeRepository;
 import com.kratisai.controlplane.repository.CtxNodeRepository;
 import com.kratisai.controlplane.repository.CtxSurfaceAttributeRepository;
 import com.kratisai.controlplane.repository.CtxSurfaceRepository;
 import com.kratisai.controlplane.repository.IngestionBatchRepository;
-import com.kratisai.controlplane.service.ChatModelFactory;
-import com.kratisai.controlplane.service.LiteLLMProvisioningService;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -147,8 +142,7 @@ public class AssistedSurfaceService {
     private final CtxNodeRepository ctxNodeRepository;
     private final CtxEdgeRepository ctxEdgeRepository;
     private final SurfaceExtractionService surfaceExtractionService;
-    private final ChatModelFactory chatModelFactory;
-    private final LiteLLMProvisioningService litellmProvisioningService;
+    private final BatchChatClientFactory chatClients;
     private final IngestionUsageTracker usageTracker;
     private final IngestionProperties ingestionProperties;
     private final TransactionTemplate transactionTemplate;
@@ -162,8 +156,7 @@ public class AssistedSurfaceService {
             CtxNodeRepository ctxNodeRepository,
             CtxEdgeRepository ctxEdgeRepository,
             SurfaceExtractionService surfaceExtractionService,
-            ChatModelFactory chatModelFactory,
-            LiteLLMProvisioningService litellmProvisioningService,
+            BatchChatClientFactory chatClients,
             IngestionUsageTracker usageTracker,
             IngestionProperties ingestionProperties,
             ReadFileTool readFileTool,
@@ -177,8 +170,7 @@ public class AssistedSurfaceService {
         this.ctxNodeRepository = ctxNodeRepository;
         this.ctxEdgeRepository = ctxEdgeRepository;
         this.surfaceExtractionService = surfaceExtractionService;
-        this.chatModelFactory = chatModelFactory;
-        this.litellmProvisioningService = litellmProvisioningService;
+        this.chatClients = chatClients;
         this.usageTracker = usageTracker;
         this.ingestionProperties = ingestionProperties;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
@@ -270,7 +262,7 @@ public class AssistedSurfaceService {
                 .filter(node -> node.getPath() != null && isMarkedTest(node.getMetadata()))
                 .map(CtxNode::getPath)
                 .forEach(testFiles::add);
-        return new Prepared(Map.copyOf(byId), parserNodes, Set.copyOf(testFiles), chatClientFor(batch));
+        return new Prepared(Map.copyOf(byId), parserNodes, Set.copyOf(testFiles), chatClients.chatClientFor(batch));
     }
 
     private IngestionBatch loadBatch(UUID batchId) {
@@ -556,18 +548,5 @@ public class AssistedSurfaceService {
         } catch (IOException | InvalidPathException e) {
             return false;
         }
-    }
-
-    private ChatClient chatClientFor(IngestionBatch batch) {
-        Team team = batch.getRepository().getTeam();
-        ModelProvider modelProvider = team.getIngestionProvider();
-        String modelName = team.getIngestionModel();
-        String litellmModelName = litellmProvisioningService.buildLiteLLMModelName(modelProvider, modelName);
-        String virtualKey = batch.modelUsageFor(ModelKind.CHAT)
-                .map(IngestionModelUsage::getVirtualKey)
-                .orElse(null);
-        return ChatClient.builder(
-                        chatModelFactory.createChatModelViaLiteLLM(modelProvider, litellmModelName, virtualKey, false))
-                .build();
     }
 }

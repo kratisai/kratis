@@ -129,7 +129,7 @@ class ResearchDimensionWorkerTest {
         IngestionBatchLogService.BatchLogger batchLogger =
                 new IngestionBatchLogService.BatchLogger(batch.getId(), team.getId(), ingestionBatchLogService);
         ResearchDimensionTask task = new ResearchDimensionTask(
-                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), dimension);
+                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), "sk-test", dimension);
         DimensionSynopsisResult result = researchDimensionWorker.research(task, batchLogger, batch.getId());
 
         assertThat(result).isNotNull();
@@ -159,7 +159,7 @@ class ResearchDimensionWorkerTest {
         IngestionBatchLogService.BatchLogger batchLogger =
                 new IngestionBatchLogService.BatchLogger(batch.getId(), team.getId(), ingestionBatchLogService);
         ResearchDimensionTask task = new ResearchDimensionTask(
-                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), dimension);
+                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), "sk-test", dimension);
         DimensionSynopsisResult result = researchDimensionWorker.research(task, batchLogger, batch.getId());
 
         assertThat(result).isNotNull();
@@ -189,7 +189,7 @@ class ResearchDimensionWorkerTest {
         IngestionBatchLogService.BatchLogger batchLogger =
                 new IngestionBatchLogService.BatchLogger(batch.getId(), team.getId(), ingestionBatchLogService);
         ResearchDimensionTask task = new ResearchDimensionTask(
-                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), dimension);
+                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), "sk-test", dimension);
         DimensionSynopsisResult result = researchDimensionWorker.research(task, batchLogger, batch.getId());
 
         assertThat(result).isNotNull();
@@ -219,7 +219,7 @@ class ResearchDimensionWorkerTest {
         IngestionBatchLogService.BatchLogger batchLogger =
                 new IngestionBatchLogService.BatchLogger(batch.getId(), team.getId(), ingestionBatchLogService);
         ResearchDimensionTask task = new ResearchDimensionTask(
-                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), dimension);
+                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), "sk-test", dimension);
         DimensionSynopsisResult result = researchDimensionWorker.research(task, batchLogger, batch.getId());
 
         assertThat(result).isNotNull();
@@ -249,7 +249,7 @@ class ResearchDimensionWorkerTest {
         IngestionBatchLogService.BatchLogger batchLogger =
                 new IngestionBatchLogService.BatchLogger(batch.getId(), team.getId(), ingestionBatchLogService);
         ResearchDimensionTask task = new ResearchDimensionTask(
-                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), dimension);
+                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), "sk-test", dimension);
         DimensionSynopsisResult result = researchDimensionWorker.research(task, batchLogger, batch.getId());
 
         assertThat(result).isNotNull();
@@ -271,7 +271,7 @@ class ResearchDimensionWorkerTest {
                 new IngestionBatchLogService.BatchLogger(batch.getId(), team.getId(), ingestionBatchLogService);
 
         ResearchDimensionTask task = new ResearchDimensionTask(
-                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), dimension);
+                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), "sk-test", dimension);
 
         assertThatThrownBy(() -> researchDimensionWorker.research(task, batchLogger, batch.getId()))
                 .isInstanceOf(IngestionPipelineAbortException.class)
@@ -292,7 +292,7 @@ class ResearchDimensionWorkerTest {
                 new IngestionBatchLogService.BatchLogger(batch.getId(), team.getId(), ingestionBatchLogService);
 
         ResearchDimensionTask task = new ResearchDimensionTask(
-                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), dimension);
+                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), "sk-test", dimension);
 
         assertThatThrownBy(() -> researchDimensionWorker.research(task, batchLogger, batch.getId()))
                 .isInstanceOf(IngestionPipelineAbortException.class)
@@ -322,7 +322,7 @@ class ResearchDimensionWorkerTest {
         IngestionBatchLogService.BatchLogger batchLogger =
                 new IngestionBatchLogService.BatchLogger(batch.getId(), team.getId(), ingestionBatchLogService);
         ResearchDimensionTask task = new ResearchDimensionTask(
-                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), dimension);
+                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), "sk-test", dimension);
         DimensionSynopsisResult result = researchDimensionWorker.research(task, batchLogger, batch.getId());
 
         assertThat(result).isNotNull();
@@ -343,7 +343,7 @@ class ResearchDimensionWorkerTest {
         IngestionBatchLogService.BatchLogger batchLogger =
                 new IngestionBatchLogService.BatchLogger(batch.getId(), team.getId(), ingestionBatchLogService);
         ResearchDimensionTask task = new ResearchDimensionTask(
-                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), dimension);
+                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), "sk-test", dimension);
         DimensionSynopsisResult result = researchDimensionWorker.research(task, batchLogger, batch.getId());
 
         assertThat(result).isNotNull();
@@ -368,7 +368,7 @@ class ResearchDimensionWorkerTest {
         IngestionBatchLogService.BatchLogger batchLogger =
                 new IngestionBatchLogService.BatchLogger(batch.getId(), team.getId(), ingestionBatchLogService);
         ResearchDimensionTask task = new ResearchDimensionTask(
-                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), dimension);
+                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), "sk-test", dimension);
         DimensionSynopsisResult result = researchDimensionWorker.research(task, batchLogger, batch.getId());
 
         assertThat(result).isNotNull();
@@ -401,7 +401,7 @@ class ResearchDimensionWorkerTest {
         IngestionBatchLogService.BatchLogger batchLogger =
                 new IngestionBatchLogService.BatchLogger(batch.getId(), team.getId(), ingestionBatchLogService);
         ResearchDimensionTask task = new ResearchDimensionTask(
-                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), dimension);
+                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), "sk-test", dimension);
         DimensionSynopsisResult result = researchDimensionWorker.research(task, batchLogger, batch.getId());
 
         assertThat(result).isNotNull();
@@ -428,7 +428,7 @@ class ResearchDimensionWorkerTest {
         IngestionBatchLogService.BatchLogger batchLogger =
                 new IngestionBatchLogService.BatchLogger(batch.getId(), team.getId(), ingestionBatchLogService);
         ResearchDimensionTask task = new ResearchDimensionTask(
-                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), dimension);
+                batch.getId(), team.getIngestionProvider(), team.getIngestionModel(), "sk-test", dimension);
 
         assertThatThrownBy(() -> researchDimensionWorker.research(task, batchLogger, batch.getId()))
                 .isInstanceOf(IngestionPipelineAbortException.class)

@@ -4,19 +4,15 @@ import com.kratisai.controlplane.agentloop.ChatResponseAssembler;
 import com.kratisai.controlplane.agentloop.LlmErrorCategory;
 import com.kratisai.controlplane.agentloop.LlmExceptionClassifier;
 import com.kratisai.controlplane.config.IngestionProperties;
+import com.kratisai.controlplane.ingestion.BatchChatClientFactory;
 import com.kratisai.controlplane.ingestion.IngestionBatchLogService;
 import com.kratisai.controlplane.ingestion.IngestionPipelineAbortException;
 import com.kratisai.controlplane.ingestion.ReadFileTool;
 import com.kratisai.controlplane.model.CtxDimension;
 import com.kratisai.controlplane.model.CtxNode;
 import com.kratisai.controlplane.model.CtxNodeDimension;
-import com.kratisai.controlplane.model.IngestionModelUsage;
-import com.kratisai.controlplane.model.ModelKind;
 import com.kratisai.controlplane.model.NodeType;
 import com.kratisai.controlplane.repository.CtxNodeDimensionRepository;
-import com.kratisai.controlplane.repository.IngestionModelUsageRepository;
-import com.kratisai.controlplane.service.ChatModelFactory;
-import com.kratisai.controlplane.service.LiteLLMProvisioningService;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -38,25 +34,19 @@ public class ResearchDimensionWorker {
 
     private static final Logger logger = LoggerFactory.getLogger(ResearchDimensionWorker.class);
 
-    private final ChatModelFactory chatModelFactory;
-    private final LiteLLMProvisioningService litellmProvisioningService;
+    private final BatchChatClientFactory chatClients;
     private final ReadFileTool readFileTool;
     private final CtxNodeDimensionRepository ctxNodeDimensionRepository;
-    private final IngestionModelUsageRepository ingestionModelUsageRepository;
     private final IngestionProperties ingestionProperties;
 
     public ResearchDimensionWorker(
-            ChatModelFactory chatModelFactory,
-            LiteLLMProvisioningService litellmProvisioningService,
+            BatchChatClientFactory chatClients,
             ReadFileTool readFileTool,
             CtxNodeDimensionRepository ctxNodeDimensionRepository,
-            IngestionModelUsageRepository ingestionModelUsageRepository,
             IngestionProperties ingestionProperties) {
-        this.chatModelFactory = chatModelFactory;
-        this.litellmProvisioningService = litellmProvisioningService;
+        this.chatClients = chatClients;
         this.readFileTool = readFileTool;
         this.ctxNodeDimensionRepository = ctxNodeDimensionRepository;
-        this.ingestionModelUsageRepository = ingestionModelUsageRepository;
         this.ingestionProperties = ingestionProperties;
     }
 
@@ -76,13 +66,7 @@ public class ResearchDimensionWorker {
                         fileSnippets.toString(),
                         converter.getFormat());
 
-        String litellmModelName = litellmProvisioningService.buildLiteLLMModelName(task.provider(), task.modelName());
-        String virtualKey = ingestionModelUsageRepository
-                .findByBatchIdAndModelKind(batchId, ModelKind.CHAT)
-                .map(IngestionModelUsage::getVirtualKey)
-                .orElse(null);
-        ChatModel chatModel =
-                chatModelFactory.createChatModelViaLiteLLM(task.provider(), litellmModelName, virtualKey, false);
+        ChatModel chatModel = chatClients.chatModelFor(task.provider(), task.modelName(), task.virtualKey());
 
         int maxRetries = ingestionProperties.getDimensionResearch().getMaxRetries();
         long initialBackoffMs = ingestionProperties.getDimensionResearch().getInitialBackoffMs();
