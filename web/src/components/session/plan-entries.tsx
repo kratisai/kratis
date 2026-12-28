@@ -62,7 +62,7 @@ export function planSummaryLabel(entries: PlanEntry[]): string {
 
 function planEntryIcon(status: PlanEntryStatus) {
   if (status === 'in_progress') {
-    return <Loader2 className="h-3 w-3 shrink-0 animate-spin text-blue-500" />
+    return <Loader2 className="h-3 w-3 shrink-0 animate-spin text-cyan-500" />
   }
   if (status === 'completed') {
     return <CheckCircle2 className="h-3 w-3 shrink-0 text-green-500" />

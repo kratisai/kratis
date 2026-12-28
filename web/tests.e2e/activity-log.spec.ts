@@ -5,6 +5,8 @@ interface ActivityLogE2E {
   appendHitlPrompt: () => Promise<void>
   seed: (count: number) => Promise<void>
   seedImages: () => Promise<void>
+  seedQuestionPending: () => Promise<void>
+  seedQuestionStates: () => Promise<void>
   simulateInPlaceTokenRefresh: () => Promise<{ activities: number; methods: string[] }>
 }
 
@@ -176,4 +178,80 @@ test('zooms, resets, and pages image attachments in the dialog', async ({ page }
   await expect(dialog.getByText('150%')).toBeVisible()
   await page.keyboard.press('0')
   await expect(dialog.getByText('100%')).toBeVisible()
+})
+
+test('renders resolved question states in light and dark mode', async ({ page }, testInfo) => {
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __activityLogE2E: ActivityLogE2E }
+    ).__activityLogE2E.seedQuestionStates()
+  })
+  await scrollTo(page, 'top')
+  await page.evaluate(() => {
+    const scroller = document.getElementById('activity-scroll')
+    if (scroller) {
+      scroller.style.height = 'auto'
+      scroller.style.overflowY = 'visible'
+    }
+  })
+
+  const titles = [
+    'Question answered: Choose a deployment target',
+    'Question answered: Confirm release checks',
+    'Question declined: Approve production deploy',
+    'Question cancelled: Run database migration',
+    'Question timed out: Pick a rollback window',
+    'Question cancelled by system: Check dependency approval',
+    'Question answered: Name the preview environment',
+    'Question answered: Suggest a workflow improvement',
+    'Question answered: Reply to review thread',
+    'Plan',
+    'pnpm test --runInBand activity-log',
+    'read web/src/components/session/execution-activity-log.tsx',
+  ]
+  for (const title of titles) {
+    await expect(page.getByText(title, { exact: true })).toBeVisible()
+  }
+  await expect(page.getByText('Rollback window', { exact: true })).toBeVisible()
+  await expect(page.getByText('When should the rollback run?', { exact: true })).toBeVisible()
+  await expect(page.getByText(/Roll back immediately/)).toBeVisible()
+  await expect(page.getByText(/Wait for next window/)).toBeVisible()
+  await expect(page.getByText('Not answered — Timed out')).toBeVisible()
+  await expect(page.locator('[data-activity-id]')).toHaveCount(12)
+  await expect(
+    page.locator('[data-activity-accent="question"] [class~="bg-blue-500"]').first(),
+  ).toBeVisible()
+  await expect(page.locator('[data-activity-accent="question"] .lucide-circle-question-mark').first()).toBeVisible()
+  await expect(
+    page.locator('[data-activity-accent="plan"] [class~="bg-cyan-500/70"]').first(),
+  ).toBeVisible()
+  await expect(
+    page.locator('[data-testid="plan-entries"] [class~="text-cyan-500"]').first(),
+  ).toBeVisible()
+
+  await page.screenshot({
+    fullPage: true,
+    path: testInfo.outputPath('question-states-light.png'),
+  })
+
+  await page.evaluate(() => {
+    document.documentElement.classList.add('dark')
+  })
+  await page.screenshot({
+    fullPage: true,
+    path: testInfo.outputPath('question-states-dark.png'),
+  })
+
+  await page.evaluate(() => {
+    document.documentElement.classList.remove('dark')
+  })
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __activityLogE2E: ActivityLogE2E }
+    ).__activityLogE2E.seedQuestionPending()
+  })
+  await expect(page.getByText('Agent Question')).toBeVisible()
+  const pendingCard = page.locator('[class~="border-blue-500/40"]')
+  await expect(pendingCard).toBeVisible()
+  await expect(pendingCard).toHaveClass(/bg-blue-50\/60/)
 })
