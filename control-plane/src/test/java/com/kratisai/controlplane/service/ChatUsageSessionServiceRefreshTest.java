@@ -1,6 +1,7 @@
 package com.kratisai.controlplane.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 import com.kratisai.controlplane.model.ChatEntity;
@@ -94,23 +95,70 @@ class ChatUsageSessionServiceRefreshTest {
     }
 
     @Test
-    void closeAndRevokeSessions_finalizesUsageAndRevokesKey() {
-        ChatEntity chat = new ChatEntity();
-        chat.setId(UUID.randomUUID());
-
+    void refreshUsageForChat_skipsSaveAndEventWhenUsageFetchFails() {
+        UUID teamId = UUID.randomUUID();
+        ChatEntity chat = chat(teamId);
         ChatUsageSession session = new ChatUsageSession(chat, "sk-test-virtual-key");
         when(chatUsageSessionRepository.findByChatId(chat.getId())).thenReturn(List.of(session));
+        when(virtualKeyService.fetchUsage("sk-test-virtual-key")).thenThrow(new RuntimeException("LiteLLM down"));
 
+        chatUsageSessionService.refreshUsageForChat(chat.getId());
+
+        verify(chatUsageSessionRepository, never()).save(any());
+        verify(eventPublisher, never()).publishEvent(any());
+    }
+
+    @Test
+    void refreshUsageForChat_propagatesSaveFailure() {
+        UUID teamId = UUID.randomUUID();
+        ChatEntity chat = chat(teamId);
+        ChatUsageSession session = new ChatUsageSession(chat, "sk-test-virtual-key");
+        when(chatUsageSessionRepository.findByChatId(chat.getId())).thenReturn(List.of(session));
         when(virtualKeyService.fetchUsage("sk-test-virtual-key"))
-                .thenReturn(new LlmUsageSnapshot(3.0, 600L, 400L, 200L));
+                .thenReturn(new LlmUsageSnapshot(2.25, 450L, 300L, 150L));
+        RuntimeException failure = new RuntimeException("DB down");
+        when(chatUsageSessionRepository.save(session)).thenThrow(failure);
 
-        chatUsageSessionService.closeAndRevokeSessions(chat.getId());
+        assertThatThrownBy(() -> chatUsageSessionService.refreshUsageForChat(chat.getId()))
+                .isSameAs(failure);
+    }
 
-        verify(virtualKeyService).fetchUsage("sk-test-virtual-key");
-        verify(virtualKeyService).revokeKey("sk-test-virtual-key");
-        assertThat(session.isEnded()).isTrue();
-        assertThat(session.getUsage().getTotalSpend()).isEqualTo(3.0);
-        assertThat(session.getUsage().getTotalTokens()).isEqualTo(600L);
+    @Test
+    void getOrCreateActiveSession_publishesUsageChangedOnRollover() {
+        UUID teamId = UUID.randomUUID();
+        ChatEntity chat = chat(teamId);
+        ChatUsageSession session = new ChatUsageSession(chat, "sk-valid-key", "gpt-4o");
+        session.getUsage().setUsageLastUpdatedAt(Instant.now().minusSeconds(3600 * 10));
+        when(chatUsageSessionRepository.findByChatIdOrderByStartedAtDesc(chat.getId()))
+                .thenReturn(List.of(session));
+        when(virtualKeyService.keyExists("sk-valid-key")).thenReturn(true);
+        when(virtualKeyService.fetchUsage("sk-valid-key")).thenReturn(new LlmUsageSnapshot(1.0, 100L, 60L, 40L));
+        when(virtualKeyService.generateKey(anyString(), anyList())).thenReturn("sk-new-key");
+        when(chatRepository.findById(chat.getId())).thenReturn(Optional.of(chat));
+        when(chatUsageSessionRepository.save(any(ChatUsageSession.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        chatUsageSessionService.getOrCreateActiveSession(chat, List.of("gpt-4o"));
+
+        verify(eventPublisher).publishEvent(new ChatUsageChangedEvent(teamId, chat.getId()));
+    }
+
+    @Test
+    void getOrCreateActiveSession_revokesKeyWhenUsageFetchFails() {
+        ChatEntity chat = new ChatEntity();
+        chat.setId(UUID.randomUUID());
+        ChatUsageSession session = new ChatUsageSession(chat, "sk-stale-key", "gpt-4o");
+        session.getUsage().setUsageLastUpdatedAt(Instant.now().minusSeconds(3600 * 10));
+        when(chatUsageSessionRepository.findByChatIdOrderByStartedAtDesc(chat.getId()))
+                .thenReturn(List.of(session));
+        when(virtualKeyService.keyExists("sk-stale-key")).thenReturn(true);
+        when(virtualKeyService.fetchUsage("sk-stale-key")).thenThrow(new RuntimeException("LiteLLM down"));
+        when(virtualKeyService.generateKey(anyString(), anyList())).thenReturn("sk-new-key");
+        when(chatUsageSessionRepository.save(any(ChatUsageSession.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        chatUsageSessionService.getOrCreateActiveSession(chat, List.of("gpt-4o"));
+
+        verify(virtualKeyService).revokeKey("sk-stale-key");
+        assertThat(session.getEndedAt()).isNotNull();
         verify(chatUsageSessionRepository).save(session);
     }
 

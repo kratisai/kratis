@@ -3,6 +3,7 @@ package com.kratisai.controlplane.service;
 import com.kratisai.controlplane.model.ChatEntity;
 import com.kratisai.controlplane.model.ChatUsageSession;
 import com.kratisai.controlplane.model.LlmUsageSnapshot;
+import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.event.ChatUsageChangedEvent;
 import com.kratisai.controlplane.repository.ChatRepository;
 import com.kratisai.controlplane.repository.ChatUsageSessionRepository;
@@ -68,18 +69,7 @@ public class ChatUsageSessionService {
                     return latest;
                 }
 
-                latest.setEndedAt(now);
-                if (latest.getUsage().getVirtualKey() != null) {
-                    try {
-                        LlmUsageSnapshot snapshot =
-                                virtualKeyService.fetchUsage(latest.getUsage().getVirtualKey());
-                        latest.getUsage().apply(snapshot);
-                        virtualKeyService.revokeKey(latest.getUsage().getVirtualKey());
-                    } catch (Exception e) {
-                        logger.warn("Failed to fetch usage or revoke stale virtual key for chat {}", chat.getId(), e);
-                    }
-                }
-                chatUsageSessionRepository.save(latest);
+                finalizeAndRevoke(latest, now);
             }
         }
         String keyAlias = "kratis-chat-" + chat.getId();
@@ -158,50 +148,59 @@ public class ChatUsageSessionService {
         return virtualKeyService.keyExists(virtualKey);
     }
 
+    private void finalizeAndRevoke(ChatUsageSession session, Instant now) {
+        session.setEndedAt(now);
+        fetchAndApply(session);
+        String virtualKey = session.getUsage().getVirtualKey();
+        if (virtualKey != null && !virtualKey.isBlank()) {
+            try {
+                virtualKeyService.revokeKey(virtualKey);
+            } catch (Exception e) {
+                logger.warn("Failed to revoke stale virtual key for session {}", session.getId(), e);
+            }
+        }
+        chatUsageSessionRepository.save(session);
+        publishUsageChanged(session.getChat().getId());
+    }
+
+    private boolean fetchAndApply(ChatUsageSession session) {
+        String virtualKey = session.getUsage().getVirtualKey();
+        if (virtualKey == null || virtualKey.isBlank()) {
+            return false;
+        }
+        try {
+            LlmUsageSnapshot snapshot = virtualKeyService.fetchUsage(virtualKey);
+            session.getUsage().apply(snapshot);
+            return true;
+        } catch (Exception e) {
+            logger.warn("Failed to fetch usage for virtual key in session {}", session.getId(), e);
+            return false;
+        }
+    }
+
+    private void publishUsageChanged(UUID chatId) {
+        chatRepository
+                .findById(chatId)
+                .map(ChatEntity::getTeam)
+                .map(Team::getId)
+                .ifPresent(teamId -> eventPublisher.publishEvent(new ChatUsageChangedEvent(teamId, chatId)));
+    }
+
     @Transactional
     public void refreshUsageForChat(UUID chatId) {
         List<ChatUsageSession> sessions = chatUsageSessionRepository.findByChatId(chatId);
         if (sessions.isEmpty()) {
             return;
         }
+        boolean updated = false;
         for (ChatUsageSession session : sessions) {
-            if (session.getUsage().getVirtualKey() != null && !session.isEnded()) {
-                try {
-                    LlmUsageSnapshot snapshot =
-                            virtualKeyService.fetchUsage(session.getUsage().getVirtualKey());
-                    session.getUsage().apply(snapshot);
-                    chatUsageSessionRepository.save(session);
-                } catch (Exception e) {
-                    logger.warn("Failed to fetch usage for virtual key in session {}", session.getId(), e);
-                }
+            if (!session.isEnded() && fetchAndApply(session)) {
+                chatUsageSessionRepository.save(session);
+                updated = true;
             }
         }
-        chatRepository
-                .findById(chatId)
-                .map(chat -> chat.getTeam().getId())
-                .ifPresent(teamId -> eventPublisher.publishEvent(new ChatUsageChangedEvent(teamId, chatId)));
-    }
-
-    @Transactional
-    public void closeAndRevokeSessions(UUID chatId) {
-        List<ChatUsageSession> sessions = chatUsageSessionRepository.findByChatId(chatId);
-        Instant now = Instant.now();
-        for (ChatUsageSession session : sessions) {
-            if (!session.isEnded()) {
-                session.setEndedAt(now);
-                if (session.getUsage().getVirtualKey() != null) {
-                    try {
-                        LlmUsageSnapshot snapshot =
-                                virtualKeyService.fetchUsage(session.getUsage().getVirtualKey());
-                        session.getUsage().apply(snapshot);
-                        virtualKeyService.revokeKey(session.getUsage().getVirtualKey());
-                    } catch (Exception e) {
-                        logger.warn(
-                                "Failed to finalize usage or revoke key on close for session {}", session.getId(), e);
-                    }
-                }
-                chatUsageSessionRepository.save(session);
-            }
+        if (updated) {
+            publishUsageChanged(chatId);
         }
     }
 }
