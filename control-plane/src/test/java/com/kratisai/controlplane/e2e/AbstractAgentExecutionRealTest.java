@@ -754,7 +754,7 @@ public abstract class AbstractAgentExecutionRealTest {
         wsContainer.setDefaultMaxTextMessageBufferSize(20 * 1024 * 1024);
         StandardWebSocketClient wsClient = new StandardWebSocketClient(wsContainer);
         uiClientSession = wsClient.execute(uiClientFixture, "ws://localhost:" + port + "/ws/client")
-                .get(5, TimeUnit.SECONDS);
+                .get(15, TimeUnit.SECONDS);
         assertThat(uiClientFixture.awaitSubscription(10, TimeUnit.SECONDS))
                 .as(
                         "UI client must complete its team subscription before the agent runs, or HITL "

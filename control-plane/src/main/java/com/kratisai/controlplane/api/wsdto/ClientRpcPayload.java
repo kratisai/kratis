@@ -148,6 +148,22 @@ public sealed interface ClientRpcPayload extends RpcPayload {
         }
     }
 
+    /** Hard-cancel the active turn on a chat. */
+    record ChatCancel(
+            @JsonProperty("chatId") String chatId,
+            @JsonProperty("teamId") String teamId) implements ClientRpcPayload {
+        public static final String METHOD = "chat.cancel";
+
+        @Override
+        public String method() {
+            return METHOD;
+        }
+
+        public ChatCancel {
+            Objects.requireNonNull(chatId, "chatId is required");
+        }
+    }
+
     /** Subscribe to an execution: replay persisted activities and stream execution events. */
     record ExecutionSubscribe(@JsonProperty("executionId") String executionId) implements ClientRpcPayload {
         public static final String METHOD = "execution.subscribe";

@@ -123,8 +123,8 @@ class RepositoryToolIntegrationTest extends AgentTestHarness {
                 .response("I found the repositories.")
                 .build());
 
-        var result =
-                planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Please list repositories");
+        var result = started(
+                planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Please list repositories"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -155,8 +155,8 @@ class RepositoryToolIntegrationTest extends AgentTestHarness {
                 .response("I found the matching files.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Search files matching payment");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Search files matching payment"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -187,8 +187,8 @@ class RepositoryToolIntegrationTest extends AgentTestHarness {
                 .response("I retrieved the dependencies.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Get dependencies for Test.java");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Get dependencies for Test.java"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -219,8 +219,8 @@ class RepositoryToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Get dependencies for nonexistent repo");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Get dependencies for nonexistent repo"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -262,8 +262,8 @@ class RepositoryToolIntegrationTest extends AgentTestHarness {
                 .response("I encountered an error.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Read remote file from a repo");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Read remote file from a repo"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -313,8 +313,8 @@ class RepositoryToolIntegrationTest extends AgentTestHarness {
 
         fakeGitHubApiClient.setShouldThrow(true);
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Read remote file from git-repo");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Read remote file from git-repo"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();

@@ -80,8 +80,8 @@ class AgentBasicChatIntegrationTest extends AgentTestHarness {
                 .build());
 
         // Execute chat through the full e2e pipeline
-        var result =
-                planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Tell me about yourself");
+        var result = started(
+                planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Tell me about yourself"));
 
         // Collect all results and verify they are all present
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -104,8 +104,8 @@ class AgentBasicChatIntegrationTest extends AgentTestHarness {
 
         // Execute chat - should throw LlmProviderNotFoundException synchronously
         // (before Flux is even created, because provider resolution fails)
-        assertThatThrownBy(() ->
-                        planningAgentService.streamMessage(teamId, nonExistentProviderId, null, sessionId, "Hello"))
+        assertThatThrownBy(() -> started(
+                        planningAgentService.submitPrompt(teamId, nonExistentProviderId, null, sessionId, "Hello")))
                 .isInstanceOf(PlanningAgentService.LlmProviderNotFoundException.class);
     }
 
@@ -117,7 +117,8 @@ class AgentBasicChatIntegrationTest extends AgentTestHarness {
                 .build());
 
         // Execute chat and collect all chunks through the full pipeline
-        var result = planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "What is the answer?");
+        var result = started(
+                planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "What is the answer?"));
 
         // Collect and verify full response
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -140,7 +141,7 @@ class AgentBasicChatIntegrationTest extends AgentTestHarness {
                 PromptMatcher.builder().response("Retry success response").build());
 
         // Execute chat
-        var result = planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Hello");
+        var result = started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Hello"));
 
         // Verify the agent retried and completed successfully
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -175,16 +176,14 @@ class AgentBasicChatIntegrationTest extends AgentTestHarness {
         AtomicBoolean session2Complete = new AtomicBoolean(false);
 
         // Start session 1
-        planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", session1, "Hello from session 1")
+        started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", session1, "Hello from session 1"))
                 .subscribe(result -> {}, error -> latch.countDown(), () -> {
                     session1Complete.set(true);
                     latch.countDown();
                 });
 
         // Start session 2
-        planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", session2, "Hello from session 2")
+        started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", session2, "Hello from session 2"))
                 .subscribe(result -> {}, error -> latch.countDown(), () -> {
                     session2Complete.set(true);
                     latch.countDown();

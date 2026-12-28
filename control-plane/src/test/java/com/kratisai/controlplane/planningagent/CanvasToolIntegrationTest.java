@@ -106,8 +106,8 @@ class CanvasToolIntegrationTest extends AgentTestHarness {
                 .response("I found 2 documents: First Document and Second Document.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "What documents are in the canvas?");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "What documents are in the canvas?"));
 
         // Collect all streamed chunks
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -154,8 +154,8 @@ class CanvasToolIntegrationTest extends AgentTestHarness {
                 .response("Here's the content: # Hello World")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Show me the content of test-doc");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Show me the content of test-doc"));
 
         // Collect all streamed chunks
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -200,8 +200,8 @@ class CanvasToolIntegrationTest extends AgentTestHarness {
                 .response("The document was not found.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Show me the content of nonexistent");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Show me the content of nonexistent"));
 
         // Collect all streamed chunks
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -240,8 +240,8 @@ class CanvasToolIntegrationTest extends AgentTestHarness {
                 .response("The canvas is empty.")
                 .build());
 
-        var result =
-                planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "What's in the canvas?");
+        var result = started(
+                planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "What's in the canvas?"));
 
         // Collect all streamed chunks
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -299,8 +299,8 @@ class CanvasToolIntegrationTest extends AgentTestHarness {
                 .response("I found one document called 'My Document' with content about testing.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "What documents do I have and what's in them?");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "What documents do I have and what's in them?"));
 
         // Collect all streamed chunks
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -343,8 +343,8 @@ class CanvasToolIntegrationTest extends AgentTestHarness {
                 .response("I have created the document Project Roadmap.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Create a roadmap doc called 'Project Roadmap'");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Create a roadmap doc called 'Project Roadmap'"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -390,8 +390,8 @@ class CanvasToolIntegrationTest extends AgentTestHarness {
                 .response("I have created the task document.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Create an executable plan for backend");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Create an executable plan for backend"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -424,8 +424,8 @@ class CanvasToolIntegrationTest extends AgentTestHarness {
                 .response("The write failed; I will fix the canvas definition.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Create an executable plan without a repository");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Create an executable plan without a repository"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -467,8 +467,8 @@ class CanvasToolIntegrationTest extends AgentTestHarness {
                 .response("I have updated the document.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Update 'This is old text.' in draft doc");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Update 'This is old text.' in draft doc"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -513,8 +513,8 @@ class CanvasToolIntegrationTest extends AgentTestHarness {
                 .response("The patch failed, but I received the current document contents.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Change 'Nonexistent line.' to 'New text.' in fail-doc");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Change 'Nonexistent line.' to 'New text.' in fail-doc"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();

@@ -48,6 +48,226 @@ describe('chat-store send-in-flight state', () => {
     expect(useChatStore.getState().sendingChatIds.has('session-1')).toBe(true)
   })
 
+  it('sendMessage queues a pending bubble instead of a transcript row', () => {
+    setupConnected()
+
+    useChatStore.getState().sendMessage('session-1', 'Hello')
+
+    const pending = useChatStore.getState().pendingMessages['session-1'] ?? []
+    expect(pending).toHaveLength(1)
+    expect(pending[0]).toMatchObject({ content: 'Hello' })
+    expect(pending[0]?.localId).toBeTruthy()
+    expect(useChatStore.getState().messages['session-1'] ?? []).toHaveLength(0)
+  })
+
+  it('settles the oldest matching pending message before an open streaming assistant block', async () => {
+    const ws = setupConnected()
+    const chatId = 'session-1'
+
+    useChatStore.getState().sendMessage(chatId, 'Steer')
+    useChatStore.getState().sendMessage(chatId, 'Steer')
+    useChatStore.getState().handleMessageChunkResult({
+      attempt: 1,
+      chatId,
+      content: 'Streaming answer',
+      messageId: 'assistant-stream-1',
+      role: 'assistant',
+      timestamp: new Date().toISOString(),
+      type: 'message_chunk',
+    })
+    await vi.advanceTimersByTimeAsync(20)
+
+    emitFrame(ws, {
+      chatId,
+      content: 'Steer',
+      messageId: 'user-row-1',
+      role: 'user',
+      timestamp: new Date().toISOString(),
+      type: 'message',
+    })
+    await vi.advanceTimersByTimeAsync(20)
+
+    const messages = useChatStore.getState().messages[chatId] ?? []
+    expect(messages.map((m) => m.role)).toEqual(['user', 'assistant'])
+    expect(messages[0]).toMatchObject({ content: 'Steer', id: 'user-row-1', role: 'user' })
+    expect(messages[1]).toMatchObject({ id: 'assistant-stream-1', role: 'assistant' })
+    expect(useChatStore.getState().pendingMessages[chatId]).toHaveLength(1)
+  })
+
+  it('cancelTurn clears pending bubbles, keeps sending until complete, and sends chat.cancel', () => {
+    const ws = setupConnected()
+    useChatStore.getState().markSending('session-1')
+    useChatStore.getState().queuePending('session-1', 'Stop this')
+
+    useChatStore.getState().cancelTurn('session-1')
+
+    expect(useChatStore.getState().pendingMessages['session-1']).toEqual([])
+    expect(useChatStore.getState().sendingChatIds.has('session-1')).toBe(true)
+    const cancelCall = ws.send.mock.calls
+      .map(([payload]) => JSON.parse(payload as string) as { method: string; params: Record<string, unknown> })
+      .find((request) => request.method === 'chat.cancel')
+    expect(cancelCall?.params).toEqual({ chatId: 'session-1', teamId: 'team-1' })
+  })
+
+  it('complete, chat_error, and disconnect clear pending messages', () => {
+    setupConnected()
+    useChatStore.getState().queuePending('session-1', 'One')
+    useChatStore.getState().handleCompleteResult({
+      chatId: 'session-1',
+      messageCount: 0,
+      turnActive: false,
+      type: 'complete',
+    })
+    expect(useChatStore.getState().pendingMessages['session-1']).toEqual([])
+
+    useChatStore.getState().queuePending('session-1', 'Two')
+    useChatStore.getState().handleChatErrorResult({
+      chatId: 'session-1',
+      code: 500,
+      message: 'Failed',
+      messageId: 'error-1',
+      type: 'chat_error',
+    })
+    expect(useChatStore.getState().pendingMessages['session-1']).toEqual([])
+
+    useChatStore.getState().queuePending('session-1', 'Three')
+    useChatStore.getState().handleDisconnect()
+    expect(useChatStore.getState().pendingMessages).toEqual({})
+  })
+
+  it('handover complete with turnActive=true keeps pending messages until the successor settles them', () => {
+    setupConnected()
+    const chatId = 'session-1'
+    useChatStore.getState().queuePending(chatId, 'Queued steer')
+    useChatStore.getState().markSending(chatId)
+
+    useChatStore.getState().handleCompleteResult({
+      chatId,
+      messageCount: 1,
+      messageId: 'assistant-1',
+      turnActive: true,
+      type: 'complete',
+    })
+
+    expect(useChatStore.getState().pendingMessages[chatId]).toHaveLength(1)
+    expect(useChatStore.getState().sendingChatIds.has(chatId)).toBe(true)
+
+    useChatStore.getState().handleMessageResult({
+      chatId,
+      content: 'Queued steer',
+      messageId: 'user-2',
+      role: 'user',
+      timestamp: new Date().toISOString(),
+      type: 'message',
+    })
+
+    expect(useChatStore.getState().pendingMessages[chatId]).toEqual([])
+    expect(useChatStore.getState().sendingChatIds.has(chatId)).toBe(true)
+  })
+
+  it('superseded complete finalizes the old message without clearing active state', async () => {
+    setupConnected()
+    const chatId = 'session-1'
+    useChatStore.getState().queuePending(chatId, 'Queued steer')
+    useChatStore.getState().markSending(chatId)
+    useChatStore.getState().handleTelemetryEvent(chatId, {
+      attempt: 1,
+      chatId,
+      event: { text: 'Old work' },
+      type: 'telemetry',
+    })
+    useChatStore.getState().handleMessageChunkResult({
+      attempt: 1,
+      chatId,
+      content: 'Old ',
+      messageId: 'old-msg',
+      role: 'assistant',
+      timestamp: new Date().toISOString(),
+      type: 'message_chunk',
+    })
+    useChatStore.getState().handleMessageChunkResult({
+      attempt: 1,
+      chatId,
+      content: 'partial',
+      messageId: 'old-msg',
+      role: 'assistant',
+      timestamp: new Date().toISOString(),
+      type: 'message_chunk',
+    })
+    const beforeComplete = useChatStore.getState().messages[chatId] ?? []
+    expect(beforeComplete.find((m) => m.id === 'old-msg')).toMatchObject({ content: 'Old ' })
+
+    useChatStore.getState().handleCompleteResult({
+      chatId,
+      messageCount: 1,
+      messageId: 'old-msg',
+      turnActive: true,
+      type: 'complete',
+    })
+
+    expect(useChatStore.getState().sendingChatIds.has(chatId)).toBe(true)
+    expect(useChatStore.getState().pendingMessages[chatId]).toHaveLength(1)
+    const messages = useChatStore.getState().messages[chatId] ?? []
+    expect(messages.find((m) => m.id === 'old-msg')).toMatchObject({ content: 'Old partial' })
+    const working = messages.find((m) => m.role === 'working')
+    expect(working && 'isStreaming' in working ? working.isStreaming : true).toBe(false)
+  })
+
+  it('superseded chat_error finalizes old message but preserves active turn state', async () => {
+    setupConnected()
+    const chatId = 'session-1'
+    useChatStore.getState().queuePending(chatId, 'Queued steer')
+    useChatStore.getState().markSending(chatId)
+    useChatStore.getState().handleMessageChunkResult({
+      attempt: 1,
+      chatId,
+      content: 'Old partial',
+      messageId: 'old-msg',
+      role: 'assistant',
+      timestamp: new Date().toISOString(),
+      type: 'message_chunk',
+    })
+    useChatStore.getState().handleTelemetryEvent(chatId, {
+      attempt: 1,
+      chatId,
+      event: { text: 'Old work' },
+      type: 'telemetry',
+    })
+
+    useChatStore.getState().handleChatErrorResult({
+      chatId,
+      code: 500,
+      message: 'Old failure',
+      messageId: 'old-msg',
+      turnActive: true,
+      type: 'chat_error',
+    })
+
+    expect(useChatStore.getState().sendingChatIds.has(chatId)).toBe(true)
+    expect(useChatStore.getState().pendingMessages[chatId]).toHaveLength(1)
+    const messages = useChatStore.getState().messages[chatId] ?? []
+    expect(messages.find((m) => m.id === 'old-msg')).toMatchObject({ content: 'Old partial' })
+    expect(messages.find((m) => m.id === 'error-old-msg')).toMatchObject({
+      content: 'Old failure',
+      isError: true,
+    })
+    const working = messages.find((m) => m.role === 'working')
+    expect(working && 'isStreaming' in working ? working.isStreaming : true).toBe(false)
+
+    useChatStore.getState().handleMessageChunkResult({
+      attempt: 1,
+      chatId,
+      content: 'Late chunk',
+      messageId: 'old-msg',
+      role: 'assistant',
+      timestamp: new Date().toISOString(),
+      type: 'message_chunk',
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    const finalMessages = useChatStore.getState().messages[chatId] ?? []
+    expect(finalMessages.find((m) => m.id === 'old-msg')).toMatchObject({ content: 'Old partial' })
+  })
+
   it('markSending marks the chat as sending for a new chat', () => {
     useChatStore.getState().markSending('new-chat-1')
 

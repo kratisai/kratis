@@ -20,4 +20,6 @@ properties:
     type: string
   metadata:
     type: object
+  turnActive:
+    type: boolean
 additionalProperties: true

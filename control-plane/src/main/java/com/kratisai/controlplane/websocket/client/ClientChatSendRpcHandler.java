@@ -90,13 +90,16 @@ public class ClientChatSendRpcHandler
         chatService.verifyChat(chatId, teamId);
 
         try {
-            Flux<ClientPayload.ChatStreamPayload> resultFlux =
-                    planningAgentService.streamMessage(teamId, providerId, modelName, chatId, message);
-
-            return resultFlux.onErrorResume(error -> {
-                logger.error("Error streaming response", error);
-                return Flux.error(new RpcErrorException(errorWithChatId(error.getMessage(), chatId)));
-            });
+            PlanningAgentService.Submission submission =
+                    planningAgentService.submitPrompt(teamId, providerId, modelName, chatId, message);
+            return switch (submission) {
+                case PlanningAgentService.Submission.Queued ignored -> Flux.empty();
+                case PlanningAgentService.Submission.Started started ->
+                    started.flux().onErrorResume(error -> {
+                        logger.error("Error streaming response", error);
+                        return Flux.error(new RpcErrorException(errorWithChatId(error.getMessage(), chatId)));
+                    });
+            };
         } catch (PlanningAgentService.LlmProviderNotFoundException e) {
             logger.warn("LLM provider not found: {}", e.getMessage());
             throw new RpcErrorException(new JsonRpcError(

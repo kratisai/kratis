@@ -9,6 +9,7 @@ import com.kratisai.controlplane.api.wsdto.ClientRpcPayload;
 import com.kratisai.controlplane.planningagent.telemetry.TelemetryEvent;
 import com.kratisai.controlplane.repository.AgentChatMemoryRepository;
 import com.kratisai.controlplane.repository.TeamMemberRepository;
+import com.kratisai.controlplane.service.ActiveTurn;
 import com.kratisai.controlplane.service.CanvasService;
 import com.kratisai.controlplane.service.ChatFluxRegistry;
 import com.kratisai.controlplane.service.ChatService;
@@ -23,7 +24,6 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.socket.WebSocketSession;
-import reactor.core.publisher.Sinks;
 
 @SpringIntegrationTest
 class MultiSubscriberBroadcastIntegrationTest {
@@ -73,8 +73,8 @@ class MultiSubscriberBroadcastIntegrationTest {
         when(session2.getId()).thenReturn("sub-2");
         when(sessionRegistry.getUserId("sub-2")).thenReturn(Optional.of(userId.toString()));
 
-        Sinks.Many<ClientPayload.ChatStreamPayload> sink = Sinks.many().replay().all();
-        chatFluxRegistry.register(chatId, sink.asFlux());
+        ActiveTurn turn = new ActiveTurn();
+        chatFluxRegistry.claim(chatId, turn);
 
         ClientRpcPayload.ChatSubscribe params =
                 new ClientRpcPayload.ChatSubscribe(chatId.toString(), teamId.toString());
@@ -83,13 +83,13 @@ class MultiSubscriberBroadcastIntegrationTest {
         handler.handle(session1.getId(), 101, params).subscribe(payloads1::add);
         handler.handle(session2.getId(), 102, params).subscribe(payloads2::add);
 
-        sink.tryEmitNext(
+        turn.emitNext(
                 new ClientPayload.TelemetryResult(chatId, 1, new TelemetryEvent.Thought("Planning execution...")));
-        sink.tryEmitNext(new ClientPayload.TelemetryResult(
+        turn.emitNext(new ClientPayload.TelemetryResult(
                 chatId, 1, new TelemetryEvent.ToolStart("call-1", "execute_command", "Running bash tool")));
-        sink.tryEmitNext(new ClientPayload.MessageChunkResult(chatId, "msg-123", 1, "Task completed."));
-        sink.tryEmitNext(new ClientPayload.CompleteResult(chatId, "msg-123"));
-        sink.tryEmitComplete();
+        turn.emitNext(new ClientPayload.MessageChunkResult(chatId, "msg-123", 1, "Task completed."));
+        turn.emitNext(new ClientPayload.CompleteResult(chatId, "msg-123"));
+        turn.emitComplete();
 
         assertThat(payloads1)
                 .anyMatch(p -> p instanceof ClientPayload.TelemetryResult t

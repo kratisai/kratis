@@ -1,10 +1,12 @@
 package com.kratisai.controlplane.planningagent;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 import com.kratisai.controlplane.api.wsdto.ClientPayload;
 import com.kratisai.controlplane.api.wsdto.JsonRpcErrorCodes;
 import com.kratisai.controlplane.api.wsdto.MessageRole;
+import com.kratisai.controlplane.model.ChatMemoryEntity;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.User;
 import com.kratisai.controlplane.repository.AgentChatMemoryRepository;
@@ -16,10 +18,15 @@ import com.kratisai.controlplane.testsupport.llm.FakeChatModel;
 import com.kratisai.controlplane.testsupport.llm.PromptMatcher;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.AssistantMessage.ToolCall;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.retry.NonTransientAiException;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -86,7 +93,8 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                 .response("Hello, I am Kratis, your planning agent.")
                 .build());
 
-        var result = planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Hello, who are you?");
+        var result = started(
+                planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Hello, who are you?"));
 
         // Collect all chunks and verify the response is present
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -124,8 +132,8 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                 .response("I've saved the fact. Is there anything else?")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Save a fact that I like testing");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Save a fact that I like testing"));
 
         // Collect all streamed chunks
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -183,8 +191,8 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                 .response("All facts have been saved.")
                 .build());
 
-        var result =
-                planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Save facts A, B, and C");
+        var result = started(
+                planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Save facts A, B, and C"));
 
         // Collect all streamed chunks - wait for completion
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -223,7 +231,8 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                 .response("Done with error handling.")
                 .build());
 
-        var result = planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Test error handling");
+        var result = started(
+                planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Test error handling"));
 
         // Collect all streamed chunks
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -253,8 +262,8 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                 .response("You prefer Java and Spring Boot.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "What language do I prefer?");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "What language do I prefer?"));
 
         // Collect chunks and verify response
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -285,7 +294,8 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                 .contains("Hello there")
                 .response("First response")
                 .build());
-        var result1 = planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Hello there");
+        var result1 =
+                started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Hello there"));
         result1.collectList().block();
 
         // Second message - should include history from first
@@ -293,8 +303,8 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                 .contains("What did I just say?")
                 .response("Second response")
                 .build());
-        var result2 =
-                planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "What did I just say?");
+        var result2 = started(
+                planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "What did I just say?"));
         result2.collectList().block();
 
         // Verify the second prompt contains the first message
@@ -323,7 +333,8 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                 .response("Build upon existing findings and complete remaining tasks.")
                 .build());
 
-        var result = planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Keep looping");
+        var result =
+                started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Keep looping"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -365,7 +376,8 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                 .maxMatches(1)
                 .build());
 
-        var result = planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Keep looping");
+        var result =
+                started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Keep looping"));
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
         assertThat(results).anyMatch(ClientPayload.PlanningStatusResult.class::isInstance);
@@ -426,7 +438,7 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                 .throwsException(new NonTransientAiException("401 - invalid api key"))
                 .build());
 
-        var result = planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Hello");
+        var result = started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Hello"));
 
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
         assertThat(results).isNotNull();
@@ -444,6 +456,53 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
         assertThat(persisted)
                 .anyMatch(e -> e.getMessageType() == MessageRole.ASSISTANT
                         && error.message().equals(e.getMessageText()));
+    }
+
+    @Test
+    void shouldPersistSteeredUserRowOnceAndSurviveChatMemoryRewrite() {
+        AtomicBoolean queued = new AtomicBoolean();
+        AtomicReference<String> secondPrompt = new AtomicReference<>();
+        mockModel.addMatcher(PromptMatcher.builder()
+                .contains("Start steering test")
+                .response(prompt -> {
+                    PlanningAgentService.Submission submission =
+                            planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Focus on B");
+                    queued.set(submission instanceof PlanningAgentService.Submission.Queued);
+                    return new ChatResponse(List.of(new Generation(AssistantMessage.builder()
+                            .content("Working on it")
+                            .toolCalls(List.of(new ToolCall(
+                                    "call-steer",
+                                    "function",
+                                    "save_to_scratchpad",
+                                    "{\"sessionId\":\"" + sessionId + "\",\"fact\":\"steered once\"}")))
+                            .build())));
+                })
+                .maxMatches(1)
+                .build());
+        mockModel.addMatcher(PromptMatcher.builder()
+                .contains("Focus on B")
+                .response(prompt -> {
+                    secondPrompt.set(prompt.getContents());
+                    return new ChatResponse(List.of(new Generation(new AssistantMessage("Assistant X"))));
+                })
+                .maxMatches(1)
+                .build());
+
+        List<ClientPayload.ChatStreamPayload> results = started(planningAgentService.submitPrompt(
+                        teamId, providerId, "gpt-4o", sessionId, "Start steering test"))
+                .collectList()
+                .block();
+
+        assertThat(results).isNotNull();
+        assertThat(queued).isTrue();
+        assertThat(secondPrompt.get()).contains("<user_guidance>", "Focus on B");
+        var rows = chatMemoryRepository.findByChatIdOrderByCreatedAtAsc(sessionId);
+        assertThat(rows)
+                .extracting(ChatMemoryEntity::getMessageType, ChatMemoryEntity::getMessageText)
+                .containsExactly(
+                        tuple(MessageRole.USER, "Start steering test"),
+                        tuple(MessageRole.USER, "Focus on B"),
+                        tuple(MessageRole.ASSISTANT, "Assistant X"));
     }
 
     @Test
@@ -465,8 +524,8 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                 .response("Search completed.")
                 .build());
 
-        var result = planningAgentService.streamMessage(
-                teamId, providerId, "gpt-4o", sessionId, "Search for Spring Boot testing");
+        var result = started(planningAgentService.submitPrompt(
+                teamId, providerId, "gpt-4o", sessionId, "Search for Spring Boot testing"));
 
         // Collect all streamed chunks
         List<ClientPayload.ChatStreamPayload> results = result.collectList().block();
@@ -507,8 +566,8 @@ class PlanningAgentIntegrationTest extends AgentTestHarness {
                 })
                 .build());
 
-        var result =
-                planningAgentService.streamMessage(teamId, providerId, "gpt-4o", sessionId, "Slow long thinking task");
+        var result = started(
+                planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", sessionId, "Slow long thinking task"));
 
         reactor.core.Disposable subscription = result.subscribe();
 

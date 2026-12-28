@@ -15,6 +15,7 @@ import type {
   TelemetryResult,
 } from '@/types/websocket-types'
 
+import { uuid } from '@/lib/id'
 import { useAuthStore } from '@/store/auth-store'
 import { useCanvasStore } from '@/store/canvas-store'
 import {
@@ -30,6 +31,12 @@ const STREAM_FLUSH_INTERVAL_MS = 50
 // A single ordered sequence of chat turns and working blocks, in the order they
 // actually occurred - no separate keyed collection to keep in sync by ID.
 export type ChatMessage = TextChatMessage | WorkingChatMessage
+
+export interface PendingMessage {
+  content: string
+  localId: string
+  sentAt: number
+}
 
 // A single "Agent working..." block, tracking the agent's telemetry (thoughts and
 // tool calls) for one ReACT loop turn. Created lazily on the first telemetry event
@@ -49,6 +56,7 @@ export interface WorkingChatMessage {
 
 interface ChatState {
   addMessage: (chatId: string, message: ChatMessage) => void
+  cancelTurn: (chatId: string) => void
   clearChats: () => void
   clearMessages: (chatId: string) => void
   continuePlanning: (chatId: string) => void
@@ -68,6 +76,8 @@ interface ChatState {
   handleTelemetryEvent: (chatId: string, telemetryResult: TelemetryResult) => void
   markSending: (chatId: string) => void
   messages: Record<string, ChatMessage[]>
+  pendingMessages: Record<string, PendingMessage[]>
+  queuePending: (chatId: string, content: string) => void
   // Chats with a chat.send round-trip in flight (until a complete/chat_error result).
   sendingChatIds: Set<string>
   sendMessage: (chatId: string, message: string) => void
@@ -241,10 +251,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
     })
   },
+  cancelTurn: (chatId: string) => {
+    set((state) => ({
+      pendingMessages: {
+        ...state.pendingMessages,
+        [chatId]: [],
+      },
+    }))
+    const teamId = useAuthStore.getState().currentTeamId
+    useWebSocketStore.getState().send('chat.cancel', { chatId, teamId: teamId || undefined })
+  },
   clearChats: () => {
     set({
       currentChatId: null,
       messages: {},
+      pendingMessages: {},
       sendingChatIds: new Set<string>(),
       subscribedChatIds: new Set<string>(),
     })
@@ -262,11 +283,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     useCanvasStore.getState().clearCanvases()
   },
+
   clearMessages: (chatId: string) => {
     set((state) => {
       const newMessages = { ...state.messages }
       delete newMessages[chatId]
-      return { messages: newMessages }
+      const newPendingMessages = { ...state.pendingMessages }
+      delete newPendingMessages[chatId]
+      return { messages: newMessages, pendingMessages: newPendingMessages }
     })
   },
 
@@ -342,9 +366,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   handleChatErrorResult: (chatErrorResult: ChatErrorResult) => {
-    const { chatId, message, messageId } = chatErrorResult
+    const { chatId, message, messageId, turnActive } = chatErrorResult
     const activeChatId = chatId || get().currentChatId
     if (!activeChatId) return
+    const superseded = turnActive === true
 
     const pendingTimer = pendingFlushTimers.get(messageId)
     if (pendingTimer) {
@@ -376,18 +401,47 @@ export const useChatStore = create<ChatState>((set, get) => ({
       timestamp: new Date(),
     })
 
-    set((state) => ({ sendingChatIds: withoutChatId(state.sendingChatIds, activeChatId) }))
+    set((state) => ({
+      pendingMessages: superseded
+        ? state.pendingMessages
+        : {
+            ...state.pendingMessages,
+            [activeChatId]: [],
+          },
+      sendingChatIds: superseded
+        ? state.sendingChatIds.has(activeChatId)
+          ? state.sendingChatIds
+          : new Set(state.sendingChatIds).add(activeChatId)
+        : withoutChatId(state.sendingChatIds, activeChatId),
+    }))
     get().finishWorking(activeChatId)
   },
 
   handleCompleteResult: (completeResult: CompleteResult) => {
-    const { chatId, messageId } = completeResult
+    const { chatId, messageId, turnActive } = completeResult
 
     if (messageId) {
       const targetChatId = chatId || findChatIdForMessage(get().messages, messageId)
       if (targetChatId) {
         get().finishWorking(targetChatId)
-        set((state) => ({ sendingChatIds: withoutChatId(state.sendingChatIds, targetChatId) }))
+        set((state) => {
+          const sendingChatIds =
+            turnActive === true
+              ? state.sendingChatIds.has(targetChatId)
+                ? state.sendingChatIds
+                : new Set(state.sendingChatIds).add(targetChatId)
+              : withoutChatId(state.sendingChatIds, targetChatId)
+          return {
+            pendingMessages:
+              turnActive === true
+                ? state.pendingMessages
+                : {
+                    ...state.pendingMessages,
+                    [targetChatId]: [],
+                  },
+            sendingChatIds,
+          }
+        })
       }
 
       const pendingTimer = pendingFlushTimers.get(messageId)
@@ -419,36 +473,54 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (chatId && !messageId) {
       // Chat load complete marker (history replay from chat.subscribe). The working
       // block kept in memory across a disconnect is stale: reconcile it against the
-      // replayed history so a completed turn does not leave a permanent spinner.
+      // authoritative turnActive marker. Missing marker falls back to last-role
+      // inference so older servers still work.
       set((state) => {
         const chatMessages = state.messages[chatId] ?? []
         const openIndex = chatMessages.findIndex((m) => m.role === 'working' && m.isStreaming)
-        const lastMessage = chatMessages.at(-1)
+        const lastMessage = [...chatMessages].reverse().find((m) => m.role !== 'working')
+        const lastEntry = chatMessages.at(-1)
+        const trailingClosedWorking = lastEntry?.role === 'working' && !lastEntry.isStreaming
 
         let updatedMessages = chatMessages
         let sendingChatIds = state.sendingChatIds
 
-        if (lastMessage?.role === 'user') {
+        if (turnActive === true) {
           // The turn is still running on the server. Drop the partial block so the
           // replayed telemetry from ChatFluxRegistry builds a clean, authoritative one.
           updatedMessages = chatMessages.filter((m) => !(m.role === 'working' && m.isStreaming))
           if (!sendingChatIds.has(chatId)) {
             sendingChatIds = new Set(sendingChatIds).add(chatId)
           }
-        } else if (
-          openIndex !== -1 &&
-          lastMessage &&
-          (lastMessage.role === 'assistant' || lastMessage.role === 'system')
-        ) {
-          // The turn completed while disconnected: close the open block here because
-          // the replay marker carries no messageId for the normal completion path.
-          const existing = updatedMessages[openIndex]
-          if (existing.role === 'working') {
-            updatedMessages = [...updatedMessages]
-            updatedMessages[openIndex] = {
-              ...existing,
-              endTime: existing.endTime ?? Date.now(),
-              isStreaming: false,
+        } else if (turnActive === false) {
+          // Close any open block and clear sending state; the server says no turn is active.
+          if (openIndex !== -1) {
+            const existing = updatedMessages[openIndex]
+            if (existing.role === 'working') {
+              updatedMessages = [...updatedMessages]
+              updatedMessages[openIndex] = {
+                ...existing,
+                endTime: existing.endTime ?? Date.now(),
+                isStreaming: false,
+              }
+            }
+          }
+          sendingChatIds = withoutChatId(sendingChatIds, chatId)
+        } else if (!trailingClosedWorking && lastMessage?.role === 'user') {
+          updatedMessages = chatMessages.filter((m) => !(m.role === 'working' && m.isStreaming))
+          if (!sendingChatIds.has(chatId)) {
+            sendingChatIds = new Set(sendingChatIds).add(chatId)
+          }
+        } else if (trailingClosedWorking || (openIndex !== -1 && lastMessage)) {
+          if (openIndex !== -1) {
+            const existing = updatedMessages[openIndex]
+            if (existing.role === 'working') {
+              updatedMessages = [...updatedMessages]
+              updatedMessages[openIndex] = {
+                ...existing,
+                endTime: existing.endTime ?? Date.now(),
+                isStreaming: false,
+              }
             }
           }
           sendingChatIds = withoutChatId(sendingChatIds, chatId)
@@ -459,6 +531,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
             ...state.messages,
             [chatId]: updatedMessages,
           },
+          pendingMessages: {
+            ...state.pendingMessages,
+            [chatId]: [],
+          },
           sendingChatIds,
         }
       })
@@ -468,13 +544,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ...state.messages,
           [chatId]: state.messages[chatId] ?? [],
         },
+        pendingMessages:
+          turnActive === true
+            ? state.pendingMessages
+            : {
+                ...state.pendingMessages,
+                [chatId]: [],
+              },
       }))
     }
   },
 
   handleDisconnect: () => {
     // Clear all active operations and streaming state
-    set({ sendingChatIds: new Set<string>() })
+    set({ pendingMessages: {}, sendingChatIds: new Set<string>() })
     thoughtCounter = 0
 
     // Flush any pending streaming content
@@ -554,7 +637,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     get().addMessage(targetChatId, errorMessage)
 
     // Clear active operation only for this chat and close out its working block
-    set((state) => ({ sendingChatIds: withoutChatId(state.sendingChatIds, targetChatId) }))
+    set((state) => ({
+      pendingMessages: {
+        ...state.pendingMessages,
+        [targetChatId]: [],
+      },
+      sendingChatIds: withoutChatId(state.sendingChatIds, targetChatId),
+    }))
     get().finishWorking(targetChatId)
   },
 
@@ -648,14 +737,45 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (index >= 0) {
         updatedMessages = [...unpausedMessages]
         updatedMessages[index] = msg
+      } else if (role === 'user') {
+        const workingIndex = unpausedMessages.findIndex(
+          (m) => m.role === 'working' && m.isStreaming,
+        )
+        const streamingAssistantIndex = unpausedMessages.findIndex(
+          (m) => m.role === 'assistant' && pendingMessageIds.has(m.id),
+        )
+        const insertIndex = workingIndex >= 0 ? workingIndex : streamingAssistantIndex
+        if (insertIndex >= 0) {
+          updatedMessages = [...unpausedMessages]
+          updatedMessages.splice(insertIndex, 0, msg)
+        } else {
+          updatedMessages = [...unpausedMessages, msg]
+        }
       } else {
         updatedMessages = [...unpausedMessages, msg]
       }
+
+      let pendingMessages = state.pendingMessages
+      if (role === 'user') {
+        const chatPending = state.pendingMessages[chatId] ?? []
+        const pendingIndex = chatPending.findIndex((pending) => pending.content === content)
+        if (pendingIndex >= 0) {
+          pendingMessages = {
+            ...state.pendingMessages,
+            [chatId]: [
+              ...chatPending.slice(0, pendingIndex),
+              ...chatPending.slice(pendingIndex + 1),
+            ],
+          }
+        }
+      }
+
       return {
         messages: {
           ...state.messages,
           [chatId]: updatedMessages,
         },
+        pendingMessages,
       }
     })
   },
@@ -708,9 +828,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   handlePlanningStatusResult: (result: PlanningStatusResult) => {
-    const { chatId, reason, status } = result
+    const { chatId, reason, status, turnActive } = result
     const activeChatId = chatId || get().currentChatId
     if (!activeChatId) return
+    if (turnActive === true) {
+      get().finishWorking(activeChatId)
+      return
+    }
 
     set((state) => {
       const chatMessages = state.messages[activeChatId] ?? []
@@ -819,6 +943,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   messages: {},
 
+  pendingMessages: {},
+
+  queuePending: (chatId: string, content: string) => {
+    const pending: PendingMessage = {
+      content,
+      localId: uuid(),
+      sentAt: Date.now(),
+    }
+    set((state) => ({
+      pendingMessages: {
+        ...state.pendingMessages,
+        [chatId]: [...(state.pendingMessages[chatId] ?? []), pending],
+      },
+    }))
+  },
+
   sendingChatIds: new Set<string>(),
 
   sendMessage: (chatId: string, message: string) => {
@@ -849,6 +989,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       teamId,
     }
 
+    get().queuePending(chatId, message)
     set((state) => ({
       sendingChatIds: state.sendingChatIds.has(chatId)
         ? state.sendingChatIds

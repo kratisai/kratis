@@ -129,6 +129,16 @@ methods:
       - $ref: ./schemas/results/message_retract.schema.yaml
       - $ref: ./schemas/results/canvas.schema.yaml
       - $ref: ./schemas/results/planning_status.schema.yaml
+- name: chat.cancel
+  summary: Hard-cancel the active turn on a chat; returns an empty stream
+  x-kratis-direction: web-to-control-plane
+  x-kratis-message-kind: request
+  x-kratis-streaming: true
+  params:
+  - name: params
+    required: true
+    schema:
+      $ref: ./schemas/requests/chat_cancel.schema.yaml
 - name: execution.subscribe
   summary: Subscribe to an execution; replays persisted activities then streams execution events, correlated with the request id
   x-kratis-direction: web-to-control-plane

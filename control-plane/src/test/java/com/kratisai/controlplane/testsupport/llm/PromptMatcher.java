@@ -4,21 +4,25 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import org.jspecify.annotations.Nullable;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
+import reactor.core.publisher.Flux;
 
 public final class PromptMatcher {
     private final Predicate<Prompt> condition;
     private final Function<Prompt, List<ChatResponse>> responseSupplier;
+    private final @Nullable Function<Prompt, Flux<ChatResponse>> streamSupplier;
     private final int maxMatches;
     private int currentMatches; // default 0
 
     private PromptMatcher(Builder builder) {
         this.condition = builder.condition;
         this.responseSupplier = builder.responseSupplier;
+        this.streamSupplier = builder.streamSupplier;
         this.maxMatches = builder.maxMatches;
     }
 
@@ -41,6 +45,15 @@ public final class PromptMatcher {
         return null;
     }
 
+    /** Returns a custom stream when configured and matched; otherwise {@code null}. */
+    public @Nullable Flux<ChatResponse> getCustomStream(Prompt prompt) {
+        if (streamSupplier == null || !matches(prompt)) {
+            return null;
+        }
+        currentMatches++;
+        return streamSupplier.apply(prompt);
+    }
+
     public boolean isExhausted() {
         return currentMatches >= maxMatches;
     }
@@ -57,6 +70,7 @@ public final class PromptMatcher {
         private Predicate<Prompt> condition = p -> true;
         private Function<Prompt, List<ChatResponse>> responseSupplier =
                 p -> List.of(new ChatResponse(List.of(new Generation(new AssistantMessage("{}")))));
+        private @Nullable Function<Prompt, Flux<ChatResponse>> streamSupplier;
         private int maxMatches = Integer.MAX_VALUE;
 
         public Builder condition(Predicate<Prompt> condition) {
@@ -131,6 +145,11 @@ public final class PromptMatcher {
             this.responseSupplier = p -> {
                 throw ex;
             };
+            return this;
+        }
+
+        public Builder responseStream(Function<Prompt, Flux<ChatResponse>> supplier) {
+            this.streamSupplier = supplier;
             return this;
         }
 

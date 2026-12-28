@@ -10,24 +10,29 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.kratisai.controlplane.agentloop.AgentActivityListener;
+import com.kratisai.controlplane.agentloop.ReActLoopCancelledException;
 import com.kratisai.controlplane.agentloop.ReActLoopPausedException;
 import com.kratisai.controlplane.api.wsdto.ClientPayload;
+import com.kratisai.controlplane.api.wsdto.MessageRole;
 import com.kratisai.controlplane.config.PlanningProperties;
 import com.kratisai.controlplane.model.ChatUsageSession;
 import com.kratisai.controlplane.model.LlmUsage;
 import com.kratisai.controlplane.model.ModelProvider;
 import com.kratisai.controlplane.model.ProviderType;
 import com.kratisai.controlplane.repository.ModelProviderRepository;
+import com.kratisai.controlplane.service.ActiveTurn;
 import com.kratisai.controlplane.service.ChatFluxRegistry;
 import com.kratisai.controlplane.service.ChatModelFactory;
 import com.kratisai.controlplane.service.ChatService;
 import com.kratisai.controlplane.service.ChatTurnEventService;
 import com.kratisai.controlplane.service.ChatUsageSessionService;
 import com.kratisai.controlplane.service.LiteLLMProvisioningService;
+import com.kratisai.controlplane.service.QueuedPrompt;
 import com.kratisai.controlplane.testsupport.PlanningTestStubs;
 import com.kratisai.controlplane.testsupport.llm.FakeChatModel;
 import com.kratisai.controlplane.testsupport.llm.PromptMatcher;
@@ -41,8 +46,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,6 +80,14 @@ class PlanningAgentServiceTest {
         ObjectProvider<AgentActivityListener> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(null);
         return provider;
+    }
+
+    private static Flux<ClientPayload.ChatStreamPayload> started(PlanningAgentService.Submission submission) {
+        return switch (submission) {
+            case PlanningAgentService.Submission.Started started -> started.flux();
+            case PlanningAgentService.Submission.Queued ignored ->
+                throw new AssertionError("Expected a started turn but prompt was queued");
+        };
     }
 
     private ModelProviderRepository modelProviderRepository;
@@ -121,6 +137,307 @@ class PlanningAgentServiceTest {
                 Runnable::run,
                 mockAgentActivityListenerProvider(),
                 chatTurnEventService);
+    }
+
+    @Test
+    void submitPrompt_providerMissing_releasesAndCompletesClaimedTurnStream() {
+        UUID teamId = UUID.randomUUID();
+        UUID providerId = UUID.randomUUID();
+        UUID chatId = UUID.randomUUID();
+        when(modelProviderRepository.findByTeamIdAndId(teamId, providerId)).thenReturn(Optional.empty());
+        ChatFluxRegistry.TurnCapture capture = chatFluxRegistry.captureTurns(chatId);
+
+        assertThatThrownBy(() -> planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "Hello"))
+                .isInstanceOf(PlanningAgentService.LlmProviderNotFoundException.class);
+
+        ChatFluxRegistry.CaptureSnapshot snapshot = capture.close();
+        assertThat(snapshot.active()).isNull();
+        assertThat(snapshot.turns()).hasSize(1);
+        List<ClientPayload.ChatStreamPayload> received = new ArrayList<>();
+        AtomicBoolean completed = new AtomicBoolean();
+        snapshot.turns().getFirst().flux().subscribe(received::add, error -> {}, () -> completed.set(true));
+        assertThat(completed).isTrue();
+        assertThat(received).singleElement().isInstanceOfSatisfying(ClientPayload.CompleteResult.class, complete -> {
+            assertThat(complete.chatId()).isEqualTo(chatId);
+            assertThat(complete.messageId()).isNull();
+            assertThat(complete.turnActive()).isFalse();
+        });
+    }
+
+    @Test
+    void continuePlanning_providerInactive_releasesAndCompletesClaimedTurnStream() {
+        UUID teamId = UUID.randomUUID();
+        UUID providerId = UUID.randomUUID();
+        UUID chatId = UUID.randomUUID();
+        ModelProvider provider = new ModelProvider("TestProvider", ProviderType.OPENAI, "key", "url");
+        provider.setActive(false);
+        when(modelProviderRepository.findByTeamIdAndId(teamId, providerId)).thenReturn(Optional.of(provider));
+        ChatFluxRegistry.TurnCapture capture = chatFluxRegistry.captureTurns(chatId);
+
+        assertThatThrownBy(() ->
+                        planningAgentService.continuePlanning(teamId, providerId, "gpt-4o", chatId, "directive", null))
+                .isInstanceOf(PlanningAgentService.LlmProviderInactiveException.class);
+
+        ChatFluxRegistry.CaptureSnapshot snapshot = capture.close();
+        assertThat(snapshot.active()).isNull();
+        assertThat(snapshot.turns()).hasSize(1);
+        List<ClientPayload.ChatStreamPayload> received = new ArrayList<>();
+        AtomicBoolean completed = new AtomicBoolean();
+        snapshot.turns().getFirst().flux().subscribe(received::add, error -> {}, () -> completed.set(true));
+        assertThat(completed).isTrue();
+        assertThat(received).singleElement().isInstanceOfSatisfying(ClientPayload.CompleteResult.class, complete -> {
+            assertThat(complete.chatId()).isEqualTo(chatId);
+            assertThat(complete.messageId()).isNull();
+            assertThat(complete.turnActive()).isFalse();
+        });
+    }
+
+    @Test
+    void submitPrompt_secondWhileActive_isQueuedWithoutProviderOrPersistence() throws Exception {
+        UUID teamId = UUID.randomUUID();
+        UUID providerId = UUID.randomUUID();
+        UUID chatId = UUID.randomUUID();
+        stubProvider(teamId, providerId, chatId);
+        PlanningAgentLoop mockLoop = captureLoop();
+        CountDownLatch loopEntered = new CountDownLatch(1);
+        CountDownLatch releaseLoop = new CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(invocation -> {
+                    loopEntered.countDown();
+                    assertThat(releaseLoop.await(5, TimeUnit.SECONDS)).isTrue();
+                    return null;
+                })
+                .when(mockLoop)
+                .run(any(), any(), any());
+
+        CountDownLatch completed = new CountDownLatch(1);
+        started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "first"))
+                .subscribe(payload -> {}, error -> completed.countDown(), completed::countDown);
+        assertThat(loopEntered.await(3, TimeUnit.SECONDS)).isTrue();
+
+        UUID otherProviderId = UUID.randomUUID();
+        PlanningAgentService.Submission second =
+                planningAgentService.submitPrompt(teamId, otherProviderId, "gpt-5", chatId, "second");
+
+        assertThat(second).isInstanceOf(PlanningAgentService.Submission.Queued.class);
+        verify(modelProviderRepository, times(1)).findByTeamIdAndId(teamId, providerId);
+        verify(modelProviderRepository, never()).findByTeamIdAndId(teamId, otherProviderId);
+        verify(chatService, times(1)).saveUserMessage(chatId, "first");
+        verify(chatService, never()).saveUserMessage(chatId, "second");
+        verify(chatModelFactory, times(1)).createChatModelViaLiteLLM(any(), any(), any(), eq(true));
+        verify(chatUsageSessionService, times(1)).getOrCreateActiveSession(any(UUID.class), anyString(), anyString());
+
+        chatFluxRegistry.active(chatId).cancel();
+        releaseLoop.countDown();
+        assertThat(completed.await(3, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void submitPrompt_queuedPromptStartsSuccessorWithOwnProviderAndModel() throws Exception {
+        UUID teamId = UUID.randomUUID();
+        UUID providerId = UUID.randomUUID();
+        UUID successorProviderId = UUID.randomUUID();
+        UUID chatId = UUID.randomUUID();
+        ModelProvider provider = new ModelProvider("TestProvider", ProviderType.OPENAI, "key", "url");
+        ModelProvider successorProvider = new ModelProvider("OtherProvider", ProviderType.OPENAI, "key", "url");
+        when(modelProviderRepository.findByTeamIdAndId(teamId, providerId)).thenReturn(Optional.of(provider));
+        when(modelProviderRepository.findByTeamIdAndId(teamId, successorProviderId))
+                .thenReturn(Optional.of(successorProvider));
+        when(liteLLMProvisioningService.buildLiteLLMModelName(any(), any()))
+                .thenAnswer(invocation -> "litellm-" + invocation.getArgument(1));
+        stubUsageSession(chatId, "gpt-4o", "litellm-gpt-4o");
+        stubUsageSession(chatId, "gpt-5", "litellm-gpt-5");
+        when(chatService.saveUserMessage(chatId, "second")).thenReturn("row-second");
+        when(chatModelFactory.createChatModelViaLiteLLM(any(), any(), any(), eq(true)))
+                .thenReturn(mock(ChatModel.class));
+
+        PlanningAgentLoop mockLoop = captureLoop();
+        AtomicInteger runs = new AtomicInteger();
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch successorEntered = new CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(invocation -> {
+                    if (runs.incrementAndGet() == 1) {
+                        firstEntered.countDown();
+                        assertThat(releaseFirst.await(5, TimeUnit.SECONDS)).isTrue();
+                    } else {
+                        successorEntered.countDown();
+                    }
+                    return null;
+                })
+                .when(mockLoop)
+                .run(any(), any(), any());
+
+        List<ClientPayload.ChatStreamPayload> firstStream = new CopyOnWriteArrayList<>();
+        CountDownLatch firstCompleted = new CountDownLatch(1);
+        started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "first"))
+                .subscribe(firstStream::add, error -> firstCompleted.countDown(), firstCompleted::countDown);
+        assertThat(firstEntered.await(3, TimeUnit.SECONDS)).isTrue();
+
+        PlanningAgentService.Submission second =
+                planningAgentService.submitPrompt(teamId, successorProviderId, "gpt-5", chatId, "second");
+
+        assertThat(second).isInstanceOf(PlanningAgentService.Submission.Queued.class);
+        verify(modelProviderRepository, never()).findByTeamIdAndId(teamId, successorProviderId);
+        verify(chatService, never()).saveUserMessage(chatId, "second");
+
+        releaseFirst.countDown();
+        assertThat(successorEntered.await(3, TimeUnit.SECONDS)).isTrue();
+        assertThat(firstCompleted.await(3, TimeUnit.SECONDS)).isTrue();
+
+        verify(modelProviderRepository, times(1)).findByTeamIdAndId(teamId, successorProviderId);
+        verify(chatService, times(1)).saveUserMessage(chatId, "second");
+        verify(chatUsageSessionService, times(1)).getOrCreateActiveSession(chatId, "gpt-5", "litellm-gpt-5");
+        verify(mockLoop, times(2)).run(any(), any(), any());
+        assertThat(firstStream)
+                .anyMatch(p -> p instanceof ClientPayload.MessageResult message
+                        && message.role() == MessageRole.USER
+                        && message.content().equals("second"));
+        assertThat(firstStream)
+                .filteredOn(ClientPayload.CompleteResult.class::isInstance)
+                .map(ClientPayload.CompleteResult.class::cast)
+                .satisfiesExactly(
+                        complete -> assertThat(complete.turnActive()).isTrue(),
+                        complete -> assertThat(complete.turnActive()).isFalse());
+    }
+
+    @Test
+    void execute_handoverAfterError_marksOldErrorSupersededAndStartsSuccessor() throws Exception {
+        UUID teamId = UUID.randomUUID();
+        UUID providerId = UUID.randomUUID();
+        UUID chatId = UUID.randomUUID();
+        ModelProvider provider = new ModelProvider("TestProvider", ProviderType.OPENAI, "key", "url");
+        when(modelProviderRepository.findByTeamIdAndId(teamId, providerId)).thenReturn(Optional.of(provider));
+        when(liteLLMProvisioningService.buildLiteLLMModelName(any(), any())).thenReturn("litellm-gpt-4o");
+        stubUsageSession(chatId, "gpt-4o", "litellm-gpt-4o");
+        when(chatService.saveUserMessage(chatId, "second")).thenReturn("row-second");
+        when(chatModelFactory.createChatModelViaLiteLLM(any(), any(), any(), eq(true)))
+                .thenReturn(mock(ChatModel.class));
+
+        PlanningAgentLoop mockLoop = captureLoop();
+        AtomicInteger runs = new AtomicInteger();
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch successorEntered = new CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(invocation -> {
+                    if (runs.incrementAndGet() == 1) {
+                        firstEntered.countDown();
+                        assertThat(releaseFirst.await(5, TimeUnit.SECONDS)).isTrue();
+                        throw new RuntimeException("old failure");
+                    }
+                    successorEntered.countDown();
+                    return null;
+                })
+                .when(mockLoop)
+                .run(any(), any(), any());
+
+        List<ClientPayload.ChatStreamPayload> stream = new CopyOnWriteArrayList<>();
+        CountDownLatch completed = new CountDownLatch(1);
+        started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "first"))
+                .subscribe(stream::add, error -> completed.countDown(), completed::countDown);
+        assertThat(firstEntered.await(3, TimeUnit.SECONDS)).isTrue();
+
+        PlanningAgentService.Submission second =
+                planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "second");
+        assertThat(second).isInstanceOf(PlanningAgentService.Submission.Queued.class);
+
+        releaseFirst.countDown();
+        assertThat(successorEntered.await(3, TimeUnit.SECONDS)).isTrue();
+        assertThat(completed.await(3, TimeUnit.SECONDS)).isTrue();
+
+        assertThat(stream)
+                .filteredOn(ClientPayload.ChatErrorResult.class::isInstance)
+                .map(ClientPayload.ChatErrorResult.class::cast)
+                .singleElement()
+                .satisfies(error -> {
+                    assertThat(error.message())
+                            .isEqualTo("An unexpected error occurred while processing your request.");
+                    assertThat(error.turnActive()).isTrue();
+                });
+        assertThat(stream)
+                .filteredOn(ClientPayload.CompleteResult.class::isInstance)
+                .map(ClientPayload.CompleteResult.class::cast)
+                .satisfiesExactly(
+                        complete -> assertThat(complete.turnActive()).isTrue(),
+                        complete -> assertThat(complete.turnActive()).isFalse());
+    }
+
+    @Test
+    void execute_cancel_clearsQueueDeletesPromptRowAndEmitsTurnActiveFalse() throws Exception {
+        UUID teamId = UUID.randomUUID();
+        UUID providerId = UUID.randomUUID();
+        UUID chatId = UUID.randomUUID();
+        stubProvider(teamId, providerId, chatId);
+        when(chatService.saveUserMessage(chatId, "cancel me")).thenReturn("row-1");
+        PlanningAgentLoop mockLoop = captureLoop();
+        CountDownLatch loopEntered = new CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(invocation -> {
+                    ActiveTurn activeTurn = invocation.getArgument(2);
+                    loopEntered.countDown();
+                    activeTurn.cancelSignal().blockFirst(Duration.ofSeconds(5));
+                    throw new ReActLoopCancelledException("cancelled");
+                })
+                .when(mockLoop)
+                .run(any(), any(), any());
+
+        List<ClientPayload.ChatStreamPayload> received = new CopyOnWriteArrayList<>();
+        CountDownLatch completed = new CountDownLatch(1);
+        started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "cancel me"))
+                .subscribe(received::add, error -> completed.countDown(), completed::countDown);
+        assertThat(loopEntered.await(3, TimeUnit.SECONDS)).isTrue();
+        ActiveTurn active = chatFluxRegistry.active(chatId);
+        assertThat(active).isNotNull();
+        assertThat(active.enqueue(new QueuedPrompt(teamId, providerId, "gpt-4o", "queued steer")))
+                .isTrue();
+        active.trackUserRowId("row-steer");
+
+        active.cancel();
+
+        assertThat(completed.await(3, TimeUnit.SECONDS)).isTrue();
+        verify(chatService).deleteMessage(chatId, "row-1");
+        verify(chatService).deleteMessage(chatId, "row-steer");
+        assertThat(chatFluxRegistry.containsKey(chatId)).isFalse();
+        assertThat(received)
+                .anyMatch(p -> p instanceof ClientPayload.MessageResult message
+                        && message.role() == MessageRole.USER
+                        && message.content().equals("cancel me")
+                        && message.messageId().equals("row-1"));
+        assertThat(received)
+                .filteredOn(ClientPayload.CompleteResult.class::isInstance)
+                .map(ClientPayload.CompleteResult.class::cast)
+                .singleElement()
+                .satisfies(complete -> assertThat(complete.turnActive()).isFalse());
+    }
+
+    @Test
+    void continuePlanning_whileTurnActive_throwsTurnAlreadyActive() throws Exception {
+        UUID teamId = UUID.randomUUID();
+        UUID providerId = UUID.randomUUID();
+        UUID chatId = UUID.randomUUID();
+        stubProvider(teamId, providerId, chatId);
+        PlanningAgentLoop mockLoop = captureLoop();
+        CountDownLatch loopEntered = new CountDownLatch(1);
+        CountDownLatch releaseLoop = new CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(invocation -> {
+                    loopEntered.countDown();
+                    assertThat(releaseLoop.await(5, TimeUnit.SECONDS)).isTrue();
+                    return null;
+                })
+                .when(mockLoop)
+                .run(any(), any(), any());
+
+        CountDownLatch completed = new CountDownLatch(1);
+        started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "first"))
+                .subscribe(payload -> {}, error -> completed.countDown(), completed::countDown);
+        assertThat(loopEntered.await(3, TimeUnit.SECONDS)).isTrue();
+
+        assertThatThrownBy(() ->
+                        planningAgentService.continuePlanning(teamId, providerId, "gpt-4o", chatId, "directive", null))
+                .isInstanceOf(PlanningAgentService.TurnAlreadyActiveException.class)
+                .hasMessage("A turn is already running");
+        verify(mockLoop, times(1)).run(any(), any(), any());
+
+        releaseLoop.countDown();
+        assertThat(completed.await(3, TimeUnit.SECONDS)).isTrue();
     }
 
     @Test
@@ -184,7 +501,7 @@ class PlanningAgentServiceTest {
 
         PlanningAgentLoop mockLoop = mock(PlanningAgentLoop.class);
         org.mockito.Mockito.doAnswer(invocation -> {
-                    PlanningStream stream = invocation.getArgument(2);
+                    ActiveTurn stream = invocation.getArgument(2);
                     stream.emitNext(new ClientPayload.MessageChunkResult(chatId, "msg-1", 1, "Chunk 1 "));
                     agentStarted.countDown();
                     assertThat(releaseAgent.await(3, TimeUnit.SECONDS)).isTrue();
@@ -199,7 +516,7 @@ class PlanningAgentServiceTest {
         orchestrationLoopField.set(planningAgentService, mockLoop);
 
         Flux<ClientPayload.ChatStreamPayload> flux =
-                planningAgentService.streamMessage(teamId, providerId, "gpt-4o", chatId, "Hello");
+                started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "Hello"));
 
         Disposable firstSubscription = flux.subscribe();
         assertThat(agentStarted.await(3, TimeUnit.SECONDS)).isTrue();
@@ -259,8 +576,7 @@ class PlanningAgentServiceTest {
                 .publishTurnCompleted(teamId, chatId);
 
         CountDownLatch completed = new CountDownLatch(1);
-        planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", chatId, "Hello")
+        started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "Hello"))
                 .subscribe(payload -> {}, error -> completed.countDown(), completed::countDown);
 
         assertThat(completed.await(3, TimeUnit.SECONDS)).isTrue();
@@ -354,7 +670,7 @@ class PlanningAgentServiceTest {
         orchestrationLoopField.set(planningAgentService, mockLoop);
 
         Flux<ClientPayload.ChatStreamPayload> flux =
-                planningAgentService.streamMessage(teamId, providerId, "gpt-4o", chatId, "Hello");
+                started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "Hello"));
 
         List<ClientPayload.ChatStreamPayload> received = new ArrayList<>();
         CountDownLatch completeLatch = new CountDownLatch(1);
@@ -404,7 +720,7 @@ class PlanningAgentServiceTest {
         orchestrationLoopField.set(planningAgentService, mockLoop);
 
         Flux<ClientPayload.ChatStreamPayload> flux =
-                planningAgentService.streamMessage(teamId, providerId, "gpt-4o", chatId, "Hello");
+                started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "Hello"));
 
         List<ClientPayload.ChatStreamPayload> received = new ArrayList<>();
         CountDownLatch completeLatch = new CountDownLatch(1);
@@ -446,8 +762,7 @@ class PlanningAgentServiceTest {
                 .when(mockLoop)
                 .run(any(), any(), any());
 
-        planningAgentService
-                .streamMessage(teamId, providerId, "gpt-4o", chatId, "Hello")
+        started(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "Hello"))
                 .subscribe();
 
         assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
@@ -544,6 +859,15 @@ class PlanningAgentServiceTest {
     @Test
     void growBudget_saturatesAtIntegerMax() {
         assertThat(PlanningAgentService.growBudget(Integer.MAX_VALUE)).isEqualTo(Integer.MAX_VALUE);
+    }
+
+    private void stubUsageSession(UUID chatId, String modelName, String litellmModelName) {
+        ChatUsageSession session = mock(ChatUsageSession.class);
+        LlmUsage usage = mock(LlmUsage.class);
+        when(usage.getVirtualKey()).thenReturn("vk-123");
+        when(session.getUsage()).thenReturn(usage);
+        when(chatUsageSessionService.getOrCreateActiveSession(chatId, modelName, litellmModelName))
+                .thenReturn(session);
     }
 
     private void stubProvider(UUID teamId, UUID providerId, UUID chatId) {

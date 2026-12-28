@@ -21,4 +21,6 @@ properties:
     format: uuid
   messageCount:
     type: integer
+  turnActive:
+    type: boolean
 additionalProperties: true

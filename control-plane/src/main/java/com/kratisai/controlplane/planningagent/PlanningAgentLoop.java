@@ -7,6 +7,9 @@ import com.kratisai.controlplane.api.wsdto.ClientPayload;
 import com.kratisai.controlplane.api.wsdto.ClientPayloadType;
 import com.kratisai.controlplane.api.wsdto.MessageRole;
 import com.kratisai.controlplane.planningagent.telemetry.TelemetryEvent;
+import com.kratisai.controlplane.service.ActiveTurn;
+import com.kratisai.controlplane.service.ChatService;
+import com.kratisai.controlplane.service.QueuedPrompt;
 import com.kratisai.controlplane.service.ScratchpadService;
 import com.kratisai.controlplane.validation.MermaidDiagramValidator;
 import com.kratisai.controlplane.validation.mermaid.MermaidDiagramRepairer;
@@ -38,6 +41,7 @@ public class PlanningAgentLoop {
 
     private final ChatMemory chatMemory;
     private final ScratchpadService scratchpadService;
+    private final ChatService chatService;
     private final ToolCallback[] toolCallbacks;
     private final Executor toolExecutor;
     private final Executor mermaidRepairExecutor;
@@ -49,6 +53,7 @@ public class PlanningAgentLoop {
     public PlanningAgentLoop(
             ChatMemory chatMemory,
             ScratchpadService scratchpadService,
+            ChatService chatService,
             ToolCallback[] toolCallbacks,
             Executor toolExecutor,
             Executor mermaidRepairExecutor,
@@ -58,6 +63,7 @@ public class PlanningAgentLoop {
             AgentActivityListener agentActivityListener) {
         this.chatMemory = chatMemory;
         this.scratchpadService = scratchpadService;
+        this.chatService = chatService;
         this.toolCallbacks = toolCallbacks;
         this.toolExecutor = toolExecutor;
         this.mermaidRepairExecutor = mermaidRepairExecutor;
@@ -68,7 +74,8 @@ public class PlanningAgentLoop {
     }
 
     /** Run the ReAct loop for a chat. Emits chat stream payload chunks to the turn's stream. */
-    public void run(ChatClient chatClient, PlanningContext context, PlanningStream stream) {
+    public void run(ChatClient chatClient, PlanningContext context, ActiveTurn turn) {
+        PlanningStream stream = new PlanningStream(turn);
         List<Message> history = new ArrayList<>();
         history.add(new SystemMessage(systemPrompt()));
 
@@ -88,7 +95,9 @@ public class PlanningAgentLoop {
         String output = ReActLoop.text(chatClient, toolCallbacks)
                 .maxIterations(context.maxIterations())
                 .executor(toolExecutor)
-                .turnFeedbackSupplier(() -> scratchpadFeedback(context.chatId()))
+                .turnFeedbackSupplier(() ->
+                        compose(scratchpadFeedback(context.chatId()), queueFeedback(context.chatId(), turn, stream)))
+                .cancelSignal(turn.cancelSignal())
                 .onThought((attempt, text) ->
                         emitTelemetry(stream, context.chatId(), attempt, new TelemetryEvent.Thought(text)))
                 .onAnswerChunk((attempt, text) -> emitToSink(
@@ -103,11 +112,17 @@ public class PlanningAgentLoop {
                         new ClientPayload.MessageRetractResult(context.chatId(), context.messageId(), attempt)))
                 .run(history, toolContext);
 
+        if (turn.isCancelled()) {
+            return;
+        }
         if (output == null) {
             log.warn("Agent: No assistant response.");
             return;
         }
         String finalOutput = finalizeMermaidOutput(chatClient, output);
+        if (turn.isCancelled()) {
+            return;
+        }
         if (!finalOutput.equals(output)) {
             emitToSink(
                     stream,
@@ -185,6 +200,54 @@ public class PlanningAgentLoop {
                 log.warn("Agent activity listener failed for chat {}", chatId, e);
             }
         }
+    }
+
+    static String compose(String... parts) {
+        StringBuilder composed = new StringBuilder();
+        for (String part : parts) {
+            if (part == null || part.isBlank()) {
+                continue;
+            }
+            if (!composed.isEmpty()) {
+                composed.append('\n');
+            }
+            composed.append(part.strip());
+        }
+        return composed.toString();
+    }
+
+    private String queueFeedback(UUID chatId, ActiveTurn turn, PlanningStream stream) {
+        List<QueuedPrompt> drained = turn.drainPending();
+        if (drained.isEmpty()) {
+            return "";
+        }
+        StringBuilder guidance = new StringBuilder(
+                "The user changed the instruction while you were working. Adapt your next action and remaining work to this guidance from now on.");
+        for (QueuedPrompt prompt : drained) {
+            try {
+                String messageId = chatService.saveUserMessage(chatId, prompt.message());
+                if (messageId != null) {
+                    turn.trackUserRowId(messageId);
+                    emitToSink(
+                            stream,
+                            chatId,
+                            new ClientPayload.MessageResult(
+                                    ClientPayloadType.MESSAGE,
+                                    prompt.message(),
+                                    chatId,
+                                    messageId,
+                                    MessageRole.USER,
+                                    Instant.now().toString()));
+                }
+            } catch (RuntimeException e) {
+                log.warn(
+                        "Failed to persist or emit steering prompt for chat {}; continuing with guidance only",
+                        chatId,
+                        e);
+            }
+            guidance.append("\n<user_guidance>\n").append(prompt.message()).append("\n</user_guidance>");
+        }
+        return guidance.toString();
     }
 
     private String scratchpadFeedback(UUID chatId) {

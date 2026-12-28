@@ -87,6 +87,7 @@ describe('DesignStageView', () => {
           },
         ],
       },
+      pendingMessages: {},
       sendingChatIds: new Set<string>(),
     })
   })
@@ -602,6 +603,55 @@ describe('DesignStageView', () => {
       // The optimistic user message hides the shortcut again.
       expect(screen.queryByTestId('plan-shortcut')).not.toBeInTheDocument()
     })
+  })
+
+  it('renders pending messages at the bottom and not in the ordered transcript', () => {
+    useChatStore.setState({
+      pendingMessages: {
+        'chat-1': [{ content: 'Pending steer', localId: 'pending-1', sentAt: Date.now() }],
+      },
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DesignStageView chatId="chat-1" />
+      </QueryClientProvider>,
+    )
+
+    const pending = screen.getByTestId('pending-message')
+    expect(pending).toHaveTextContent('Pending steer')
+    expect(pending).toHaveClass('opacity-60')
+    const existing = screen.getByText('Let us build auth refresh flow')
+    expect(
+      existing.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(useChatStore.getState().messages['chat-1']).toHaveLength(1)
+  })
+
+  it('stops the active turn from the composer Stop button', async () => {
+    const user = userEvent.setup()
+    const sendSpy = vi.fn()
+    useWebSocketStore.setState({ isConnected: true, send: sendSpy })
+    useChatStore.setState({
+      pendingMessages: {
+        'chat-1': [{ content: 'Pending steer', localId: 'pending-1', sentAt: Date.now() }],
+      },
+      sendingChatIds: new Set(['chat-1']),
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DesignStageView chatId="chat-1" />
+      </QueryClientProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Stop agent' }))
+
+    expect(sendSpy).toHaveBeenCalledWith('chat.cancel', {
+      chatId: 'chat-1',
+      teamId: useAuthStore.getState().currentTeamId || undefined,
+    })
+    expect(screen.queryByTestId('pending-message')).not.toBeInTheDocument()
   })
 
   it('does not remount earlier messages or the canvas while a new chunk streams in', async () => {

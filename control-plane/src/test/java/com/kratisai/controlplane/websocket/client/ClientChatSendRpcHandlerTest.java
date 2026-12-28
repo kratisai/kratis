@@ -53,11 +53,23 @@ class ClientChatSendRpcHandlerTest {
 
     @Test
     void handle_successfulStream_returnsFlux() {
-        when(planningAgentService.streamMessage(teamId, providerId, "gpt-4o", chatId, "hello"))
-                .thenReturn(Flux.empty());
+        when(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "hello"))
+                .thenReturn(started(Flux.empty()));
 
         ClientRpcPayload.ChatSend params = new ClientRpcPayload.ChatSend(
                 "hello", teamId.toString(), providerId.toString(), "gpt-4o", chatId.toString());
+
+        StepVerifier.create(handler.handle("ws-1", 1, params)).verifyComplete();
+        verify(chatService).verifyChat(chatId, teamId);
+    }
+
+    @Test
+    void handle_queuedPrompt_returnsEmptyFlux() {
+        when(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "steer"))
+                .thenReturn(new PlanningAgentService.Submission.Queued());
+
+        ClientRpcPayload.ChatSend params = new ClientRpcPayload.ChatSend(
+                "steer", teamId.toString(), providerId.toString(), "gpt-4o", chatId.toString());
 
         StepVerifier.create(handler.handle("ws-1", 1, params)).verifyComplete();
         verify(chatService).verifyChat(chatId, teamId);
@@ -161,7 +173,7 @@ class ClientChatSendRpcHandlerTest {
 
     @Test
     void handle_providerNotFound_throwsProviderNotFoundError() {
-        when(planningAgentService.streamMessage(teamId, providerId, "gpt-4o", chatId, "hello"))
+        when(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "hello"))
                 .thenThrow(new PlanningAgentService.LlmProviderNotFoundException(providerId));
 
         ClientRpcPayload.ChatSend params = new ClientRpcPayload.ChatSend(
@@ -175,7 +187,7 @@ class ClientChatSendRpcHandlerTest {
 
     @Test
     void handle_providerInactive_throwsProviderInactiveError() {
-        when(planningAgentService.streamMessage(teamId, providerId, "gpt-4o", chatId, "hello"))
+        when(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "hello"))
                 .thenThrow(new PlanningAgentService.LlmProviderInactiveException(providerId));
 
         ClientRpcPayload.ChatSend params = new ClientRpcPayload.ChatSend(
@@ -190,8 +202,8 @@ class ClientChatSendRpcHandlerTest {
     @Test
     void handle_streamError_emitsRpcErrorWithChatId() {
         RuntimeException error = new RuntimeException("stream failed");
-        when(planningAgentService.streamMessage(teamId, providerId, "gpt-4o", chatId, "hello"))
-                .thenReturn(Flux.error(error));
+        when(planningAgentService.submitPrompt(teamId, providerId, "gpt-4o", chatId, "hello"))
+                .thenReturn(started(Flux.error(error)));
 
         ClientRpcPayload.ChatSend params = new ClientRpcPayload.ChatSend(
                 "hello", teamId.toString(), providerId.toString(), "gpt-4o", chatId.toString());
@@ -204,6 +216,11 @@ class ClientChatSendRpcHandlerTest {
                     assertThat(rpc.error().data().toString()).contains(chatId.toString());
                 })
                 .verify();
+    }
+
+    private static PlanningAgentService.Submission started(
+            Flux<com.kratisai.controlplane.api.wsdto.ClientPayload.ChatStreamPayload> flux) {
+        return new PlanningAgentService.Submission.Started(flux);
     }
 
     @Test

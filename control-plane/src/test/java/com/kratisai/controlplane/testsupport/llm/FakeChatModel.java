@@ -83,6 +83,11 @@ public class FakeChatModel implements ChatModel {
         Throwable error;
         try {
             for (PromptMatcher matcher : matchers) {
+                Flux<ChatResponse> customStream = matcher.getCustomStream(prompt);
+                if (customStream != null) {
+                    invocations.add(new Invocation(prompt, this.lastModelName, null, null));
+                    return customStream;
+                }
                 chunks = matcher.getResponses(prompt);
                 if (chunks != null) {
                     ChatResponse fullResponse = aggregateResponses(chunks);
