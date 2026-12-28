@@ -151,6 +151,22 @@ class SemanticIndexingServiceTest {
     }
 
     @Test
+    void indexBatch_guardsTeamResolvedFromBatchNotParameter() {
+        Team batchTeam = new Team("Batch Team", "batch");
+        Repository repository =
+                new Repository("Batch Repo", "https://example.invalid/batch.git", "main", RepositoryType.GENERIC);
+        repository.setTeam(batchTeam);
+        batch.setRepository(repository);
+        when(wikiPageRepository.findByBatchId(any())).thenReturn(List.of());
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> semanticIndexingService.indexBatch(batch, team))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Embedding models are required for Semantic Indexing.");
+
+        verify(embeddingModelFactory, org.mockito.Mockito.never()).createEmbeddingModelViaLiteLLM(any(), any(), any());
+    }
+
+    @Test
     void indexBatch_throwsExceptionWhenNoEmbeddingProviderConfigured() {
         // Given: A team with no embedding provider configured
         team.setEmbeddingProvider(null);
