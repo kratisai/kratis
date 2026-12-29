@@ -53,6 +53,21 @@ public final class ActiveTaskPrompt {
     private static final String TOOL_GUIDANCE = "Prefer task-specific tools over ad-hoc scripting: check available "
             + "skills and platform tools before writing generic shell.";
 
+    private static final String PUBLISH_GUIDANCE = """
+            ## PUBLISH (platform, immutable)
+
+            Publishing is not a command you run. It happens after your turn is complete.
+
+            - End the turn when the workspace is ready to publish. Write the report, stop all tool calls, and finish your response.
+            - A publish takes the workspace as it is. Stop only at a state that you are willing to publish.
+            - To ask the user a question, use a HITL question or permission request. The turn stays open and no publish happens.
+            - Do not push the branch or open a pull request yourself. The platform owns publishing.
+            - You do not have to commit. A publish commits the whole change set for you.
+            - A publish happens after your turn completes, never inside it. Do not poll `kratis-pr status` for the publish that
+              your turn will trigger.
+            - When a base-branch conflict or a failed check comes back to you, fix it, verify it, and end the turn again.
+            """;
+
     private ActiveTaskPrompt() {}
 
     public static String withTaskPointer(String promptText, String activeTaskPath) {
@@ -120,6 +135,8 @@ public final class ActiveTaskPrompt {
                  - Never commit report artifacts. `.kratis/` is git-excluded.
                  - Do not end the task without the report. A report with no evidence is
                 correct only when the task produced nothing to show.
+                 - End the turn when the workspace is ready to publish. Read the PUBLISH \
+                section of the task copy.
 
                 ### User Task follows - use the above structure to fully deliver this task
                 =====================================
@@ -184,6 +201,8 @@ public final class ActiveTaskPrompt {
                 - Claim a share only after `kratis-share` exits 0 and prints a URL.
                 - Never commit report artifacts. `.kratis/` is git-excluded.
 
+                %s
+
                 <!-- kratis:task:%s -->
 
                 %s
@@ -211,6 +230,7 @@ public final class ActiveTaskPrompt {
                         DOCKER_GUIDANCE,
                         OUTPUT_GUIDANCE,
                         TOOL_GUIDANCE,
+                        PUBLISH_GUIDANCE,
                         canvasHash,
                         AGENT_SCRATCH_HEADING);
     }

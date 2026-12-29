@@ -566,6 +566,28 @@ func TestPrCLI_UnknownSubcommandsPointAtConsult(t *testing.T) {
 	}
 }
 
+func TestPrCLI_PublishIntentPointsAtEndingTheTurn(t *testing.T) {
+	for _, subcmd := range []string{"publish", "push", "end-turn", "exit"} {
+		var stdout, stderr bytes.Buffer
+		code := RunPrCLI([]string{subcmd}, &stdout, &stderr)
+		if code != 2 {
+			t.Errorf("%s: exit code = %d, want 2", subcmd, code)
+		}
+		if !strings.Contains(stderr.String(), "turn completes") {
+			t.Errorf("%s: expected end-turn guidance on stderr, got: %q", subcmd, stderr.String())
+		}
+		if strings.Contains(stderr.String(), "kratis-pr consult") {
+			t.Errorf("%s: publish hint must not name consult, got: %q", subcmd, stderr.String())
+		}
+		if strings.Contains(stderr.String(), "Auto CI") {
+			t.Errorf("%s: publish hint must not name Auto CI, got: %q", subcmd, stderr.String())
+		}
+		if !printPrUsageLists(stderr.String()) {
+			t.Errorf("%s: expected usage listing after hint, got: %q", subcmd, stderr.String())
+		}
+	}
+}
+
 func printPrUsageLists(out string) bool {
 	return strings.Contains(out, "status") && strings.Contains(out, "activity") &&
 		strings.Contains(out, "show") && strings.Contains(out, "consult")

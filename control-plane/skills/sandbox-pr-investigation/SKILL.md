@@ -68,7 +68,9 @@ Never accept a review comment merely because it exists. Verify the claim against
 
 `kratis-pr consult` is how you reply to PR comments: it requires a human decision in the control plane, so you never post directly. Build one form covering all unanswered threads (one question per thread, `kind: "reply"` options from the item's reply metadata) and call `consult --message` describing the feedback and your evidence. Shell prefix rules and the topic allow-all mode cannot approve it. The control plane approves the `kratis-pr` command itself without a human. Wait for the answer to the consultation question, not for a command approval. If the user declines, the command exits non-zero. If the upstream credential is read-only, the provider returns an error.
 
-When Auto CI is enabled for the topic, commit your fixes and keep the workspace ready—the platform pushes updates to the existing pull request when your turn settles. Otherwise, fixes stay local and pushing follows the normal Kratis publish flow. Either way, posting replies to review threads still goes through `kratis-pr consult`.
+Pushing your fixes is not a separate step. A publish takes the workspace as it is and happens after your turn
+completes. End the turn when the fix is verified, and stop only at a state you are willing to publish. Do not push
+the branch yourself. Posting replies to review threads always goes through `kratis-pr consult`.
 
 ## Failures
 
