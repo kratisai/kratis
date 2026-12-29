@@ -3,6 +3,7 @@ package com.kratisai.controlplane.api.rest;
 import com.kratisai.controlplane.api.restdto.TeamSkillResponse;
 import com.kratisai.controlplane.api.restdto.UpdateTeamSkillRequest;
 import com.kratisai.controlplane.config.SecurityUtil;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.service.TeamSkillService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -71,7 +72,8 @@ public class TeamSkillController {
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(
             summary = "Upload a team skill",
-            description = "Uploads a .tar.gz skill archive containing SKILL.md with valid frontmatter")
+            description =
+                    "Uploads a .tar.gz skill archive containing SKILL.md with valid frontmatter. The scope parameter selects the AGENT or PLANNING scope and defaults to AGENT.")
     @ApiResponses({
         @ApiResponse(
                 responseCode = "201",
@@ -82,17 +84,19 @@ public class TeamSkillController {
         @ApiResponse(responseCode = "409", description = "Skill name already exists", content = @Content)
     })
     public ResponseEntity<TeamSkillResponse> uploadSkill(
-            @PathVariable UUID teamId, @RequestParam("file") MultipartFile file) {
+            @PathVariable UUID teamId,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "scope", defaultValue = "AGENT") SkillScope scope) {
         UUID userId = SecurityUtil.getCurrentUserId();
-        TeamSkillResponse created = teamSkillService.uploadSkill(userId, teamId, file);
+        TeamSkillResponse created = teamSkillService.uploadSkill(userId, teamId, file, scope);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
     @PutMapping("/{skillId}")
     @Operation(
-            summary = "Enable or disable a team skill",
+            summary = "Enable, disable, or change the scope of a team skill",
             description =
-                    "Enables or disables a team skill. Name and description come from SKILL.md; re-upload to change them.")
+                    "Updates a team skill's enabled flag and scope. Name and description come from SKILL.md; re-upload to change them.")
     @ApiResponses({
         @ApiResponse(
                 responseCode = "200",

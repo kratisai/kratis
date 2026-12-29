@@ -1,5 +1,6 @@
 package com.kratisai.controlplane.api.restdto;
 
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.model.TeamSkill;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
@@ -19,6 +20,9 @@ public record TeamSkillResponse(
         @Schema(description = "Whether the skill is available to executions")
         boolean enabled,
 
+        @Schema(description = "Agent scope that can use the skill")
+        SkillScope scope,
+
         @Schema(description = "Creation timestamp") Instant createdAt,
         @Schema(description = "Last update timestamp") Instant updatedAt) {
 
@@ -28,6 +32,7 @@ public record TeamSkillResponse(
                 skill.getName(),
                 skill.getDescription(),
                 skill.isEnabled(),
+                skill.getScope(),
                 skill.getCreatedAt(),
                 skill.getUpdatedAt());
     }

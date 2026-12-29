@@ -20,6 +20,7 @@ const mockSkill = {
   enabled: true,
   id: 'skill-1',
   name: 'lint',
+  scope: 'AGENT',
   updatedAt: '2026-09-06T12:00:00Z',
 }
 
@@ -58,12 +59,13 @@ describe('team-skill-api', () => {
     mockFetch.mockResolvedValueOnce({ json: async () => mockSkill, ok: true })
     const file = new File(['archive'], 'lint.tar.gz', { type: 'application/gzip' })
 
-    await expect(uploadTeamSkill('team-1', file)).resolves.toEqual(mockSkill)
+    await expect(uploadTeamSkill('team-1', file, 'PLANNING')).resolves.toEqual(mockSkill)
 
     const [, options] = mockFetch.mock.calls[0]
     expect(options.method).toBe('POST')
     expect(options.body).toBeInstanceOf(FormData)
     expect((options.body as FormData).get('file')).toBe(file)
+    expect((options.body as FormData).get('scope')).toBe('PLANNING')
     expect(options.headers).not.toHaveProperty('Content-Type')
     expect(options.headers.Authorization).toBe('Bearer mock-token')
   })

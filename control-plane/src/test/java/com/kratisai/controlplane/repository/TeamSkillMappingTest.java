@@ -3,6 +3,7 @@ package com.kratisai.controlplane.repository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.TeamSkill;
 import com.kratisai.controlplane.testsupport.SpringIntegrationTest;
@@ -106,6 +107,39 @@ class TeamSkillMappingTest {
         assertThat(teamSkillRepository.findByTeamIdAndEnabledTrue(team.getId()))
                 .extracting(TeamSkill::getName)
                 .containsExactly("enabled");
+    }
+
+    @Test
+    void scopeDefaultsToAgentAndEnabledScopeQueryFiltersByScope() {
+        Team team = teamRepository.save(new Team("Scope Team", "Scope query"));
+        TeamSkill defaultScope = teamSkill(team, "default-scope", true);
+        teamSkillRepository.save(defaultScope);
+        TeamSkill planning = teamSkill(team, "planning", true);
+        planning.setScope(SkillScope.PLANNING);
+        teamSkillRepository.save(planning);
+        TeamSkill disabledPlanning = teamSkill(team, "disabled-planning", false);
+        disabledPlanning.setScope(SkillScope.PLANNING);
+        teamSkillRepository.save(disabledPlanning);
+        entityManager.flush();
+        entityManager.clear();
+
+        TeamSkill loadedDefault = teamSkillRepository
+                .findByTeamIdAndName(team.getId(), "default-scope")
+                .orElseThrow();
+        assertThat(loadedDefault.getScope()).isEqualTo(SkillScope.AGENT);
+        assertThat(teamSkillRepository.findByTeamIdAndEnabledTrueAndScope(team.getId(), SkillScope.AGENT))
+                .extracting(TeamSkill::getName)
+                .containsExactly("default-scope");
+        assertThat(teamSkillRepository.findByTeamIdAndEnabledTrueAndScope(team.getId(), SkillScope.PLANNING))
+                .extracting(TeamSkill::getName)
+                .containsExactly("planning");
+
+        loadedDefault.setScope(SkillScope.PLANNING);
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(teamSkillRepository.findByTeamIdAndEnabledTrueAndScope(team.getId(), SkillScope.PLANNING))
+                .extracting(TeamSkill::getName)
+                .containsExactly("default-scope", "planning");
     }
 
     private static TeamSkill teamSkill(Team team, String name, boolean enabled) {

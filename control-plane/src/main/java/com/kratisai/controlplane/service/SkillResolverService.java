@@ -1,15 +1,18 @@
 package com.kratisai.controlplane.service;
 
 import com.kratisai.controlplane.config.InstanceProperties;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.model.TeamSkill;
 import com.kratisai.controlplane.repository.TeamSkillRepository;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -36,15 +39,16 @@ public class SkillResolverService {
     }
 
     /** Resolves platform-owned skills with Team &gt; Installation precedence. Repository skills are not included. */
-    public List<SkillDefinition> resolveCatalog(UUID teamId) {
+    public List<SkillDefinition> resolveCatalog(UUID teamId, SkillScope scope) {
+        Objects.requireNonNull(scope, "scope is required");
         Map<String, SkillDefinition> resolved = new LinkedHashMap<>();
-        putAll(resolved, scanInstallationSkills());
-        putAll(resolved, teamId != null ? loadTeamSkills(teamId) : List.of());
+        putAll(resolved, scanInstallationSkills(scope));
+        putAll(resolved, teamId != null ? loadTeamSkills(teamId, scope) : List.of());
         return sorted(resolved);
     }
 
-    private List<SkillDefinition> loadTeamSkills(UUID teamId) {
-        return teamSkillRepository.findByTeamIdAndEnabledTrue(teamId).stream()
+    private List<SkillDefinition> loadTeamSkills(UUID teamId, SkillScope scope) {
+        return teamSkillRepository.findByTeamIdAndEnabledTrueAndScope(teamId, scope).stream()
                 .map(this::toDefinition)
                 .flatMap(Optional::stream)
                 .toList();
@@ -67,12 +71,23 @@ public class SkillResolverService {
         }
     }
 
-    private List<SkillDefinition> scanInstallationSkills() {
+    private List<SkillDefinition> scanInstallationSkills(SkillScope scope) {
         String directory = instanceProperties.getSkillsDirectory();
         if (directory == null || directory.isBlank()) {
             return List.of();
         }
-        return scanSkillDirectory(Path.of(directory));
+        Path baseDirectory = Path.of(directory);
+        List<SkillDefinition> skills = new ArrayList<>();
+        skills.addAll(scanSkillDirectory(baseDirectory.resolve("shared")));
+        skills.addAll(scanSkillDirectory(baseDirectory.resolve(scopeDirectory(scope))));
+        return List.copyOf(skills);
+    }
+
+    private static String scopeDirectory(SkillScope scope) {
+        return switch (scope) {
+            case PLANNING -> "planning";
+            case AGENT -> "agent";
+        };
     }
 
     private List<SkillDefinition> scanSkillDirectory(Path directory) {

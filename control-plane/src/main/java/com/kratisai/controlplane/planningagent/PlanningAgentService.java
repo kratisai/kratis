@@ -25,6 +25,7 @@ import com.kratisai.controlplane.service.ChatUsageSessionService;
 import com.kratisai.controlplane.service.LiteLLMProvisioningService;
 import com.kratisai.controlplane.service.QueuedPrompt;
 import com.kratisai.controlplane.service.ScratchpadService;
+import com.kratisai.controlplane.service.SkillCatalogService;
 import com.kratisai.controlplane.validation.MermaidDiagramValidator;
 import com.kratisai.controlplane.validation.mermaid.MermaidDiagramRepairer;
 import com.kratisai.controlplane.validation.mermaid.MermaidNormalizer;
@@ -96,7 +97,9 @@ public class PlanningAgentService {
             WikiTool wikiTool,
             ScratchpadTool scratchpadTool,
             WebSearchTool webSearchTool,
+            SkillTool skillTool,
             ScratchpadService scratchpadService,
+            SkillCatalogService skillCatalogService,
             PlanningProperties planningProperties,
             ChatFluxRegistry chatFluxRegistry,
             MermaidNormalizer mermaidNormalizer,
@@ -119,8 +122,8 @@ public class PlanningAgentService {
         this.chatTurnEventService = chatTurnEventService;
         this.planningProperties = planningProperties;
 
-        ToolCallback[] toolCallbacks =
-                getWrappedTools(canvasTool, repositoryTool, dimensionTool, wikiTool, scratchpadTool, webSearchTool);
+        ToolCallback[] toolCallbacks = getWrappedTools(
+                canvasTool, repositoryTool, dimensionTool, wikiTool, scratchpadTool, webSearchTool, skillTool);
         this.orchestrationLoop = new PlanningAgentLoop(
                 chatMemory,
                 scratchpadService,
@@ -131,7 +134,8 @@ public class PlanningAgentService {
                 mermaidNormalizer,
                 mermaidDiagramValidator,
                 mermaidDiagramRepairer,
-                agentActivityListenerProvider.getIfAvailable());
+                agentActivityListenerProvider.getIfAvailable(),
+                skillCatalogService);
     }
 
     /** Add AgentThinking to our tool-callbacks * */

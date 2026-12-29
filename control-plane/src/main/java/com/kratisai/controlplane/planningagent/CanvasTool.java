@@ -72,12 +72,8 @@ public class CanvasTool {
 
     @KratisTool(
             name = "write_canvas",
-            description = "Create a new canvas document or fully overwrite an existing one. "
-                    + "A SPEC is a hand-off artifact for a sandbox agent to implement — not a note of your own next conversational step. "
-                    + "Write a SPEC only when the user wants work executed against a repository and enough ambiguity is resolved. "
-                    + "Formality may be high (API contracts, acceptance criteria) or light (a short implementation brief); both are SPECs if an agent can execute them. "
-                    + "Use DOCUMENT for research notes, architecture write-ups, or other knowledge that is not meant to be launched/executed by an agent."
-                    + "**Strongly** prefer updating an existing document if possible - do not create duplicates.")
+            description =
+                    "Create a new canvas document or fully overwrite an existing one. Read the writing-a-spec skill before you write a SPEC. Prefer updating an existing document with patch_canvas over creating a duplicate.")
     public String writeCanvas(
             @ToolParam(description = "The ID of the document to write (omit or empty for new document)")
                     String documentId,
@@ -85,22 +81,16 @@ public class CanvasTool {
             @ToolParam(description = "The complete markdown content of the document") String content,
             @ToolParam(
                             description =
-                                    "SPEC: a hand-off for a sandbox agent to execute against a repository (requires exactly one of repoName or newRepoName). "
-                                            + "Do not use SPEC for per-turn reasoning or conversational next-steps. "
-                                            + "DOCUMENT: a plain markdown document not meant to be launched/executed by an agent.")
+                                    "SPEC: an executable hand-off for a sandbox agent; requires exactly one of repoName or newRepoName. DOCUMENT: a markdown document that is not launched; must not define a repository.")
                     CanvasType canvasType,
             @ToolParam(
                             description =
-                                    "Name of an existing repository to associate with a SPEC canvas (from list_repositories). "
-                                            + "CRITICAL: You MUST use repoName for ANY task, feature, bugfix, or refactoring involving an existing codebase/repository. "
-                                            + "Always call list_repositories first to find the correct repository name, and strongly prefer repoName over newRepoName.",
+                                    "Name of an existing repository from list_repositories to associate with the SPEC canvas.",
                             required = false)
                     String repoName,
             @ToolParam(
-                            description = "Name of a new repository to create for a SPEC canvas. "
-                                    + "CRITICAL: Do NOT use this for tasks on existing repositories, codebases, bugfixes, or features! "
-                                    + "newRepoName is reserved strictly for greenfield/brand-new projects where no repository exists yet. "
-                                    + "Confirm your choice with the user.",
+                            description =
+                                    "Name of a new repository that is created when the SPEC canvas is launched. Use it only when the work belongs in a repository that does not exist yet.",
                             required = false)
                     String newRepoName,
             ToolContext toolContext) {

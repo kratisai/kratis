@@ -4,6 +4,7 @@ import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload;
 import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload.TeamSkillListResult;
 import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload.TeamSkillSummary;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.model.TeamSkill;
 import com.kratisai.controlplane.repository.ExecutionEnvironmentRepository;
 import com.kratisai.controlplane.service.EnvironmentSessionRegistry;
@@ -50,7 +51,7 @@ public class EnvironmentTeamSkillListRpcHandler
     public Flux<EnvironmentResponsePayload> handle(
             String sessionId, Object requestId, EnvironmentRpcPayload.TeamSkillList params) {
         UUID teamId = SessionTeamResolver.resolveTeamId(sessionId, sessionRegistry, environmentRepository);
-        List<TeamSkillSummary> skills = teamSkillService.listEnabledSkills(teamId).stream()
+        List<TeamSkillSummary> skills = teamSkillService.listEnabledSkills(teamId, SkillScope.AGENT).stream()
                 .map(EnvironmentTeamSkillListRpcHandler::summary)
                 .toList();
         return Flux.just(new TeamSkillListResult(skills));

@@ -5,6 +5,7 @@ import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
 import com.kratisai.controlplane.api.wsdto.ExecStatus;
 import com.kratisai.controlplane.config.SandboxProperties;
 import com.kratisai.controlplane.model.SandboxExecution;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.model.Team;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -43,7 +44,7 @@ public class SkillProvisioningService {
 
     public List<SkillDefinition> provisionSkills(SandboxExecution execution)
             throws InterruptedException, TimeoutException {
-        List<SkillDefinition> catalog = skillResolverService.resolveCatalog(resolveTeamId(execution));
+        List<SkillDefinition> catalog = skillResolverService.resolveCatalog(resolveTeamId(execution), SkillScope.AGENT);
 
         for (SkillDefinition skill : catalog) {
             byte[] archive = skill.source() == SkillSource.TEAM

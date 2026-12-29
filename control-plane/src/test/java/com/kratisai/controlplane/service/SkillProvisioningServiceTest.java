@@ -16,6 +16,7 @@ import com.kratisai.controlplane.config.SandboxProperties;
 import com.kratisai.controlplane.model.ChatEntity;
 import com.kratisai.controlplane.model.ExecutionEnvironment;
 import com.kratisai.controlplane.model.SandboxExecution;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.TeamSkill;
 import com.kratisai.controlplane.repository.TeamSkillRepository;
@@ -50,7 +51,8 @@ class SkillProvisioningServiceTest {
         blobStorageService = mock(BlobStorageService.class);
         environmentRpcClient = mock(EnvironmentRpcClient.class);
         teamSkillRepository = mock(TeamSkillRepository.class);
-        when(teamSkillRepository.findByTeamIdAndEnabledTrue(TEAM_ID)).thenReturn(List.of());
+        when(teamSkillRepository.findByTeamIdAndEnabledTrueAndScope(TEAM_ID, SkillScope.AGENT))
+                .thenReturn(List.of());
         InstanceProperties properties = new InstanceProperties();
         properties.setSkillsDirectory(directory.resolve("installation").toString());
         SkillResolverService resolver =
@@ -65,8 +67,9 @@ class SkillProvisioningServiceTest {
 
     @Test
     void platformSkillsAreTransferredAndExtracted() throws Exception {
-        writeSkill(directory.resolve("installation/install-skill"), "install-skill", "Install skill");
-        when(teamSkillRepository.findByTeamIdAndEnabledTrue(TEAM_ID)).thenReturn(List.of(teamSkill("team-skill")));
+        writeSkill(directory.resolve("installation/agent/install-skill"), "install-skill", "Install skill");
+        when(teamSkillRepository.findByTeamIdAndEnabledTrueAndScope(TEAM_ID, SkillScope.AGENT))
+                .thenReturn(List.of(teamSkill("team-skill")));
         when(blobStorageService.getObjectBytes("skills/teams/" + TEAM_ID + "/team-skill.tar.gz"))
                 .thenReturn(skillArchive("team-skill", "Team skill"));
 
@@ -88,12 +91,28 @@ class SkillProvisioningServiceTest {
 
     @Test
     void provisioningNeverReadsRepositoryContentFromSandbox() throws Exception {
-        when(teamSkillRepository.findByTeamIdAndEnabledTrue(TEAM_ID)).thenReturn(List.of());
+        when(teamSkillRepository.findByTeamIdAndEnabledTrueAndScope(TEAM_ID, SkillScope.AGENT))
+                .thenReturn(List.of());
 
         assertThat(service.provisionSkills(execution())).isEmpty();
 
         verify(environmentRpcClient, never()).request(any(), any(EnvironmentRpcPayload.ReadFileSlice.class));
         assertThat(capturedCommands()).allSatisfy(command -> assertThat(command).doesNotContain(".skills"));
+    }
+
+    @Test
+    void planningScopedSkillsAreNotProvisioned() throws Exception {
+        writeSkill(directory.resolve("installation/planning/planner-skill"), "planner-skill", "Planning only");
+        when(teamSkillRepository.findByTeamIdAndEnabledTrueAndScope(TEAM_ID, SkillScope.AGENT))
+                .thenReturn(List.of(teamSkill("team-skill")));
+        when(blobStorageService.getObjectBytes("skills/teams/" + TEAM_ID + "/team-skill.tar.gz"))
+                .thenReturn(skillArchive("team-skill", "Team skill"));
+
+        List<SkillDefinition> catalog = service.provisionSkills(execution());
+
+        assertThat(catalog).extracting(SkillDefinition::name).containsExactly("team-skill");
+        assertThat(capturedCommands()).allSatisfy(command -> assertThat(command).doesNotContain("planner-skill"));
+        verify(teamSkillRepository, never()).findByTeamIdAndEnabledTrueAndScope(TEAM_ID, SkillScope.PLANNING);
     }
 
     private List<String> capturedCommands() throws Exception {
@@ -125,6 +144,7 @@ class SkillProvisioningServiceTest {
         skill.setBlobPath("skills/teams/" + TEAM_ID + "/" + name + ".tar.gz");
         skill.setChecksumSha256("a".repeat(64));
         skill.setEnabled(true);
+        skill.setScope(SkillScope.AGENT);
         return skill;
     }
 

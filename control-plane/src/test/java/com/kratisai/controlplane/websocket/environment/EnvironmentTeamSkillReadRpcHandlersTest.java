@@ -2,6 +2,7 @@ package com.kratisai.controlplane.websocket.environment;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.kratisai.controlplane.api.wsdto.EnvironmentResponsePayload;
@@ -10,6 +11,7 @@ import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload.TeamSkillList;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload.TeamSkillShow;
 import com.kratisai.controlplane.api.wsdto.RpcErrorException;
 import com.kratisai.controlplane.model.ExecutionEnvironment;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.TeamSkill;
 import com.kratisai.controlplane.repository.ExecutionEnvironmentRepository;
@@ -82,7 +84,7 @@ class EnvironmentTeamSkillReadRpcHandlersTest {
     @Test
     void listReturnsEnabledSkillsForSessionTeam() {
         sessionResolvesTeam();
-        when(teamSkillService.listEnabledSkills(TEAM_ID))
+        when(teamSkillService.listEnabledSkills(TEAM_ID, SkillScope.AGENT))
                 .thenReturn(List.of(skill("conventional-commits", "Write conventional commits")));
 
         Flux<EnvironmentResponsePayload> result = listHandler.handle("ws-1", 1L, new TeamSkillList(null));
@@ -98,6 +100,7 @@ class EnvironmentTeamSkillReadRpcHandlersTest {
                     assertThat(listed.skills().get(0).updatedAt()).isEqualTo("2026-12-01T10:30:00Z");
                 })
                 .verifyComplete();
+        verify(teamSkillService).listEnabledSkills(TEAM_ID, SkillScope.AGENT);
     }
 
     @Test
@@ -111,7 +114,7 @@ class EnvironmentTeamSkillReadRpcHandlersTest {
     @Test
     void showReturnsSkillMetadata() {
         sessionResolvesTeam();
-        when(teamSkillService.findSkillByName(TEAM_ID, "conventional-commits"))
+        when(teamSkillService.findSkillByName(TEAM_ID, "conventional-commits", SkillScope.AGENT))
                 .thenReturn(Optional.of(skill("conventional-commits", "Write conventional commits")));
 
         Flux<EnvironmentResponsePayload> result =
@@ -128,12 +131,14 @@ class EnvironmentTeamSkillReadRpcHandlersTest {
                     assertThat(shown.updatedAt()).isEqualTo("2026-12-01T10:30:00Z");
                 })
                 .verifyComplete();
+        verify(teamSkillService).findSkillByName(TEAM_ID, "conventional-commits", SkillScope.AGENT);
     }
 
     @Test
     void showRejectsUnknownSkill() {
         sessionResolvesTeam();
-        when(teamSkillService.findSkillByName(TEAM_ID, "missing")).thenReturn(Optional.empty());
+        when(teamSkillService.findSkillByName(TEAM_ID, "missing", SkillScope.AGENT))
+                .thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> showHandler.handle("ws-1", 1L, new TeamSkillShow(null, "missing")))
                 .isInstanceOf(RpcErrorException.class)

@@ -26,6 +26,7 @@ const mockSkill: TeamSkillDto = {
   enabled: true,
   id: 'skill-1',
   name: 'lint',
+  scope: 'AGENT',
   updatedAt: '2026-09-06T12:00:00Z',
 }
 
@@ -70,10 +71,10 @@ describe('use-team-skills hooks', () => {
 
     const { result } = renderHook(() => useUploadTeamSkill(), { wrapper: createWrapper() })
     await act(async () => {
-      await result.current.mutateAsync(file)
+      await result.current.mutateAsync({ file, scope: 'PLANNING' })
     })
 
-    expect(teamSkillApi.uploadTeamSkill).toHaveBeenCalledWith('team-1', file)
+    expect(teamSkillApi.uploadTeamSkill).toHaveBeenCalledWith('team-1', file, 'PLANNING')
   })
 
   it('updates a skill without leaking skillId into the request body', async () => {

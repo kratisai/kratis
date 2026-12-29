@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kratisai.controlplane.api.restdto.UpdateTeamSkillRequest;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.TeamSkill;
 import com.kratisai.controlplane.model.User;
@@ -130,7 +131,7 @@ class TeamSkillControllerTest {
     }
 
     @Test
-    void uploadSkill_createsSkillAndBlob() throws Exception {
+    void uploadSkill_createsSkillAndBlobWithDefaultAgentScope() throws Exception {
         String name = "upload-" + shortId();
         MockMultipartFile file = new MockMultipartFile("file", name + ".tar.gz", "application/gzip", archive(name));
 
@@ -139,10 +140,29 @@ class TeamSkillControllerTest {
                         .header("Authorization", "Bearer " + memberToken))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.name").value(name))
-                .andExpect(jsonPath("$.description").value("Uploaded skill"));
+                .andExpect(jsonPath("$.description").value("Uploaded skill"))
+                .andExpect(jsonPath("$.scope").value("AGENT"));
 
         assertThat(blobStorageService.exists("skills/teams/" + team.getId() + "/" + name + ".tar.gz"))
                 .isTrue();
+    }
+
+    @Test
+    void uploadSkill_withPlanningScopeReturnsPlanningScope() throws Exception {
+        String name = "planning-" + shortId();
+        MockMultipartFile file = new MockMultipartFile("file", name + ".tar.gz", "application/gzip", archive(name));
+
+        mockMvc.perform(multipart("/api/v1/teams/{teamId}/skills", team.getId())
+                        .file(file)
+                        .param("scope", "PLANNING")
+                        .header("Authorization", "Bearer " + memberToken))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.name").value(name))
+                .andExpect(jsonPath("$.scope").value("PLANNING"));
+
+        TeamSkill saved =
+                teamSkillRepository.findByTeamIdAndName(team.getId(), name).orElseThrow();
+        assertThat(saved.getScope()).isEqualTo(SkillScope.PLANNING);
     }
 
     @Test
@@ -208,15 +228,38 @@ class TeamSkillControllerTest {
     }
 
     @Test
-    void updateSkill_togglesEnabledAndKeepsFrontmatterDescription() throws Exception {
+    void updateSkill_togglesEnabledAndKeepsFrontmatterDescriptionAndScope() throws Exception {
         TeamSkill skill = teamSkillRepository.save(skill(team, "update-" + shortId()));
 
         mockMvc.perform(put("/api/v1/teams/{teamId}/skills/{skillId}", team.getId(), skill.getId())
                         .header("Authorization", "Bearer " + memberToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(new UpdateTeamSkillRequest(false))))
+                        .content(objectMapper.writeValueAsString(new UpdateTeamSkillRequest(false, null))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.description").value("Run lint"))
+                .andExpect(jsonPath("$.enabled").value(false))
+                .andExpect(jsonPath("$.scope").value("AGENT"));
+    }
+
+    @Test
+    void updateSkill_changesScope() throws Exception {
+        TeamSkill skill = teamSkillRepository.save(skill(team, "scope-" + shortId()));
+
+        mockMvc.perform(put("/api/v1/teams/{teamId}/skills/{skillId}", team.getId(), skill.getId())
+                        .header("Authorization", "Bearer " + memberToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                objectMapper.writeValueAsString(new UpdateTeamSkillRequest(null, SkillScope.PLANNING))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.scope").value("PLANNING"))
+                .andExpect(jsonPath("$.enabled").value(true));
+
+        mockMvc.perform(put("/api/v1/teams/{teamId}/skills/{skillId}", team.getId(), skill.getId())
+                        .header("Authorization", "Bearer " + memberToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new UpdateTeamSkillRequest(false, null))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.scope").value("PLANNING"))
                 .andExpect(jsonPath("$.enabled").value(false));
     }
 
@@ -225,7 +268,7 @@ class TeamSkillControllerTest {
         mockMvc.perform(put("/api/v1/teams/{teamId}/skills/{skillId}", team.getId(), UUID.randomUUID())
                         .header("Authorization", "Bearer " + memberToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(new UpdateTeamSkillRequest(true))))
+                        .content(objectMapper.writeValueAsString(new UpdateTeamSkillRequest(true, null))))
                 .andExpect(status().isNotFound());
     }
 
