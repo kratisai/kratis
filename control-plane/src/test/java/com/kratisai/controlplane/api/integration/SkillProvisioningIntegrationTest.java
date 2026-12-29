@@ -18,6 +18,7 @@ import com.kratisai.controlplane.model.EnvironmentStatus;
 import com.kratisai.controlplane.model.ExecutionEnvironment;
 import com.kratisai.controlplane.model.ExecutionEnvironmentType;
 import com.kratisai.controlplane.model.SandboxExecution;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.repository.EnvironmentProviderRepository;
 import com.kratisai.controlplane.repository.ExecutionEnvironmentRepository;
 import com.kratisai.controlplane.service.ActiveTaskPrompt;
@@ -226,7 +227,8 @@ class SkillProvisioningIntegrationTest {
         TeamSkillResponse response = teamSkillService.uploadSkill(
                 testContext.user().getId(),
                 testContext.team().getId(),
-                new MockMultipartFile("file", name + ".tar.gz", "application/gzip", archive));
+                new MockMultipartFile("file", name + ".tar.gz", "application/gzip", archive),
+                SkillScope.AGENT);
         assertThat(response.name()).isEqualTo(name);
     }
 

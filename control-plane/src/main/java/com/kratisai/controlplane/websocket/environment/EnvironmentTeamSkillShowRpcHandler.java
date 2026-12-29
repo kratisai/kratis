@@ -6,6 +6,7 @@ import com.kratisai.controlplane.api.wsdto.EnvironmentResultType;
 import com.kratisai.controlplane.api.wsdto.EnvironmentRpcPayload;
 import com.kratisai.controlplane.api.wsdto.JsonRpcError;
 import com.kratisai.controlplane.api.wsdto.RpcErrorException;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.model.TeamSkill;
 import com.kratisai.controlplane.repository.ExecutionEnvironmentRepository;
 import com.kratisai.controlplane.service.EnvironmentSessionRegistry;
@@ -52,7 +53,7 @@ public class EnvironmentTeamSkillShowRpcHandler
             String sessionId, Object requestId, EnvironmentRpcPayload.TeamSkillShow params) {
         UUID teamId = SessionTeamResolver.resolveTeamId(sessionId, sessionRegistry, environmentRepository);
         TeamSkill skill = teamSkillService
-                .findSkillByName(teamId, params.name())
+                .findSkillByName(teamId, params.name(), SkillScope.AGENT)
                 .orElseThrow(() ->
                         new RpcErrorException(JsonRpcError.InvalidParams("Team skill not found: " + params.name())));
         return Flux.just(new TeamSkillShowResult(

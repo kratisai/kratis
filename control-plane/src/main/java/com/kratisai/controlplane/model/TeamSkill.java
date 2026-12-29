@@ -2,6 +2,8 @@ package com.kratisai.controlplane.model;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.ForeignKey;
 import jakarta.persistence.GeneratedValue;
@@ -47,6 +49,10 @@ public class TeamSkill {
 
     @Column(nullable = false)
     private boolean enabled = true;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private SkillScope scope = SkillScope.AGENT;
 
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
@@ -124,6 +130,14 @@ public class TeamSkill {
 
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public SkillScope getScope() {
+        return scope;
+    }
+
+    public void setScope(SkillScope scope) {
+        this.scope = scope;
     }
 
     public Instant getCreatedAt() {

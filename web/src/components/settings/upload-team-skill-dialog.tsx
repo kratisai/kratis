@@ -1,6 +1,8 @@
 import { AlertCircle, Upload } from 'lucide-react'
 import { useState } from 'react'
 
+import type { TeamSkillScope } from '@/types/team-skill-types'
+
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -12,11 +14,18 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 
 interface UploadTeamSkillDialogProps {
   isLoading?: boolean
   onOpenChange: (open: boolean) => void
-  onSubmit: (file: File) => void
+  onSubmit: (data: { file: File; scope: TeamSkillScope }) => void
   open: boolean
 }
 
@@ -27,6 +36,7 @@ export function UploadTeamSkillDialog({
   open,
 }: UploadTeamSkillDialogProps) {
   const [file, setFile] = useState<File | null>(null)
+  const [scope, setScope] = useState<TeamSkillScope>('AGENT')
   const [error, setError] = useState<null | string>(null)
 
   const handleSubmit = (event: React.FormEvent) => {
@@ -40,13 +50,15 @@ export function UploadTeamSkillDialog({
       return
     }
     setError(null)
-    onSubmit(file)
+    onSubmit({ file, scope })
     setFile(null)
+    setScope('AGENT')
   }
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
       setFile(null)
+      setScope('AGENT')
       setError(null)
     }
     onOpenChange(nextOpen)
@@ -83,6 +95,22 @@ export function UploadTeamSkillDialog({
                   {error}
                 </p>
               )}
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="skill-scope">Scope</Label>
+              <Select onValueChange={(value) => setScope(value as TeamSkillScope)} value={scope}>
+                <SelectTrigger aria-label="Scope" id="skill-scope">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="AGENT">Agent</SelectItem>
+                  <SelectItem value="PLANNING">Planning</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-xs">
+                Agent skills go to sandboxes. Planning skills go to the planning agent.
+              </p>
             </div>
 
             <div className="bg-muted/50 text-muted-foreground rounded-md border p-3 text-xs">

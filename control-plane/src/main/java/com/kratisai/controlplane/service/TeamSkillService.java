@@ -2,6 +2,7 @@ package com.kratisai.controlplane.service;
 
 import com.kratisai.controlplane.api.restdto.TeamSkillResponse;
 import com.kratisai.controlplane.api.restdto.UpdateTeamSkillRequest;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.TeamSkill;
 import com.kratisai.controlplane.model.event.TeamEntityChangedEvent;
@@ -108,6 +109,7 @@ public class TeamSkillService {
             entity.setChecksumSha256(checksum);
             if (created) {
                 entity.setEnabled(true);
+                entity.setScope(SkillScope.AGENT);
             }
             // Flush before writing the blob: a constraint violation never reaches the
             // deterministic blob path an existing or concurrently committed record may
@@ -140,21 +142,23 @@ public class TeamSkillService {
         }
     }
 
-    /** Enabled team skills of the given team, sorted by name. */
+    /** Enabled team skills of the given team and scope, sorted by name. */
     @Transactional(readOnly = true)
-    public List<TeamSkill> listEnabledSkills(UUID teamId) {
+    public List<TeamSkill> listEnabledSkills(UUID teamId, SkillScope scope) {
         Objects.requireNonNull(teamId, "teamId is required");
-        return teamSkillRepository.findByTeamIdAndEnabledTrue(teamId).stream()
+        Objects.requireNonNull(scope, "scope is required");
+        return teamSkillRepository.findByTeamIdAndEnabledTrueAndScope(teamId, scope).stream()
                 .sorted(Comparator.comparing(TeamSkill::getName))
                 .toList();
     }
 
-    /** One team skill by name, or empty when the team has no such skill. */
+    /** One team skill by name and scope, or empty when the team has no such skill. */
     @Transactional(readOnly = true)
-    public Optional<TeamSkill> findSkillByName(UUID teamId, String name) {
+    public Optional<TeamSkill> findSkillByName(UUID teamId, String name, SkillScope scope) {
         Objects.requireNonNull(teamId, "teamId is required");
         Objects.requireNonNull(name, "name is required");
-        return teamSkillRepository.findByTeamIdAndName(teamId, name);
+        Objects.requireNonNull(scope, "scope is required");
+        return teamSkillRepository.findByTeamIdAndName(teamId, name).filter(skill -> skill.getScope() == scope);
     }
 
     @Transactional(readOnly = true)
@@ -173,7 +177,7 @@ public class TeamSkillService {
     }
 
     @Transactional
-    public TeamSkillResponse uploadSkill(UUID userId, UUID teamId, MultipartFile file) {
+    public TeamSkillResponse uploadSkill(UUID userId, UUID teamId, MultipartFile file, SkillScope scope) {
         teamService.validateMembership(userId, teamId);
         if (file == null || file.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Skill archive is required");
@@ -222,6 +226,7 @@ public class TeamSkillService {
             entity.setBlobPath(blobPath);
             entity.setChecksumSha256(archiveService.sha256(archive));
             entity.setEnabled(true);
+            entity.setScope(scope != null ? scope : SkillScope.AGENT);
 
             try {
                 TeamSkill saved = teamSkillRepository.save(entity);
@@ -245,6 +250,9 @@ public class TeamSkillService {
         TeamSkill skill = requireSkill(teamId, skillId);
         if (request.enabled() != null) {
             skill.setEnabled(request.enabled());
+        }
+        if (request.scope() != null) {
+            skill.setScope(request.scope());
         }
         TeamSkill saved = teamSkillRepository.save(skill);
         eventPublisher.publishEvent(new TeamEntityChangedEvent(teamId, TeamEntityType.SKILLS));

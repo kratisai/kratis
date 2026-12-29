@@ -6,11 +6,13 @@ import com.kratisai.controlplane.agentloop.ReActLoop.ToolPhase;
 import com.kratisai.controlplane.api.wsdto.ClientPayload;
 import com.kratisai.controlplane.api.wsdto.ClientPayloadType;
 import com.kratisai.controlplane.api.wsdto.MessageRole;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.planningagent.telemetry.TelemetryEvent;
 import com.kratisai.controlplane.service.ActiveTurn;
 import com.kratisai.controlplane.service.ChatService;
 import com.kratisai.controlplane.service.QueuedPrompt;
 import com.kratisai.controlplane.service.ScratchpadService;
+import com.kratisai.controlplane.service.SkillCatalogService;
 import com.kratisai.controlplane.validation.MermaidDiagramValidator;
 import com.kratisai.controlplane.validation.mermaid.MermaidDiagramRepairer;
 import com.kratisai.controlplane.validation.mermaid.MermaidDiagramRepairer.DiagramRepairRequest;
@@ -49,6 +51,7 @@ public class PlanningAgentLoop {
     private final MermaidDiagramValidator mermaidDiagramValidator;
     private final MermaidDiagramRepairer mermaidDiagramRepairer;
     private final AgentActivityListener agentActivityListener;
+    private final SkillCatalogService skillCatalogService;
 
     public PlanningAgentLoop(
             ChatMemory chatMemory,
@@ -60,7 +63,8 @@ public class PlanningAgentLoop {
             MermaidNormalizer mermaidNormalizer,
             MermaidDiagramValidator mermaidDiagramValidator,
             MermaidDiagramRepairer mermaidDiagramRepairer,
-            AgentActivityListener agentActivityListener) {
+            AgentActivityListener agentActivityListener,
+            SkillCatalogService skillCatalogService) {
         this.chatMemory = chatMemory;
         this.scratchpadService = scratchpadService;
         this.chatService = chatService;
@@ -71,13 +75,16 @@ public class PlanningAgentLoop {
         this.mermaidDiagramValidator = mermaidDiagramValidator;
         this.mermaidDiagramRepairer = mermaidDiagramRepairer;
         this.agentActivityListener = agentActivityListener;
+        this.skillCatalogService = skillCatalogService;
     }
 
     /** Run the ReAct loop for a chat. Emits chat stream payload chunks to the turn's stream. */
     public void run(ChatClient chatClient, PlanningContext context, ActiveTurn turn) {
         PlanningStream stream = new PlanningStream(turn);
+        String skillCatalog = skillCatalogService.formatCatalogForPrompt(
+                skillCatalogService.list(context.teamId(), SkillScope.PLANNING));
         List<Message> history = new ArrayList<>();
-        history.add(new SystemMessage(systemPrompt()));
+        history.add(new SystemMessage(systemPrompt(skillCatalog)));
 
         List<Message> previousMessages = chatMemory.get(context.chatId().toString());
         if (!previousMessages.isEmpty()) {
@@ -261,7 +268,7 @@ public class PlanningAgentLoop {
                 These notes are your working plan, replayed on every turn. Delete entries that are no longer accurate.""".formatted(facts);
     }
 
-    private static String systemPrompt() {
+    private static String systemPrompt(String skillCatalog) {
         return """
                         You are Kratis, an autonomous enterprise architect and senior AI engineer. You operate within a secure sandboxed control plane with access to
                         repository codebases, documentation, dependency graphs, and execution tools.  Your goal is to assist the user in SDLC tasks across multiple
@@ -304,22 +311,10 @@ public class PlanningAgentLoop {
                            - Only conclude your loop when you have verified your findings against actual source code and are fully confident in your architectural assessment.
 
 
-                        When the user describes a goal or task they want to execute in a sandbox:
-                        0. Canvas TASKS allow hand-off to autonomous agents executing in a sandbox - use them only for executable plans, unless explicitly requested by the user.
-                        1. Generate a detailed execution plan as a canvas document using the 'write_canvas' tool.
-                        2. The plan should be structured markdown with: goal summary, step-by-step approach, key considerations, expected outcomes and verification. For tasks with UI or frontend changes, include explicit steps for screenshot generation and visual validation.
-                        3. After writing the plan, tell the user they can review it in the canvas panel, discuss refinements, or click 'Run' to authorize execution.
-                        4. When the user requests changes, use 'patch_canvas' to update the existing plan document.
-                        5. **Repository Selection Rules for SPEC Canvases (`write_canvas`):**
-                           - For ANY task involving an existing codebase, bugfix, refactoring, or feature addition, you MUST use `repoName` (after calling `list_repositories` to discover existing repositories).
-                           - NEVER use `newRepoName` when working on an existing repository or codebase.
-                           - `newRepoName` is strictly reserved for brand-new greenfield projects where no repository exists yet.
-                        6. **UI Screenshot and Visual Verification Rules for SPEC Canvases (`write_canvas`):**
-                           - For tasks with UI or frontend changes, the SPEC MUST include explicit steps for screenshot generation and visual validation.
-                           - The SPEC MUST instruct the executing agent to use the `sandbox-playwright-e2e` skill with headless Chromium to capture screenshots of modified views and interactive states.
-                           - The SPEC MUST mandate sharing the screenshots as attachments with `kratis-share attachment` from the `sandbox-share-with-user` skill.
-                           - The SPEC MUST include visual verification checkpoints in the Definition of Done (DoD).
-                           - The SPEC MUST store screenshots under `.kratis/` and must not commit them to git.
+                        Canvas SPECs are a plan for an executable hand-off and are the main deliverable for the user. When the user wants a goal executed, use a canvas SPEC. Canvas DOCUMENT can be used for non-executable documentations, research findings, pre-spec-proposals, candidate directions and recorded decisions etc.
+
+                        Skills carry the platform task instructions. Read a skill with `read_skill` before you do work that matches its description. Before you create or change any canvas SPEC or DOCUMENT, read the `writing-a-spec` skill.
+                        %s
 
                         Include mermaid diagrams where needed. %s
 
@@ -327,6 +322,6 @@ public class PlanningAgentLoop {
                         scratchpad entries will be replayed to you on every turn. Keep them short and remove when they are no-longer relevant.
 
                         When responding to the user, write prose following ASD-STE100 Simplified Technical English.
-                        """.formatted(MermaidGrammar.GUIDANCE);
+                        """.formatted(skillCatalog, MermaidGrammar.GUIDANCE);
     }
 }

@@ -33,6 +33,7 @@ import com.kratisai.controlplane.service.ChatTurnEventService;
 import com.kratisai.controlplane.service.ChatUsageSessionService;
 import com.kratisai.controlplane.service.LiteLLMProvisioningService;
 import com.kratisai.controlplane.service.QueuedPrompt;
+import com.kratisai.controlplane.service.SkillCatalogService;
 import com.kratisai.controlplane.testsupport.PlanningTestStubs;
 import com.kratisai.controlplane.testsupport.llm.FakeChatModel;
 import com.kratisai.controlplane.testsupport.llm.PromptMatcher;
@@ -126,7 +127,9 @@ class PlanningAgentServiceTest {
                 mock(WikiTool.class),
                 mock(ScratchpadTool.class),
                 mock(WebSearchTool.class),
+                mock(SkillTool.class),
                 PlanningTestStubs.emptyScratchpad(),
+                mock(SkillCatalogService.class),
                 new PlanningProperties(),
                 chatFluxRegistry,
                 new MermaidNormalizer(),

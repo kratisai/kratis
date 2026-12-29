@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 
 import com.kratisai.controlplane.api.restdto.TeamSkillResponse;
 import com.kratisai.controlplane.api.restdto.UpdateTeamSkillRequest;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.model.Team;
 import com.kratisai.controlplane.model.TeamSkill;
 import com.kratisai.controlplane.model.event.TeamEntityChangedEvent;
@@ -85,11 +86,15 @@ class TeamSkillServiceTest {
         });
 
         TeamSkillResponse response = service.uploadSkill(
-                USER_ID, TEAM_ID, new MockMultipartFile("file", "lint.tar.gz", "application/gzip", archive));
+                USER_ID,
+                TEAM_ID,
+                new MockMultipartFile("file", "lint.tar.gz", "application/gzip", archive),
+                SkillScope.PLANNING);
 
         assertThat(response.name()).isEqualTo("lint");
         assertThat(response.description()).isEqualTo("Run lint");
         assertThat(response.enabled()).isTrue();
+        assertThat(response.scope()).isEqualTo(SkillScope.PLANNING);
         verify(teamService).validateMembership(USER_ID, TEAM_ID);
         verify(eventPublisher).publishEvent(new TeamEntityChangedEvent(TEAM_ID, TeamEntityType.SKILLS));
 
@@ -104,7 +109,7 @@ class TeamSkillServiceTest {
         byte[] archive = maliciousArchive("../../etc/passwd");
         MockMultipartFile file = new MockMultipartFile("file", "bad.tar.gz", "application/gzip", archive);
 
-        assertThatThrownBy(() -> service.uploadSkill(USER_ID, TEAM_ID, file))
+        assertThatThrownBy(() -> service.uploadSkill(USER_ID, TEAM_ID, file, SkillScope.AGENT))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("path traversal");
         verify(blobStorageService, never()).putObject(any(), any(byte[].class), any());
@@ -116,7 +121,7 @@ class TeamSkillServiceTest {
         MockMultipartFile file =
                 new MockMultipartFile("file", "lint.tar.gz", "application/gzip", skillArchive("lint", "Lint"));
 
-        assertThatThrownBy(() -> service.uploadSkill(USER_ID, TEAM_ID, file))
+        assertThatThrownBy(() -> service.uploadSkill(USER_ID, TEAM_ID, file, SkillScope.AGENT))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(e -> assertThat(
                                 ((ResponseStatusException) e).getStatusCode().value())
@@ -129,12 +134,45 @@ class TeamSkillServiceTest {
         when(teamSkillRepository.findByTeamIdAndId(TEAM_ID, skill.getId())).thenReturn(Optional.of(skill));
         when(teamSkillRepository.save(skill)).thenReturn(skill);
 
-        TeamSkillResponse response =
-                service.updateSkill(USER_ID, TEAM_ID, skill.getId(), new UpdateTeamSkillRequest(false));
+        TeamSkillResponse response = service.updateSkill(
+                USER_ID, TEAM_ID, skill.getId(), new UpdateTeamSkillRequest(false, SkillScope.PLANNING));
 
         assertThat(response.enabled()).isFalse();
+        assertThat(response.scope()).isEqualTo(SkillScope.PLANNING);
         assertThat(response.description()).isEqualTo("Run lint");
         verify(eventPublisher).publishEvent(new TeamEntityChangedEvent(TEAM_ID, TeamEntityType.SKILLS));
+    }
+
+    @Test
+    void updateWithoutScopeLeavesScopeUnchanged() {
+        TeamSkill skill = skill(TEAM_ID, "lint");
+        skill.setScope(SkillScope.PLANNING);
+        when(teamSkillRepository.findByTeamIdAndId(TEAM_ID, skill.getId())).thenReturn(Optional.of(skill));
+        when(teamSkillRepository.save(skill)).thenReturn(skill);
+
+        TeamSkillResponse response =
+                service.updateSkill(USER_ID, TEAM_ID, skill.getId(), new UpdateTeamSkillRequest(false, null));
+
+        assertThat(response.scope()).isEqualTo(SkillScope.PLANNING);
+    }
+
+    @Test
+    void uploadWithNullScopeDefaultsToAgent() throws Exception {
+        byte[] archive = skillArchive("lint", "Run lint");
+        when(teamSkillRepository.findByTeamIdAndName(TEAM_ID, "lint")).thenReturn(Optional.empty());
+        when(teamRepository.findById(TEAM_ID)).thenReturn(Optional.of(team()));
+        when(teamSkillRepository.save(any(TeamSkill.class))).thenAnswer(invocation -> {
+            TeamSkill skill = invocation.getArgument(0);
+            skill.setId(UUID.randomUUID());
+            skill.setCreatedAt(Instant.now());
+            skill.setUpdatedAt(Instant.now());
+            return skill;
+        });
+
+        TeamSkillResponse response = service.uploadSkill(
+                USER_ID, TEAM_ID, new MockMultipartFile("file", "lint.tar.gz", "application/gzip", archive), null);
+
+        assertThat(response.scope()).isEqualTo(SkillScope.AGENT);
     }
 
     @Test
@@ -142,7 +180,7 @@ class TeamSkillServiceTest {
         MockMultipartFile file =
                 new MockMultipartFile("file", "lint.tar.gz", "application/gzip", rawSkillArchive(null, "name: lint\n"));
 
-        assertThatThrownBy(() -> service.uploadSkill(USER_ID, TEAM_ID, file))
+        assertThatThrownBy(() -> service.uploadSkill(USER_ID, TEAM_ID, file, SkillScope.AGENT))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("requires a description");
         verify(blobStorageService, never()).putObject(any(), any(byte[].class), any());
@@ -156,7 +194,7 @@ class TeamSkillServiceTest {
                 "application/gzip",
                 rawSkillArchive("wrapper", "name: lint\ndescription: Lint\n"));
 
-        assertThatThrownBy(() -> service.uploadSkill(USER_ID, TEAM_ID, file))
+        assertThatThrownBy(() -> service.uploadSkill(USER_ID, TEAM_ID, file, SkillScope.AGENT))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("must match its location 'wrapper'");
         verify(blobStorageService, never()).putObject(any(), any(byte[].class), any());
@@ -185,6 +223,7 @@ class TeamSkillServiceTest {
         verify(teamSkillRepository).saveAndFlush(saved.capture());
         assertThat(saved.getValue().getDescription()).isEqualTo("Run lint");
         assertThat(saved.getValue().isEnabled()).isTrue();
+        assertThat(saved.getValue().getScope()).isEqualTo(SkillScope.AGENT);
         assertThat(saved.getValue().getBlobPath()).isEqualTo("skills/teams/" + TEAM_ID + "/lint.tar.gz");
         verify(eventPublisher).publishEvent(new TeamEntityChangedEvent(TEAM_ID, TeamEntityType.SKILLS));
     }
@@ -194,6 +233,7 @@ class TeamSkillServiceTest {
         TeamSkill existing = skill(TEAM_ID, "lint");
         existing.setDescription("Old description");
         existing.setEnabled(false);
+        existing.setScope(SkillScope.PLANNING);
         byte[] archive = rawSkillArchive("lint", "name: lint\ndescription: New description\n");
         when(teamSkillRepository.findByTeamIdAndName(TEAM_ID, "lint")).thenReturn(Optional.of(existing));
         when(teamRepository.findById(TEAM_ID)).thenReturn(Optional.of(team()));
@@ -211,6 +251,9 @@ class TeamSkillServiceTest {
         assertThat(saved.getValue().isEnabled())
                 .as("Sandbox write must not flip the enabled flag of an existing skill")
                 .isFalse();
+        assertThat(saved.getValue().getScope())
+                .as("Sandbox write must preserve the scope of an existing skill")
+                .isEqualTo(SkillScope.PLANNING);
         assertThat(saved.getValue().getChecksumSha256()).isEqualTo(result.checksumSha256());
         verify(eventPublisher).publishEvent(new TeamEntityChangedEvent(TEAM_ID, TeamEntityType.SKILLS));
     }

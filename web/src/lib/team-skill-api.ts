@@ -1,4 +1,4 @@
-import type { TeamSkillDto, UpdateTeamSkillRequest } from '@/types/team-skill-types'
+import type { TeamSkillDto, TeamSkillScope, UpdateTeamSkillRequest } from '@/types/team-skill-types'
 
 import { useAuthStore } from '@/store/auth-store'
 
@@ -29,9 +29,14 @@ export async function updateTeamSkill(
   return response.json()
 }
 
-export async function uploadTeamSkill(teamId: string, file: File): Promise<TeamSkillDto> {
+export async function uploadTeamSkill(
+  teamId: string,
+  file: File,
+  scope: TeamSkillScope,
+): Promise<TeamSkillDto> {
   const formData = new FormData()
   formData.append('file', file)
+  formData.append('scope', scope)
   const response = await fetchWithAuth(`/api/v1/teams/${teamId}/skills`, {
     body: formData,
     method: 'POST',

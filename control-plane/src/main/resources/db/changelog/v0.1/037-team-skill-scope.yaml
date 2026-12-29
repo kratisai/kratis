@@ -1,0 +1,14 @@
+databaseChangeLog:
+  - changeSet:
+      id: 037-team-skill-scope
+      author: kratis
+      changes:
+        - addColumn:
+            tableName: team_skill
+            columns:
+              - column:
+                  name: scope
+                  type: VARCHAR(16)
+                  defaultValue: AGENT
+                  constraints:
+                    nullable: false

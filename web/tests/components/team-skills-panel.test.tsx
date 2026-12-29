@@ -23,6 +23,7 @@ const mockSkills: TeamSkillDto[] = [
     enabled: true,
     id: 'skill-1',
     name: 'lint',
+    scope: 'AGENT',
     updatedAt: '2026-09-06T12:00:00Z',
   },
   {
@@ -31,6 +32,7 @@ const mockSkills: TeamSkillDto[] = [
     enabled: false,
     id: 'skill-2',
     name: 'deploy',
+    scope: 'AGENT',
     updatedAt: '2026-09-06T12:00:00Z',
   },
 ]
@@ -64,8 +66,30 @@ describe('TeamSkillsPanel', () => {
 
     const table = screen.getByRole('table')
     expect(within(table).getByText('deploy')).toBeInTheDocument()
+    expect(within(table).getByText('Scope')).toBeInTheDocument()
+    expect(within(table).getAllByText('Agent')).toHaveLength(2)
     expect(within(table).getByText('Enabled')).toBeInTheDocument()
     expect(within(table).getByText('Disabled')).toBeInTheDocument()
+  })
+
+  it('changes a skill scope', async () => {
+    vi.mocked(teamSkillApi.updateTeamSkill).mockResolvedValue({
+      ...mockSkills[0],
+      scope: 'PLANNING',
+    })
+    const user = userEvent.setup()
+
+    renderWithProviders(<TeamSkillsPanel />)
+    await waitFor(() => expect(screen.getByText('lint')).toBeInTheDocument())
+
+    await user.click(screen.getByRole('combobox', { name: 'Scope for lint' }))
+    await user.click(screen.getByRole('option', { name: 'Planning' }))
+
+    await waitFor(() => {
+      expect(teamSkillApi.updateTeamSkill).toHaveBeenCalledWith('team-1', 'skill-1', {
+        scope: 'PLANNING',
+      })
+    })
   })
 
   it('toggles a skill enabled state', async () => {
@@ -114,7 +138,30 @@ describe('TeamSkillsPanel', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Upload Skill' }))
 
     await waitFor(() => {
-      expect(teamSkillApi.uploadTeamSkill).toHaveBeenCalledWith('team-1', file)
+      expect(teamSkillApi.uploadTeamSkill).toHaveBeenCalledWith('team-1', file, 'AGENT')
+    })
+  })
+
+  it('uploads a skill archive with the selected planning scope', async () => {
+    vi.mocked(teamSkillApi.uploadTeamSkill).mockResolvedValue({
+      ...mockSkills[0],
+      scope: 'PLANNING',
+    })
+    const user = userEvent.setup()
+    const file = new File(['archive'], 'lint.tar.gz', { type: 'application/gzip' })
+
+    renderWithProviders(<TeamSkillsPanel />)
+    await waitFor(() => expect(screen.getByText('lint')).toBeInTheDocument())
+
+    await user.click(screen.getByRole('button', { name: 'Upload Skill' }))
+    const dialog = screen.getByRole('dialog')
+    await user.upload(within(dialog).getByLabelText('Skill archive'), file)
+    await user.click(within(dialog).getByRole('combobox', { name: 'Scope' }))
+    await user.click(screen.getByRole('option', { name: 'Planning' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Upload Skill' }))
+
+    await waitFor(() => {
+      expect(teamSkillApi.uploadTeamSkill).toHaveBeenCalledWith('team-1', file, 'PLANNING')
     })
   })
 

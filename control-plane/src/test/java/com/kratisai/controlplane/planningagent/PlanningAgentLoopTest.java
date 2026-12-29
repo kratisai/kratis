@@ -17,11 +17,15 @@ import com.kratisai.controlplane.agentloop.ReActLoopExhaustedException;
 import com.kratisai.controlplane.api.wsdto.ClientPayload;
 import com.kratisai.controlplane.api.wsdto.ClientPayloadType;
 import com.kratisai.controlplane.api.wsdto.MessageRole;
+import com.kratisai.controlplane.model.SkillScope;
 import com.kratisai.controlplane.planningagent.telemetry.TelemetryEvent;
 import com.kratisai.controlplane.service.ActiveTurn;
 import com.kratisai.controlplane.service.ChatService;
 import com.kratisai.controlplane.service.QueuedPrompt;
 import com.kratisai.controlplane.service.ScratchpadService;
+import com.kratisai.controlplane.service.SkillCatalogService;
+import com.kratisai.controlplane.service.SkillDefinition;
+import com.kratisai.controlplane.service.SkillSource;
 import com.kratisai.controlplane.testsupport.PlanningTestStubs;
 import com.kratisai.controlplane.testsupport.llm.FakeChatModel;
 import com.kratisai.controlplane.testsupport.llm.PromptMatcher;
@@ -29,6 +33,7 @@ import com.kratisai.controlplane.validation.MermaidDiagramValidator;
 import com.kratisai.controlplane.validation.mermaid.MermaidDiagramRepairer;
 import com.kratisai.controlplane.validation.mermaid.MermaidNormalizer;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -296,7 +301,8 @@ class PlanningAgentLoopTest {
                 new MermaidNormalizer(),
                 new MermaidDiagramValidator(),
                 new MermaidDiagramRepairer(new MermaidNormalizer()),
-                activityListener);
+                activityListener,
+                emptySkillCatalog());
 
         loop.run(ChatClient.builder(new FlakyStreamingChatModel()).build(), context, turn);
 
@@ -595,7 +601,16 @@ class PlanningAgentLoopTest {
     }
 
     @Test
-    void systemPrompt_requiresUiScreenshotsAndVisualVerificationInSpecs() {
+    void systemPrompt_pointsToWritingASpecAndInjectsCatalog() {
+        SkillCatalogService skillCatalog = mock(SkillCatalogService.class);
+        when(skillCatalog.list(context.teamId(), SkillScope.PLANNING))
+                .thenReturn(List.of(new SkillDefinition(
+                        "writing-a-spec",
+                        "Writes canvas SPEC documents",
+                        Path.of("writing-a-spec"),
+                        SkillSource.INSTALLATION)));
+        when(skillCatalog.formatCatalogForPrompt(anyList()))
+                .thenReturn("## Available Skills\n\n- **writing-a-spec**: Writes canvas SPEC documents");
         AtomicReference<String> firstPrompt = new AtomicReference<>();
         fakeChatModel.addMatcher(PromptMatcher.builder()
                 .response(prompt -> {
@@ -605,15 +620,20 @@ class PlanningAgentLoopTest {
                 .maxMatches(1)
                 .build());
 
-        loop(noTools()).run(chatClient, context, turn);
+        loop(noTools(), PlanningTestStubs.emptyScratchpad(), activityListener, skillCatalog)
+                .run(chatClient, context, turn);
 
         assertThat(firstPrompt.get())
-                .contains("UI Screenshot and Visual Verification Rules for SPEC Canvases")
-                .contains("sandbox-playwright-e2e")
-                .contains("headless Chromium")
-                .contains("kratis-share attachment")
-                .contains("sandbox-share-with-user")
-                .contains("visual verification checkpoints in the Definition of Done");
+                .contains("writing-a-spec")
+                .contains("read_skill")
+                .contains("- **writing-a-spec**: Writes canvas SPEC documents")
+                .contains(
+                        "Canvas SPECs are a plan for an executable hand-off and are the main deliverable for the user")
+                .contains(
+                        "Canvas DOCUMENT can be used for non-executable documentations, research findings, pre-spec-proposals, candidate directions and recorded decisions")
+                .doesNotContain("list_skills")
+                .doesNotContain("UI Screenshot and Visual Verification Rules for SPEC Canvases")
+                .doesNotContain("reserved strictly for greenfield");
     }
 
     @Test
@@ -678,6 +698,14 @@ class PlanningAgentLoopTest {
 
     private PlanningAgentLoop loop(
             ToolCallback[] tools, ScratchpadService scratchpadService, AgentActivityListener listener) {
+        return loop(tools, scratchpadService, listener, emptySkillCatalog());
+    }
+
+    private PlanningAgentLoop loop(
+            ToolCallback[] tools,
+            ScratchpadService scratchpadService,
+            AgentActivityListener listener,
+            SkillCatalogService skillCatalogService) {
         return new PlanningAgentLoop(
                 chatMemory,
                 scratchpadService,
@@ -688,7 +716,15 @@ class PlanningAgentLoopTest {
                 new MermaidNormalizer(),
                 new MermaidDiagramValidator(),
                 new MermaidDiagramRepairer(new MermaidNormalizer()),
-                listener);
+                listener,
+                skillCatalogService);
+    }
+
+    private static SkillCatalogService emptySkillCatalog() {
+        SkillCatalogService service = mock(SkillCatalogService.class);
+        when(service.list(any(), eq(SkillScope.PLANNING))).thenReturn(List.of());
+        when(service.formatCatalogForPrompt(anyList())).thenReturn("");
+        return service;
     }
 
     private static org.mockito.ArgumentMatcher<Message> isAssistantText(String text) {

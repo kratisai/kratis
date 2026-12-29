@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
-import type { UpdateTeamSkillRequest } from '@/types/team-skill-types'
+import type { TeamSkillScope, UpdateTeamSkillRequest } from '@/types/team-skill-types'
 
 import {
   deleteTeamSkill,
@@ -15,6 +15,11 @@ export const TEAM_SKILLS_QUERY_KEY = 'team-skills'
 
 interface UpdateTeamSkillVariables extends UpdateTeamSkillRequest {
   skillId: string
+}
+
+interface UploadTeamSkillVariables {
+  file: File
+  scope: TeamSkillScope
 }
 
 export function useDeleteTeamSkill() {
@@ -72,9 +77,9 @@ export function useUploadTeamSkill() {
   const teamId = useAuthStore().currentTeamId
 
   return useMutation({
-    mutationFn: (file: File) => {
+    mutationFn: (variables: UploadTeamSkillVariables) => {
       if (!teamId) throw new Error('No team selected')
-      return uploadTeamSkill(teamId, file)
+      return uploadTeamSkill(teamId, variables.file, variables.scope)
     },
     onError: (error: Error) => {
       toast.error(error.message || 'Failed to upload skill')
