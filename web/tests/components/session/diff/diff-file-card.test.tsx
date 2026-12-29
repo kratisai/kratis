@@ -122,7 +122,7 @@ describe('DiffFileCard', () => {
       deletions: 1,
       patch: `@@ -1,2 +1,3 @@\n-old\n+new\n+added`,
       path: 'src/index.ts',
-      totalLines: 10,
+      totalLines: 3,
     })
 
     render(
@@ -144,6 +144,51 @@ describe('DiffFileCard', () => {
     const viewer = await screen.findByTestId('diff-hunk-viewer')
     expect(viewer).toBeInTheDocument()
     expect(screen.getByText('index.ts')).toBeInTheDocument()
+  })
+
+  it('shows the bottom expander even when totalLines is diff churn', async () => {
+    useDiffReviewStore.setState({
+      collapsedFiles: { 'src/deep.ts': false },
+    })
+
+    vi.spyOn(diffApi, 'fetchFileDiff').mockResolvedValue({
+      additions: 2,
+      deletions: 2,
+      patch: `@@ -10,4 +10,4 @@ function first()
+ const a = 1;
+-const b = 2;
++const b = 3;
+ const c = 4;
+ const d = 5;
+@@ -300,4 +300,4 @@ function second()
+ const x = 1;
+-const y = 2;
++const y = 3;
+ const q = 4;
+ const r = 5;
+`,
+      path: 'src/deep.ts',
+      totalLines: 4,
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DiffFileCard
+          chatId="chat-1"
+          executionId="exec-1"
+          file={{
+            additions: 2,
+            deletions: 2,
+            isCollapsedByDefault: true,
+            path: 'src/deep.ts',
+            status: 'MODIFIED',
+          }}
+        />
+      </QueryClientProvider>,
+    )
+
+    await screen.findByTestId('diff-hunk-viewer')
+    expect(await screen.findByTestId('diff-expand-bottom')).toBeInTheDocument()
   })
 
   it('wakes a sleeping environment when expanding a collapsed file', () => {
@@ -293,7 +338,7 @@ describe('DiffFileCard', () => {
       deletions: 1,
       patch: '@@ -1,1 +1,1 @@\n-<svg/>\n+<svg></svg>',
       path: 'assets/vector.svg',
-      totalLines: 1,
+      totalLines: 2,
     })
 
     render(

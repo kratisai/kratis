@@ -27,7 +27,6 @@ interface DiffHunkViewerProps {
   executionId: string
   patch: string
   path: string
-  totalLines?: number
 }
 
 type ExpanderTarget = { index: number; kind: 'gap' } | { kind: 'bottom' } | { kind: 'top' }
@@ -74,7 +73,6 @@ export function DiffHunkViewer({
   executionId,
   patch,
   path,
-  totalLines,
 }: DiffHunkViewerProps) {
   const isMobile = useIsMobile()
   const { resolvedTheme } = useTheme()
@@ -137,8 +135,7 @@ export function DiffHunkViewer({
   const currentLastNewEnd = initialLastNewEnd + bottomContextLines.length
 
   const isAtTop = hasReachedTop || currentFirstOldStart <= 1
-  const isAtBottom =
-    hasReachedBottom || (totalLines !== undefined && currentLastNewEnd >= totalLines)
+  const isAtBottom = hasReachedBottom
 
   // Combine base patch with expanded context lines so git-diff-view renders them with native syntax highlighting
   const effectivePatch = useMemo(() => {
@@ -154,6 +151,9 @@ export function DiffHunkViewer({
   const parsedDiff = useMemo(() => parseDiffHunks(effectivePatch), [effectivePatch])
   const effectiveHunks = parsedDiff.hunks
   const hunkCount = effectiveHunks.length
+  const lastHunk = effectiveHunks.at(-1)
+  const isDeletedFile = lastHunk?.newStart === 0 && lastHunk.newCount === 0
+  const isAddedFile = lastHunk?.oldStart === 0 && lastHunk.oldCount === 0
   const hunkRefs = useMemo(
     () => Array.from({ length: hunkCount }, () => createRef<HTMLDivElement>()),
     [hunkCount],
@@ -192,20 +192,12 @@ export function DiffHunkViewer({
     setIsExpandingBottom(true)
     try {
       const fromLine = currentLastNewEnd
-      const toLine =
-        totalLines !== undefined
-          ? Math.min(totalLines, currentLastNewEnd + 10)
-          : currentLastNewEnd + 10
+      const toLine = currentLastNewEnd + 10
       const res = await fetchFileSlice(chatId, executionId, path, fromLine, toLine)
-      if (res.lines.length === 0) {
+      if (res.lines.length === 0 || res.lines.length < toLine - fromLine + 1) {
         setHasReachedBottom(true)
-      } else {
-        if (
-          (totalLines !== undefined && fromLine + res.lines.length - 1 >= totalLines) ||
-          res.lines.length < toLine - fromLine + 1
-        ) {
-          setHasReachedBottom(true)
-        }
+      }
+      if (res.lines.length > 0) {
         setBottomContextLines((prev) => [...prev, ...res.lines])
       }
     } catch {
@@ -511,7 +503,7 @@ export function DiffHunkViewer({
       ))}
 
       {/* Expand Bottom Context Buttons */}
-      {!isAtBottom && (
+      {!isAtBottom && !isDeletedFile && !isAddedFile && (
         <div
           className="border-border/40 bg-muted/20 flex flex-wrap items-center justify-center gap-1 border-t py-1"
           data-testid="diff-expand-bottom"

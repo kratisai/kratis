@@ -212,7 +212,6 @@ export function DiffFileCard({
                   executionId={executionId}
                   patch={fileDiff.patch}
                   path={file.path}
-                  totalLines={fileDiff.totalLines}
                 />
               )}
             </>
