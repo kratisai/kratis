@@ -185,6 +185,12 @@ delivered before the workspace is observed. A per-execution `ConcurrentHashMap.n
 (same shape as `reconcileInFlight`) keeps two settles of the same execution from publishing twice;
 the poller never publishes, it only steers.
 
+> The agent-facing instruction is feature-agnostic on purpose: it lives in the `## PUBLISH (platform, immutable)`
+> section of the sandbox task file (`ActiveTaskPrompt`) and in `control-plane/skills/sandbox-pr-investigation/SKILL.md`.
+> Both say only that publishing is not a command and happens after the turn completes. Neither names Auto CI,
+> because the agent cannot see the switch and the switch can change mid-execution. This page stays the place where
+> the switch and its guard rails are documented.
+
 **Guard rails.** The settle is a silent no-op unless all hold:
 
 - the topic has Auto CI on;

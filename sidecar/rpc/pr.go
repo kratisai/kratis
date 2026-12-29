@@ -20,6 +20,8 @@ const (
 	prBodyMaxKB                  = 64
 	maxConsultFileBytes    int64 = 256 * 1024
 	ciLogsRelPath                = ".kratis/ci-logs"
+	prPublishIntentHint          = "publishing is not a command: finish the report, stop all tool calls, and finish your response; a publish happens after your turn completes"
+	prEndTurnIntentHint          = "there is no command to end the turn: stop all tool calls and finish your response; a publish happens after the turn completes"
 )
 
 // Streams grants straight from any control-plane replica to the sandbox; nothing is buffered.
@@ -214,9 +216,13 @@ func RunPrCLI(args []string, stdout, stderr io.Writer) int {
 // when they want to interact with the PR but no direct command exists.
 func prIntentHint(subcmd string) (string, bool) {
 	hints := map[string]string{
-		"reply":   "posting replies is done through consult: build a form with one `kind: \"reply\"` option per thread and run `kratis-pr consult --message TEXT --form-file FORM.json`; the user approves and the control plane posts the replies",
-		"comment": "posting comments is done through consult: build a form with `kind: \"reply\"` options whose `reply` object carries `generalComment: true` for top-level comments and run `kratis-pr consult --message TEXT --form-file FORM.json`",
-		"respond": "responding to PR feedback is done through consult: run `kratis-pr consult --message TEXT --form-file FORM.json` with one question per thread",
+		"reply":    "posting replies is done through consult: build a form with one `kind: \"reply\"` option per thread and run `kratis-pr consult --message TEXT --form-file FORM.json`; the user approves and the control plane posts the replies",
+		"comment":  "posting comments is done through consult: build a form with `kind: \"reply\"` options whose `reply` object carries `generalComment: true` for top-level comments and run `kratis-pr consult --message TEXT --form-file FORM.json`",
+		"respond":  "responding to PR feedback is done through consult: run `kratis-pr consult --message TEXT --form-file FORM.json` with one question per thread",
+		"publish":  prPublishIntentHint,
+		"push":     prPublishIntentHint,
+		"end-turn": prEndTurnIntentHint,
+		"exit":     prEndTurnIntentHint,
 	}
 	if hint, ok := hints[subcmd]; ok {
 		return hint, true
@@ -230,6 +236,7 @@ func printPrUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  activity  List the pull request activity feed (threads, comments, reviews, CI), most recent first")
 	_, _ = fmt.Fprintln(w, "  show      Show one activity item; --save-logs streams its failure log to .kratis/ci-logs/")
 	_, _ = fmt.Fprintln(w, "  consult   Respond to PR feedback: propose and confirm how to reply (one form covering all threads with --message and --form-file; approved replies are posted by the control plane)")
+	_, _ = fmt.Fprintln(w, "  Publishing is not a command. A publish happens after your turn completes.")
 }
 
 type prFlags struct {

@@ -165,6 +165,10 @@ class ActiveTaskPromptTest {
                 document.indexOf("## REPORT (platform, immutable)"));
         assertThat(toolsSection).doesNotContain("kratis").doesNotContain("sandbox-");
         assertThat(document).contains("## REPORT (platform, immutable)");
+        assertThat(document).contains("## PUBLISH (platform, immutable)");
+        assertThat(document).contains("Publishing is not a command you run.");
+        assertThat(document.indexOf("## REPORT (platform, immutable)"))
+                .isLessThan(document.indexOf("## PUBLISH (platform, immutable)"));
         assertThat(document).contains("### Report");
         assertThat(document).contains("- [ ] Evidence shared — command + printed URL:");
         assertThat(document).contains(ActiveTaskPrompt.AGENT_SCRATCH_HEADING);
@@ -172,6 +176,35 @@ class ActiveTaskPromptTest {
         assertThat(document).contains("- [ ] step — exit: <command + expected>");
         assertThat(document).contains("### DoD (from canvas + repo docs)");
         assertThat(document).contains("### Evidence log");
+    }
+
+    @Test
+    void publishGuidance_saysEndingTheTurnPublishes() {
+        String prompt = ActiveTaskPrompt.buildTaskPrompt("# Plan", activeTaskPath());
+        String document = ActiveTaskPrompt.buildActiveTaskDocument("# Plan");
+
+        assertThat(prompt)
+                .contains("End the turn when the workspace is ready to publish")
+                .contains("Read the PUBLISH section of the task copy.");
+        assertThat(document)
+                .contains("End the turn when the workspace is ready to publish")
+                .contains("Do not push the branch")
+                .contains("no publish happens");
+    }
+
+    @Test
+    void publishGuidance_namesNoInternalSwitch() {
+        String prompt = ActiveTaskPrompt.buildTaskPrompt("# Plan", activeTaskPath());
+        String document = ActiveTaskPrompt.buildActiveTaskDocument("# Plan");
+
+        for (String rendered : List.of(prompt, document)) {
+            assertThat(rendered)
+                    .doesNotContain("Auto CI")
+                    .doesNotContain("autoCi")
+                    .doesNotContain("auto steer")
+                    .doesNotContain("automatic")
+                    .doesNotContain("manual");
+        }
     }
 
     @Test

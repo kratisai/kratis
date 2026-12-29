@@ -54,6 +54,16 @@ class InstallationSkillsTest {
         }
     }
 
+    @Test
+    void shippedInstallationSkillsDoNotNameTheInternalSwitch() throws Exception {
+        for (Path skillFile : shippedSkillFiles()) {
+            String content = Files.readString(skillFile);
+            assertThat(content)
+                    .as("Skill file %s must not name the internal switch", skillFile)
+                    .doesNotContain("Auto CI");
+        }
+    }
+
     private static List<Path> shippedSkillFiles() throws IOException {
         try (Stream<Path> all = Files.walk(Path.of("skills"))) {
             return all.filter(Files::isRegularFile)
