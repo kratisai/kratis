@@ -12,6 +12,8 @@ const LONG_LINE = `  const value = "${'x'.repeat(380)}"`
 
 const TALL_PATCH = buildTallPatch()
 const SHORT_PATCH = `--- a/src/narrow.ts\n+++ b/src/narrow.ts\n@@ -1,3 +1,3 @@\n const a = 1\n-const b = 2\n+const b = 3\n const c = 4\n`
+const TRAILING_PATCH = `--- a/src/trailing.ts\n+++ b/src/trailing.ts\n@@ -20,6 +20,7 @@ export function calculate()\n const a = 1\n-const b = 2\n+const b = 3\n+const c = 4\n const d = 5\n const e = 6\n const f = 7\n const g = 8\n`
+const DELETED_PATCH = `--- a/src/deleted.ts\n+++ b/src/deleted.ts\n@@ -1,5 +0,0 @@\n-const a = 1\n-const b = 2\n-const c = 3\n-const d = 4\n-const e = 5\n`
 
 function buildTallPatch(): string {
   const contextLines = Array.from({ length: 118 }, () => ` ${LONG_LINE}`)
@@ -65,10 +67,24 @@ function DiffPane({ patch, path, showOther }: { patch: string; path: string; sho
 function Fixture() {
   const search = new URLSearchParams(location.search)
   const layout = search.get('layout') ?? 'single'
-  const isShort = search.get('variant') === 'short'
+  const variant = search.get('variant')
   const showOther = search.get('other') === '1'
-  const patch = isShort ? SHORT_PATCH : TALL_PATCH
-  const path = isShort ? 'src/narrow.ts' : 'src/wide.ts'
+  const patch =
+    variant === 'trailing'
+      ? TRAILING_PATCH
+      : variant === 'deleted'
+        ? DELETED_PATCH
+        : variant === 'short'
+          ? SHORT_PATCH
+          : TALL_PATCH
+  const path =
+    variant === 'trailing'
+      ? 'src/trailing.ts'
+      : variant === 'deleted'
+        ? 'src/deleted.ts'
+        : variant === 'short'
+          ? 'src/narrow.ts'
+          : 'src/wide.ts'
 
   if (layout === 'side-by-side') {
     return (
@@ -101,6 +117,32 @@ function ThemedApp({ children }: { children: ReactNode }) {
 }
 
 useDiffReviewStore.setState({ diffViewMode: 'unified' })
+
+const fixtureSearch = new URLSearchParams(location.search)
+if (fixtureSearch.get('variant') === 'trailing') {
+  const originalFetch = window.fetch.bind(window)
+  window.fetch = async (input, init) => {
+    const rawUrl = typeof input === 'string' ? input : input instanceof Request ? input.url : input.toString()
+    const url = new URL(rawUrl, location.origin)
+    if (url.pathname.endsWith('/diff/context')) {
+      const startLine = Number(url.searchParams.get('startLine'))
+      const endLine = Number(url.searchParams.get('endLine'))
+      const lines = Array.from(
+        { length: Math.max(0, endLine - startLine + 1) },
+        (_, index) => `const trailingLine${startLine + index} = ${startLine + index}`,
+      )
+      return new Response(
+        JSON.stringify({
+          lines,
+          path: url.searchParams.get('path') ?? 'src/trailing.ts',
+          startLine,
+        }),
+        { headers: { 'Content-Type': 'application/json' }, status: 200 },
+      )
+    }
+    return originalFetch(input, init)
+  }
+}
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 

@@ -284,19 +284,45 @@ index 191f8cb..45e4ba8 100644
   })
 
   it('suppresses bottom expander when expanding bottom reaches EOF', async () => {
-    vi.spyOn(diffApi, 'fetchFileSlice').mockResolvedValue({
+    const sliceSpy = vi.spyOn(diffApi, 'fetchFileSlice').mockResolvedValue({
       lines: ['// last line of file'],
       path: 'src/calc.ts',
       startLine: 15,
     })
 
-    const patchAtLine1 = `@@ -1,4 +1,5 @@\n const a = 1;\n+const b = 2;\n const c = 3;\n const d = 4;\n`
     render(
       <DiffHunkViewer
         chatId="chat-1"
         comments={[]}
         executionId="exec-1"
-        patch={patchAtLine1}
+        patch={SAMPLE_PATCH}
+        path="src/calc.ts"
+      />,
+    )
+
+    const bottomExpander = screen.getByTestId('diff-expand-bottom')
+    fireEvent.click(within(bottomExpander).getByRole('button', { name: /^show$/i }))
+    expect(sliceSpy).toHaveBeenCalledWith('chat-1', 'exec-1', 'src/calc.ts', 15, 25)
+
+    await waitFor(() => {
+      // The short slice signals EOF, so the bottom expander is suppressed
+      expect(screen.queryByTestId('diff-expand-bottom')).not.toBeInTheDocument()
+    })
+  })
+
+  it('suppresses bottom expander when expanding bottom returns an empty slice', async () => {
+    vi.spyOn(diffApi, 'fetchFileSlice').mockResolvedValue({
+      lines: [],
+      path: 'src/calc.ts',
+      startLine: 15,
+    })
+
+    render(
+      <DiffHunkViewer
+        chatId="chat-1"
+        comments={[]}
+        executionId="exec-1"
+        patch={SAMPLE_PATCH}
         path="src/calc.ts"
       />,
     )
@@ -305,9 +331,24 @@ index 191f8cb..45e4ba8 100644
     fireEvent.click(within(bottomExpander).getByRole('button', { name: /^show$/i }))
 
     await waitFor(() => {
-      // After fetching only 1 line (< 10), EOF is reached and bottom expander is suppressed
       expect(screen.queryByTestId('diff-expand-bottom')).not.toBeInTheDocument()
     })
+  })
+
+  it('shows the bottom expander for a hunk that ends well before the end of the file', () => {
+    const midFilePatch = `@@ -40,4 +40,5 @@\n const a = 1;\n+const b = 2;\n const c = 3;\n const d = 4;\n const e = 5;\n`
+    render(
+      <DiffHunkViewer
+        chatId="chat-1"
+        comments={[]}
+        executionId="exec-1"
+        patch={midFilePatch}
+        path="src/mid.ts"
+      />,
+    )
+
+    expect(screen.getByTestId('diff-expand-top')).toBeInTheDocument()
+    expect(screen.getByTestId('diff-expand-bottom')).toBeInTheDocument()
   })
 
   it('does not crash in split mode when a comment is attached to an added-only line', () => {
@@ -432,22 +473,119 @@ index 191f8cb..45e4ba8 100644
     })
   })
 
-  it('immediately suppresses expanders when totalLines is covered by patch', () => {
-    const patchFullFile = `@@ -1,4 +1,5 @@\n const a = 1;\n+const b = 2;\n const c = 3;\n const d = 4;\n`
+  it('renders the bottom expander for a multi-hunk patch whose last hunk is far down the file', () => {
+    const deepHunkPatch = `@@ -10,4 +10,5 @@ function first()
+ const a = 1;
+-const b = 2;
++const b = 3;
++const c = 4;
+ const d = 5;
+ const e = 6;
+@@ -300,4 +300,5 @@ function second()
+ const x = 1;
+-const y = 2;
++const y = 3;
++const z = 4;
+ const q = 5;
+ const r = 6;
+`
     render(
       <DiffHunkViewer
         chatId="chat-1"
         comments={[]}
         executionId="exec-1"
-        patch={patchFullFile}
-        path="src/start.ts"
-        totalLines={5}
+        patch={deepHunkPatch}
+        path="src/deep.ts"
       />,
     )
 
-    // Diff covers lines 1..5 and totalLines is 5 -> both top and bottom expanders suppressed
+    const bottomExpander = screen.getByTestId('diff-expand-bottom')
+    expect(within(bottomExpander).getByRole('button', { name: /^show$/i })).toBeInTheDocument()
+    expect(within(bottomExpander).getByRole('button', { name: /^more$/i })).toBeInTheDocument()
+  })
+
+  it('requests the next slice and renders returned lines when expanding bottom', async () => {
+    const sliceSpy = vi.spyOn(diffApi, 'fetchFileSlice').mockResolvedValue({
+      lines: Array.from({ length: 11 }, (_, k) => `// bottom line ${k + 1}`),
+      path: 'src/calc.ts',
+      startLine: 15,
+    })
+
+    render(
+      <DiffHunkViewer
+        chatId="chat-1"
+        comments={[]}
+        executionId="exec-1"
+        patch={SAMPLE_PATCH}
+        path="src/calc.ts"
+      />,
+    )
+
+    fireEvent.click(
+      within(screen.getByTestId('diff-expand-bottom')).getByRole('button', { name: /^show$/i }),
+    )
+    expect(sliceSpy).toHaveBeenCalledWith('chat-1', 'exec-1', 'src/calc.ts', 15, 25)
+
+    await waitFor(() => {
+      expect(screen.getByText('// bottom line 1')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('diff-expand-bottom')).toBeInTheDocument()
+  })
+
+  it('does not render the bottom expander for a deleted file', () => {
+    const deletedPatch = `@@ -1,5 +0,0 @@\n-line 1\n-line 2\n-line 3\n-line 4\n-line 5\n`
+    render(
+      <DiffHunkViewer
+        chatId="chat-1"
+        comments={[]}
+        executionId="exec-1"
+        patch={deletedPatch}
+        path="src/deleted.ts"
+      />,
+    )
+
+    expect(screen.queryByTestId('diff-expand-bottom')).not.toBeInTheDocument()
+  })
+
+  it('does not render the bottom expander for a full-file added file', () => {
+    const addedPatch = `@@ -0,0 +1,3 @@\n+line 1\n+line 2\n+line 3\n`
+    render(
+      <DiffHunkViewer
+        chatId="chat-1"
+        comments={[]}
+        executionId="exec-1"
+        patch={addedPatch}
+        path="src/added.ts"
+      />,
+    )
+
     expect(screen.queryByTestId('diff-expand-top')).not.toBeInTheDocument()
     expect(screen.queryByTestId('diff-expand-bottom')).not.toBeInTheDocument()
+  })
+
+  it('renders expanders in top, gap, then bottom order', () => {
+    render(
+      <DiffHunkViewer
+        chatId="chat-1"
+        comments={[]}
+        executionId="exec-1"
+        patch={MULTI_HUNK_PATCH}
+        path="src/multi.ts"
+      />,
+    )
+
+    const ordered = [
+      screen.getByTestId('diff-expand-top'),
+      screen.getByTestId('diff-hunk-block-0'),
+      screen.getByTestId('diff-expand-gap-0'),
+      screen.getByTestId('diff-hunk-block-1'),
+      screen.getByTestId('diff-expand-bottom'),
+    ]
+    for (let i = 0; i < ordered.length - 1; i++) {
+      expect(
+        ordered[i].compareDocumentPosition(ordered[i + 1]) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+    }
   })
 
   it('renders Show and More link buttons between hunks for multi-hunk diffs', () => {
