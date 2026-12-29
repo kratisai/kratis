@@ -900,6 +900,17 @@ html:not(.dark) .diff-tailwindcss-wrapper .diff-style-root,
   padding-bottom: 2px !important;
 }
 
+/* Activity diffs render edit snippets, so gutter line numbers would be guesses.
+   Confirmed cell selector from the rendered unified table: `tr.diff-line > td.diff-line-num`. */
+.activity-diff-viewer .diff-line-num {
+  display: none;
+}
+
+/* Keep a readable gap between the card edge and the +/- markers once the gutter is hidden. */
+.activity-diff-viewer .diff-line-content {
+  padding-left: 0.5rem;
+}
+
 /* Staggered floating "z" letters for the transient sleeping status.
    Each z steps up in size and baseline offset from left to right. */
 @keyframes transient-sleep-float {

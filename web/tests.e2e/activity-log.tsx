@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { StrictMode } from 'react'
+import { ThemeProvider, useTheme } from 'next-themes'
+import { type ReactNode, StrictMode, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import type {
@@ -173,6 +174,28 @@ function commandActivity(index: number, output: string): CommandExecutionActivit
   }
 }
 
+function diffActivity(
+  id: string,
+  path: string,
+  oldText: string,
+  newText: string,
+  index: number,
+): ToolExecutionActivity {
+  return {
+    actionId: `diff-${id}`,
+    collapsed: false,
+    detail: { diff: { newText, oldText, path } },
+    executionId: EXECUTION_ID,
+    id,
+    startedAt: new Date(Date.UTC(2026, 9, 20, 18, 2, 0, index)).toISOString(),
+    state: 'completed',
+    taskId: '',
+    thought: '',
+    toolName: `Edit ${path}`,
+    type: 'tool_execution',
+  }
+}
+
 async function flushReact() {
   await new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
@@ -206,6 +229,64 @@ function seedActivities(count: number): Activity[] {
   activities.push(commandActivity(count, 'SECRET_OUTPUT'))
   useActivityStore.setState({ activitiesByExecution: { [EXECUTION_ID]: activities } })
   return activities
+}
+
+function seedDiffs() {
+  const innerOld = [
+    "const alpha = 'one'",
+    "const bravo = 'two'",
+    "const charlie = 'three'",
+    "const delta = 'old value'",
+    "const echo = 'five'",
+    "const foxtrot = 'six'",
+    "const golf = 'seven'",
+    "const hotel = 'eight'",
+  ].join('\n')
+  const innerNew = innerOld.replace("'old value'", "'new value'")
+  const words = [
+    'alpha',
+    'bravo',
+    'charlie',
+    'delta',
+    'echo',
+    'foxtrot',
+    'golf',
+    'hotel',
+    'india',
+    'juliet',
+    'kilo',
+    'lima',
+    'mike',
+    'november',
+    'oscar',
+    'papa',
+    'quebec',
+    'romeo',
+    'sierra',
+    'tango',
+    'uniform',
+    'victor',
+    'whiskey',
+    'xray',
+    'yankee',
+    'zulu',
+  ]
+  const longOld = words.map((word) => `export const ${word} = '${word} value'`).join('\n')
+  const longNew = words
+    .map((word) =>
+      word === 'whiskey'
+        ? `export const ${word} = 'updated ${word} value'`
+        : `export const ${word} = '${word} value'`,
+    )
+    .join('\n')
+  useActivityStore.setState({
+    activitiesByExecution: {
+      [EXECUTION_ID]: [
+        diffActivity('inner-snippet', 'src/inner-snippet.ts', innerOld, innerNew, 0),
+        diffActivity('long-snippet', 'src/long-snippet.ts', longOld, longNew, 1),
+      ],
+    },
+  })
 }
 
 function seedImages() {
@@ -491,6 +572,7 @@ declare global {
       appendHitlPrompt: () => Promise<void>;
       flush: () => Promise<void>;
       seed: (count: number) => Promise<void>;
+      seedDiffs: () => Promise<void>;
       seedImages: () => Promise<void>;
       seedQuestionPending: () => Promise<void>;
       seedQuestionStates: () => Promise<void>;
@@ -513,6 +595,10 @@ window.__activityLogE2E = {
     seedActivities(count)
     await flushReact()
   },
+  seedDiffs: async () => {
+    seedDiffs()
+    await flushReact()
+  },
   seedImages: async () => {
     seedImages()
     await flushReact()
@@ -528,6 +614,18 @@ window.__activityLogE2E = {
   simulateInPlaceTokenRefresh,
 }
 
+function E2EThemeSync({ children }: { children: ReactNode }) {
+  const { setTheme } = useTheme()
+  useEffect(() => {
+    const observer = new MutationObserver(() => {
+      setTheme(document.documentElement.classList.contains('dark') ? 'dark' : 'light')
+    })
+    observer.observe(document.documentElement, { attributeFilter: ['class'], attributes: true })
+    return () => observer.disconnect()
+  }, [setTheme])
+  return children
+}
+
 const isMobileViewport = window.matchMedia('(max-width: 767px)').matches
 const scrollContainerStyle = isMobileViewport
   ? { minHeight: '100vh' }
@@ -536,9 +634,18 @@ const scrollContainerStyle = isMobileViewport
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <main className="bg-background text-foreground min-h-screen p-4" id="activity-scroll" style={scrollContainerStyle}>
-        <ExecutionActivityLog executionId={EXECUTION_ID} />
-      </main>
+      <ThemeProvider
+        attribute="class"
+        defaultTheme="light"
+        enableSystem={false}
+        storageKey="kratis-e2e-activity-log-theme"
+      >
+        <E2EThemeSync>
+          <main className="bg-background text-foreground min-h-screen p-4" id="activity-scroll" style={scrollContainerStyle}>
+            <ExecutionActivityLog executionId={EXECUTION_ID} />
+          </main>
+        </E2EThemeSync>
+      </ThemeProvider>
     </QueryClientProvider>
   </StrictMode>,
 )
