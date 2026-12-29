@@ -24,6 +24,52 @@ describe('ActivityDiffViewer', () => {
     expect(viewer).toHaveTextContent('src/a.ts')
   })
 
+  it('marks the diff root with the activity-diff-viewer scope class', () => {
+    render(
+      <ActivityDiffViewer
+        diff={{ newText: 'const value = 2', oldText: 'const value = 1', path: 'src/a.ts' }}
+      />,
+    )
+
+    expect(screen.getByTestId('activity-diff-viewer')).toHaveClass('activity-diff-viewer')
+  })
+
+  it('renders both code sides when a snippet changes an inner line', () => {
+    render(
+      <ActivityDiffViewer
+        diff={{
+          newText: [
+            "const alpha = 'one'",
+            "const bravo = 'two'",
+            "const charlie = 'three'",
+            "const delta = 'new value'",
+            "const echo = 'five'",
+            "const foxtrot = 'six'",
+            "const golf = 'seven'",
+            "const hotel = 'eight'",
+          ].join('\n'),
+          oldText: [
+            "const alpha = 'one'",
+            "const bravo = 'two'",
+            "const charlie = 'three'",
+            "const delta = 'old value'",
+            "const echo = 'five'",
+            "const foxtrot = 'six'",
+            "const golf = 'seven'",
+            "const hotel = 'eight'",
+          ].join('\n'),
+          path: 'src/inner.ts',
+        }}
+      />,
+    )
+
+    const viewer = screen.getByTestId('activity-diff-viewer')
+    expect(viewer).toHaveTextContent("const delta = 'old value'")
+    expect(viewer).toHaveTextContent("const delta = 'new value'")
+    expect(viewer).toHaveTextContent("const alpha = 'one'")
+    expect(viewer).toHaveTextContent("const golf = 'seven'")
+  })
+
   it('follows the surrounding theme for the diff surface', () => {
     const { container } = render(
       <ThemeProvider

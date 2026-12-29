@@ -51,7 +51,7 @@ export function ActivityDiffViewer({ diff }: ActivityDiffViewerProps) {
 
   return (
     <div
-      className="border-border/40 bg-card text-foreground overflow-hidden rounded border font-mono text-xs"
+      className="activity-diff-viewer border-border/40 bg-card text-foreground overflow-hidden rounded border font-mono text-xs"
       data-testid="activity-diff-viewer"
     >
       {path !== '' && <div className="text-muted-foreground px-2 py-1">{path}</div>}

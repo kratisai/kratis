@@ -4,6 +4,7 @@ interface ActivityLogE2E {
   appendActivities: (count: number, prefix: string) => Promise<void>
   appendHitlPrompt: () => Promise<void>
   seed: (count: number) => Promise<void>
+  seedDiffs: () => Promise<void>
   seedImages: () => Promise<void>
   seedQuestionPending: () => Promise<void>
   seedQuestionStates: () => Promise<void>
@@ -57,6 +58,14 @@ async function seed(page: Page, count: number) {
   await page.evaluate(async (seedCount) => {
     await (window as unknown as { __activityLogE2E: ActivityLogE2E }).__activityLogE2E.seed(seedCount)
   }, count)
+}
+
+async function seedDiffs(page: Page) {
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __activityLogE2E: ActivityLogE2E }
+    ).__activityLogE2E.seedDiffs()
+  })
 }
 
 async function seedImages(page: Page) {
@@ -178,6 +187,81 @@ test('zooms, resets, and pages image attachments in the dialog', async ({ page }
   await expect(dialog.getByText('150%')).toBeVisible()
   await page.keyboard.press('0')
   await expect(dialog.getByText('100%')).toBeVisible()
+})
+
+test('renders activity diffs without visible line numbers in light and dark mode', async ({
+  page,
+}, testInfo) => {
+  await seedDiffs(page)
+  await page.evaluate(() => {
+    const scroller = document.getElementById('activity-scroll')
+    if (scroller) {
+      scroller.style.height = 'auto'
+      scroller.style.overflowY = 'visible'
+    }
+  })
+
+  const viewers = page.getByTestId('activity-diff-viewer')
+  await expect(viewers).toHaveCount(2)
+  await expect(viewers.first()).toBeVisible()
+  await expect(viewers.first()).toContainText("const delta = 'old value'")
+  await expect(viewers.first()).toContainText("const delta = 'new value'")
+  await expect(viewers.last()).toContainText("updated whiskey value")
+  await expect(viewers.last()).toContainText('src/long-snippet.ts')
+
+  const visibleDigitTexts = await page.evaluate(() => {
+    const roots = [...document.querySelectorAll('[data-testid="activity-diff-viewer"]')]
+    const isVisible = (element: Element) => {
+      const style = getComputedStyle(element)
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+        return false
+      }
+      return element.getClientRects().length > 0
+    }
+    return roots.flatMap((root) =>
+      [...root.querySelectorAll('*')]
+        .filter((element) => /^\d+$/.test(element.textContent.trim()) && isVisible(element))
+        .map((element) => element.outerHTML.slice(0, 200)),
+    )
+  })
+  expect(visibleDigitTexts).toEqual([])
+
+  const hunkHeaderVisible = await page.evaluate(() => {
+    const roots = [...document.querySelectorAll('[data-testid="activity-diff-viewer"]')]
+    return roots.some((root) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.textContent?.includes('@@')) continue
+        const parent = node.parentElement
+        if (!parent) continue
+        const style = getComputedStyle(parent)
+        if (
+          parent.getClientRects().length > 0 &&
+          style.display !== 'none' &&
+          style.visibility !== 'hidden'
+        ) {
+          return true
+        }
+      }
+      return false
+    })
+  })
+  expect(hunkHeaderVisible).toBe(false)
+
+  await page.screenshot({
+    fullPage: true,
+    path: testInfo.outputPath('activity-diff-light.png'),
+  })
+  await page.evaluate(() => {
+    document.documentElement.classList.add('dark')
+  })
+  await page.screenshot({
+    fullPage: true,
+    path: testInfo.outputPath('activity-diff-dark.png'),
+  })
+  await page.evaluate(() => {
+    document.documentElement.classList.remove('dark')
+  })
 })
 
 test('renders resolved question states in light and dark mode', async ({ page }, testInfo) => {
