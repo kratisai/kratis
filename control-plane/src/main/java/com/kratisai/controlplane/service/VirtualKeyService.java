@@ -69,7 +69,7 @@ public class VirtualKeyService {
      */
     @SuppressFBWarnings("RV_RETURN_VALUE_IGNORED_NO_SIDE_EFFECT") // keyInfo's throw is the point
     public LlmUsageSnapshot fetchUsage(String virtualKeyToken) {
-        logger.debug("Fetching usage for virtual key token");
+        logger.trace("Fetching usage for virtual key token");
         // /spend/logs returns an empty list for a revoked key; call /key/info to abort on a revoked key
         liteLLMClient.keyInfo(virtualKeyToken);
         LlmUsageSnapshot result = sum(fetchUsageByModel(virtualKeyToken));
@@ -90,9 +90,9 @@ public class VirtualKeyService {
     }
 
     public Map<String, LlmUsageSnapshot> fetchUsageByModel(String virtualKeyToken) {
-        logger.debug("Fetching usage by model for virtual key token");
+        logger.trace("Fetching usage by model for virtual key token");
         Map<String, LlmUsageSnapshot> usageByAlias = usageByModel(liteLLMClient.spendLogs(virtualKeyToken));
-        logger.debug("Fetched usage by model for {} model group(s)", usageByAlias.size());
+        logger.trace("Fetched usage by model for {} model group(s)", usageByAlias.size());
         return usageByAlias;
     }
 

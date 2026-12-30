@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"kratis-connector/acp"
 	"log"
+	"os"
 	"os/exec"
 	"sync"
 	"sync/atomic"
@@ -247,6 +248,23 @@ func (s *AgentSupervisor) StartProcess(cmd *exec.Cmd) error {
 	return nil
 }
 
+// waitForEarlyExit waits briefly for watchExit() to reap the process so an
+// initialize failure can report the actual exit error instead of only a pipe error.
+func (s *AgentSupervisor) waitForEarlyExit(timeout time.Duration) error {
+	s.stateLock.RLock()
+	exitDone := s.exitDone
+	s.stateLock.RUnlock()
+	if exitDone == nil {
+		return nil
+	}
+	select {
+	case <-exitDone:
+		return s.exitErr
+	case <-time.After(timeout):
+		return nil
+	}
+}
+
 func (s *AgentSupervisor) watchExit() {
 	s.stateLock.RLock()
 	cmd := s.cmd
@@ -280,6 +298,9 @@ func (s *AgentSupervisor) watchExit() {
 	tailer.Stop()
 
 	if !s.terminating.Load() && !s.reattachInFlight.Load() {
+		if transport != nil {
+			_ = transport.Close()
+		}
 		exitCode := 0
 		if s.exitErr != nil {
 			var exitError *exec.ExitError
@@ -561,16 +582,24 @@ type LaunchResult struct {
 }
 
 func (s *AgentSupervisor) Launch(cmd *exec.Cmd) (*LaunchResult, error) {
-	stdin, err := cmd.StdinPipe()
+	// Use an explicit os.Pipe instead of cmd.StdinPipe() so cmd.Wait() in
+	// watchExit() does not close the write end while the transport is still
+	// sending the initialize request.
+	stdinRead, stdin, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create stdin pipe: %w", err)
 	}
+	cmd.Stdin = stdinRead
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stdinRead.Close()
+		_ = stdin.Close()
 		return nil, fmt.Errorf("failed to create stdout pipe: %w", err)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
+		_ = stdinRead.Close()
+		_ = stdin.Close()
 		return nil, fmt.Errorf("failed to create stderr pipe: %w", err)
 	}
 
@@ -588,8 +617,11 @@ func (s *AgentSupervisor) Launch(cmd *exec.Cmd) (*LaunchResult, error) {
 	transport.SetOnNotification(handler.NotificationHandler(transport))
 
 	if err := s.StartProcess(cmd); err != nil {
+		_ = stdinRead.Close()
+		_ = stdin.Close()
 		return nil, err
 	}
+	_ = stdinRead.Close()
 
 	s.stateLock.RLock()
 	logPaths := s.agentLogPaths
@@ -611,8 +643,14 @@ func (s *AgentSupervisor) Launch(cmd *exec.Cmd) (*LaunchResult, error) {
 	initReq := acp.NewInitializeRequest()
 	resp, err := transport.SendRequest("initialize", initReq, s.Timeouts.InitializeTimeout)
 	if err != nil {
-		s.cleanupFailedLaunch(fmt.Sprintf("ACP initialize failed: %v", err))
-		return nil, fmt.Errorf("ACP initialize failed: %w", err)
+		if exitErr := s.waitForEarlyExit(250 * time.Millisecond); exitErr != nil {
+			wrapped := fmt.Errorf("ACP initialize failed (process exited: %w): %w", exitErr, err)
+			s.cleanupFailedLaunch(wrapped.Error())
+			return nil, wrapped
+		}
+		wrapped := fmt.Errorf("ACP initialize failed: %w", err)
+		s.cleanupFailedLaunch(wrapped.Error())
+		return nil, wrapped
 	}
 	if resp["error"] != nil {
 		s.cleanupFailedLaunch(fmt.Sprintf("ACP initialize error: %v", resp["error"]))

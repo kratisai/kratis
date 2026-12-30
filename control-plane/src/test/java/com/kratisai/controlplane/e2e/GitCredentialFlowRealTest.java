@@ -12,7 +12,6 @@ import com.kratisai.controlplane.model.CanvasType;
 import com.kratisai.controlplane.model.ChatEntity;
 import com.kratisai.controlplane.model.CredentialType;
 import com.kratisai.controlplane.model.EnvironmentProvider;
-import com.kratisai.controlplane.model.EnvironmentStatus;
 import com.kratisai.controlplane.model.ModelProvider;
 import com.kratisai.controlplane.model.ProviderType;
 import com.kratisai.controlplane.model.RepoCredential;
@@ -365,14 +364,13 @@ class GitCredentialFlowRealTest {
         UUID envId = postExecutionAndTrackEnv(request);
 
         long connectStart = System.nanoTime();
-        Awaitility.await()
-                .atMost(180, TimeUnit.SECONDS)
-                .pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(500))
-                .untilAsserted(() -> {
-                    var updated = executionEnvironmentRepository.findById(envId).orElseThrow();
-                    assertThat(updated.getStatus()).isEqualTo(EnvironmentStatus.CONNECTED);
-                });
+        SandboxConnectionAwaiter.awaitConnected(
+                envId,
+                Duration.ofSeconds(180),
+                executionEnvironmentRepository,
+                sandboxExecutionRepository,
+                sandboxExecutionActivityRepository,
+                processExecutor);
         TestTimingRegistry.instance().recordSubPhase("awaitConnected", System.nanoTime() - connectStart);
     }
 

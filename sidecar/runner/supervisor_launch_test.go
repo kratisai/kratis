@@ -5,6 +5,7 @@ import (
 	"kratis-connector/acp"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -468,5 +469,39 @@ func TestLaunchStdinPipeFailure(t *testing.T) {
 	_, err := sup.Launch(cmd)
 	if err == nil {
 		t.Fatal("expected error when stdin pipe cannot be created")
+	}
+}
+
+func TestLaunchEarlyExitReportsExitErrorWithoutFileAlreadyClosed(t *testing.T) {
+	tempDir := t.TempDir()
+	scriptPath := tempDir + "/crash_agent.sh"
+	if err := writeScript(scriptPath, "#!/bin/bash\nexit 42\n"); err != nil {
+		t.Fatalf("failed to write script: %v", err)
+	}
+
+	sink := &mockEventSink{
+		permCancelChan: make(chan struct{}),
+		permResponse:   make(chan bool, 1),
+	}
+	terminals := acp.NewTerminalManager(tempDir)
+	sup := NewAgentSupervisor(tempDir, terminals, sink)
+	SetTestTimeouts(sup)
+
+	cmd := exec.CommandContext(context.Background(), "/bin/bash", scriptPath)
+	cmd.Dir = tempDir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	_, err := sup.Launch(cmd)
+	if err == nil {
+		t.Fatal("expected error when agent exits immediately during initialize")
+	}
+	if strings.Contains(err.Error(), "file already closed") {
+		t.Fatalf("expected explicit os.Pipe stdin not to fail with 'file already closed', got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "process exited: exit status 42") {
+		t.Fatalf("expected error to include exit status 42, got: %v", err)
+	}
+	if state := sup.State(); state != StateTerminated && state != StateTerminating {
+		t.Errorf("expected state StateTerminated or StateTerminating, got %v", state)
 	}
 }

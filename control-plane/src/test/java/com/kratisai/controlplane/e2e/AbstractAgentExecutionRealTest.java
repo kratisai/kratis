@@ -294,6 +294,9 @@ public abstract class AbstractAgentExecutionRealTest {
     private SandboxExecutionRepository sandboxExecutionRepository;
 
     @Autowired
+    private SandboxExecutionActivityRepository sandboxExecutionActivityRepository;
+
+    @Autowired
     private ExecutionDiffSnapshotRepository executionDiffSnapshotRepository;
 
     @Autowired
@@ -1236,15 +1239,13 @@ public abstract class AbstractAgentExecutionRealTest {
 
         // Wait for the sidecar container to connect
         long connectStart = System.nanoTime();
-        Awaitility.await()
-                .atMost(180, TimeUnit.SECONDS)
-                .pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(500))
-                .untilAsserted(() -> {
-                    ExecutionEnvironment updatedEnv =
-                            executionEnvironmentRepository.findById(env.getId()).orElseThrow();
-                    assertThat(updatedEnv.getStatus()).isEqualTo(EnvironmentStatus.CONNECTED);
-                });
+        SandboxConnectionAwaiter.awaitConnected(
+                env.getId(),
+                Duration.ofSeconds(180),
+                executionEnvironmentRepository,
+                sandboxExecutionRepository,
+                sandboxExecutionActivityRepository,
+                processExecutor);
         TestTimingRegistry.instance().recordSubPhase("awaitConnected", System.nanoTime() - connectStart);
 
         // Wait for the ACP agent to initialize. Also accept a persisted IDLE/terminal status:

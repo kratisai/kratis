@@ -12,7 +12,6 @@ import com.kratisai.controlplane.model.AgentHarness;
 import com.kratisai.controlplane.model.CredentialType;
 import com.kratisai.controlplane.model.EnvironmentStatus;
 import com.kratisai.controlplane.model.ExecutionDiffSnapshot;
-import com.kratisai.controlplane.model.ExecutionEnvironment;
 import com.kratisai.controlplane.model.ModelProvider;
 import com.kratisai.controlplane.model.ProviderType;
 import com.kratisai.controlplane.model.RepoCredential;
@@ -21,6 +20,7 @@ import com.kratisai.controlplane.model.SandboxExecutionStatus;
 import com.kratisai.controlplane.model.SandboxExecutionUsage;
 import com.kratisai.controlplane.repository.ExecutionDiffSnapshotRepository;
 import com.kratisai.controlplane.repository.ExecutionEnvironmentRepository;
+import com.kratisai.controlplane.repository.SandboxExecutionActivityRepository;
 import com.kratisai.controlplane.repository.SandboxExecutionRepository;
 import com.kratisai.controlplane.service.EnvironmentRpcClient;
 import com.kratisai.controlplane.service.ExecutionEnvironmentService;
@@ -36,15 +36,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import org.awaitility.Awaitility;
-import org.awaitility.core.ConditionEvaluationListener;
-import org.awaitility.core.EvaluatedCondition;
-import org.awaitility.core.TimeoutEvent;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -56,8 +51,6 @@ import org.springframework.transaction.support.TransactionTemplate;
  * the disk, the git state, the diff and the LiteLLM key behave as a woken sandbox must.
  */
 abstract class AbstractSuspendResumeRealTest extends AbstractAgentExecutionRealTest {
-
-    private static final Logger logger = LoggerFactory.getLogger(AbstractSuspendResumeRealTest.class);
 
     protected static final String FIXTURE_TOKEN = "kratis-fixture-pat-token";
     protected static final String WORKSPACE = "/kratis/workspace";
@@ -80,6 +73,12 @@ abstract class AbstractSuspendResumeRealTest extends AbstractAgentExecutionRealT
 
     @Autowired
     private SandboxExecutionRepository executionRepository;
+
+    @Autowired
+    private SandboxExecutionActivityRepository activityRepository;
+
+    @Autowired
+    private ProcessExecutor processExecutor;
 
     @Autowired
     private ExecutionDiffSnapshotRepository diffSnapshotRepository;
@@ -275,34 +274,13 @@ abstract class AbstractSuspendResumeRealTest extends AbstractAgentExecutionRealT
     protected void awaitResumed(UUID envId) throws Exception {
         long start = System.nanoTime();
         ResumeBaseline baseline = resumeBaselines.getOrDefault(envId, new ResumeBaseline(registrationCount(envId), 0));
-        Awaitility.await("resumed environment connected")
-                .atMost(Duration.ofSeconds(180))
-                .pollInterval(Duration.ofSeconds(1))
-                .conditionEvaluationListener(new ConditionEvaluationListener<>() {
-                    @Override
-                    public void conditionEvaluated(EvaluatedCondition<Object> condition) {
-                        // Only the timeout hook is used.
-                    }
-
-                    @Override
-                    public void onTimeout(TimeoutEvent timeoutEvent) {
-                        logger.error(
-                                "[test] Timed out waiting for resumed environment {}. status={}, registrations={} "
-                                        + "(baseline {})",
-                                envId,
-                                environmentRepository
-                                        .findById(envId)
-                                        .map(ExecutionEnvironment::getStatus)
-                                        .orElse(null),
-                                registrationCount(envId),
-                                baseline.registrations());
-                    }
-                })
-                .untilAsserted(() -> {
-                    ExecutionEnvironment env =
-                            environmentRepository.findById(envId).orElseThrow();
-                    assertThat(env.getStatus()).isEqualTo(EnvironmentStatus.CONNECTED);
-                });
+        SandboxConnectionAwaiter.awaitConnected(
+                envId,
+                Duration.ofSeconds(180),
+                environmentRepository,
+                executionRepository,
+                activityRepository,
+                processExecutor);
         assertSingleResumeRegistration(envId, baseline);
         TestTimingRegistry.instance().recordSubPhase("awaitResumed", System.nanoTime() - start);
     }
